@@ -368,6 +368,14 @@ outcome. The low-level `run_plan` API accepts an explicit `maintenance` callback
 Save needed evidence first. This removes generated artifacts, not installed apps,
 signing credentials, build counters or source checkouts.
 
+For command projects with a declared scratch policy, `start`, `run` and
+`resume` check for eligible older workspaces after a successful run. Read
+`storage-maintenance.json` beside that run's `result.json` for the outcome.
+Use `build-manager storage --project "Project name"` for read-only inventory.
+A workspace from before enrollment appears as protected for manual review.
+The [command scratch contract](../development/project-integration.md#command-scratch-retention)
+describes the scope, retention defaults and registration step.
+
 Delivery presets also accept repeated `--exclude-destination NAME` in `plan` and
 `start`. This explicitly omits a selected delivery destination for this run only,
 for example an unavailable physical-device destination. All selected platforms and

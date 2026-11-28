@@ -36,6 +36,8 @@ class ProjectBridge:
 
     def supports_action(self, action):
         if 'commands' in self.descriptor:
+            if action in {'storage_inventory', 'run_storage_maintenance'}:
+                return 'command_storage' in self.descriptor
             return action in {'plan', 'settings', 'save_settings', 'run_defaults', 'run_choices'}
         declared = self.descriptor.get('adapter_actions')
         return action in declared if declared is not None else action in {'plan', 'settings', 'save_settings', 'verification'}
@@ -100,6 +102,14 @@ class ProjectBridge:
                     or maintenance and row['descriptor'] != self.row['descriptor']):
                 raise ValueError('Adapter registration changed; select this project again.')
         if 'commands' in descriptor:
+            if action in {'storage_inventory', 'run_storage_maintenance'} and self.supports_action(action):
+                if row.get('results_layout') != self.row.get('results_layout'):
+                    raise ValueError('Project results layout changed. Reopen the project.')
+                from . import command_storage
+                directory = checked_writer(self.root, self.results_directory)
+                if action == 'storage_inventory':
+                    return command_storage.inventory(self, directory, cancelled)
+                return command_storage.maintain(self, directory, values.get('run'), cancelled)
             from .command_project import call
             return call(self.root, descriptor, action, values, cancelled, output_root=self.results_directory)
         interpreter = descriptor['interpreter']
@@ -184,7 +194,11 @@ class ProjectBridge:
                         descriptor_sha256=self.row['descriptor'], checkout=str(self.root), platform=platform)
         if suite:
             identity['test_suite'] = suite
-        return replace(plan, adapter=identity)
+        plan = replace(plan, adapter=identity)
+        if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
+            from .command_storage import record_preparation
+            record_preparation(self, plan)
+        return plan
 
     def settings_view(self):
         return self.load_settings(timeout=300)

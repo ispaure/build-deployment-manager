@@ -1,0 +1,216 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""Exercise enrolled command scratch through real CLI preparations, leases and receipts."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from build_manager.bridge import ProjectBridge
+from build_manager.cli import main
+from build_manager.locking import operation_lock_path, workspace_lock
+from build_manager.registry import Registry, read_project_descriptor
+from build_manager.retention import set_workflow_hold
+
+
+class CommandStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        folder = Path(self.temp.name).resolve()
+        self.root = folder / 'example project'
+        self.root.mkdir()
+        self.registry = Registry(folder / 'private')
+        self.number = 0
+        self.descriptor = self.root / 'build-project.json'
+        step = dict(id='compile', effect='build', artifacts=['product.zip'],
+                    argv=[sys.executable, '-B', '-c', """
+from pathlib import Path
+out = Path(r'{output}')
+for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
+    directory.mkdir(parents=True)
+    (directory / 'scratch').write_text('generated')
+(out / 'product.zip').write_bytes(b'package')
+"""])
+        self.data = dict(schema=1, adapter_api=1, project_id='fixture.storage', name='Example',
+                         results='tmp/test-results/build-manager',
+                         commands=dict(source=[], operations={'Build': [step]}),
+                         presets={'native': dict(operation='Build', platform='host', backend='Local')},
+                         command_storage=dict(generated={'Build': ['source/build/example', 'mobile-project-*']}))
+        self.descriptor.write_text(json.dumps(self.data))
+        self.key = self.cli('add', self.root)['registration']
+        self.bridge = ProjectBridge(self.registry, self.key)
+
+    def cli(self, *argv, code=0):
+        stream = StringIO()
+        with redirect_stdout(stream):
+            status = main(['--registry', str(self.registry.directory), *map(str, argv)])
+        row = json.loads(stream.getvalue().splitlines()[-1])
+        self.assertEqual(status, code, row)
+        return row
+
+    def start(self):
+        self.number += 1
+        output = self.root / 'tmp/test-results' / f'proof-{self.number}'
+        result = self.cli('start', '--project', self.key, '--preset', 'native', '--output', output)
+        plan = json.loads((output / 'plan.json').read_text())
+        maintenance = json.loads((output / 'storage-maintenance.json').read_text())
+        self.assertEqual(maintenance, result['storage_maintenance'])
+        self.assertEqual(maintenance['status'], 'passed', maintenance)
+        return Path(plan['workspace']), output, maintenance
+
+    def age(self):
+        return patch('build_manager.command_storage.time.time_ns', return_value=time.time_ns() + 2 * 86400 * 10**9)
+
+    def test_cli_post_release_default_age_count_and_read_only_inventory(self):
+        first, out, _ = self.start()
+        kept = [self.start()[0] for _ in range(3)]
+        self.assertTrue((first / 'source/build/example/scratch').is_file())
+        with self.age():
+            inventory = self.cli('storage')['entries']
+            old = [row for row in inventory if Path(row['path']).is_relative_to(first)]
+            self.assertEqual(len(old), 2)
+            self.assertTrue(all(not row['protected'] for row in old))
+            self.assertTrue(all((first / name).is_dir() for name in ['source/build/example', 'mobile-project-123']))
+            self.assertIn('does not support action', self.cli('storage', '--delete', 'Command scratch=old',
+                                                              '--confirm', code=1)['error']['message'])
+            # Retry on the newest saved run. Its exact receipt lives outside the prepared-workspace root.
+            newest = self.root / 'tmp/test-results/proof-4'
+            receipt = self.cli('resume', newest)['storage_maintenance']
+        self.assertEqual(receipt['status'], 'passed', receipt)
+        self.assertCountEqual(receipt['removed'], [str(first / name) for name in
+                                                     ['source/build/example', 'mobile-project-123']])
+        self.assertTrue(all((p / 'source/build/example/scratch').is_file() for p in kept))
+        self.assertEqual((first / 'artifacts/product.zip').read_bytes(), b'package')
+        self.assertEqual((out / 'artifacts/compile-0.zip').read_bytes(), b'package')
+        self.assertTrue(all((out / name).is_file() for name in ['plan.json', 'result.json', 'compile.log']))
+        self.assertFalse(any(Path(row['path']).is_relative_to(first) for row in self.cli('storage')['entries']))
+
+    def test_leases_holds_artifacts_and_foreign_evidence_protect_older_runs(self):
+        # A fresh registration uses its own explicitly configured zero count/age.
+        self.data['command_storage'].update(keep=0, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        legacy = self.bridge.results_directory / ('prepared-' + '1' * 32)
+        legacy.mkdir(parents=True)
+        loose = self.root / 'tmp/test-results/unrelated.log'
+        loose.write_text('separate evidence')
+        with self.subTest('nested pin'):
+            pinned, _, _ = self.start()
+            (pinned / 'source/build/example/.keep').touch()
+        held, _, _ = self.start()
+        set_workflow_hold(held / 'mobile-project-123', 'pending-review')
+        active, active_output, _ = self.start()
+        with workspace_lock(operation_lock_path(active)):
+            foreign, _, res = self.start()
+            self.assertIn(str(active), [s['workspace'] for s in res['skipped']])
+            (foreign / 'source/build/example/supervisor.lock').touch()
+            damaged, out, _ = self.start()
+            (out / 'artifacts/compile-0.zip').write_bytes(b'changed')
+            pending, pending_output, _ = self.start()
+            report = json.loads((pending_output / 'result.json').read_text())
+            report.update(holds=[], status='awaiting_review')
+            (pending_output / 'result.json').write_text(json.dumps(report))
+            with workspace_lock(active_output / 'supervisor.lock'):
+                current, _, res = self.start()
+            self.assertFalse(res['removed'], res)
+            for path in [pinned, held, active, foreign, damaged, pending, current]:
+                self.assertTrue((path / 'source/build/example/scratch').is_file())
+            rows = self.cli('storage')['entries']
+            for path in [pinned, held, active, foreign, damaged, pending, legacy]:
+                row = next(r for r in rows if r['path'] == str(path))
+                self.assertTrue(row['protected'])
+        self.assertEqual(loose.read_text(), 'separate evidence')
+
+    def test_bad_identity_replaced_directory_and_redirects_refused(self):
+        workspace, out, _ = self.start()
+        report = json.loads((out / 'result.json').read_text())
+        request = dict(output=str(out), workspace=str(workspace), plan_identity=report['plan_identity'])
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            self.bridge.call('run_storage_maintenance', run=dict(request, plan_identity='0' * 64))
+        with self.assertRaisesRegex(ValueError, 'Foreign command workspace'):
+            self.bridge.call('run_storage_maintenance', run=dict(request, workspace=str(out)))
+        sibling = self.root.parent / 'elsewhere'
+        sibling.mkdir()
+        with self.assertRaisesRegex(ValueError, 'originating checkout'):
+            self.bridge.call('run_storage_maintenance', run=dict(request, output=str(sibling)))
+        self.assertFalse(list(sibling.iterdir()))
+        old = workspace / 'source/build/example'
+        old.rename(old.with_name('replaced'))
+        old.mkdir()
+        (old / 'foreign').touch()
+        self.assertTrue(any('replaced' in r['protected'] for r in self.cli('storage')['entries']))
+        old.rename(old.with_name('foreign'))
+        try:
+            old.symlink_to(sibling, target_is_directory=True)
+        except OSError:
+            self.skipTest('Host cannot create symlinks.')
+        self.assertTrue(any('Linked' in r['protected'] for r in self.cli('storage')['entries']))
+        with self.assertRaises(ValueError):
+            self.bridge.call('run_storage_maintenance', run=request)
+        self.assertTrue((old.with_name('foreign') / 'foreign').is_file())
+
+    def test_gradle_interpreter_leaf_links_only_unlink_entries_in_enrolled_scratch(self):
+        self.data['command_storage'].update(keep=1, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        workspace, output, _ = self.start()
+        external = self.root.parent / 'interpreter'
+        external.write_bytes(b'disposable interpreter fixture')
+        original = external.stat()
+        scratch = workspace / 'source/build/example'
+        bin_dir = scratch / 'android/gradle/app/build/python/env/debug/bin'
+        bin_dir.mkdir(parents=True)
+        try:
+            (bin_dir / 'python3.12').symlink_to(external)
+            for name in ['python', 'python3']:
+                (bin_dir / name).symlink_to('python3.12')
+        except OSError:
+            self.skipTest('Host cannot create symlinks.')
+        # A directory link or an ambiguous broken link protects the whole tree.
+        directory_link = bin_dir / 'external-directory'
+        directory_link.symlink_to(external.parent, target_is_directory=True)
+        self.assertTrue(any('redirected' in r['protected'] for r in self.cli('storage')['entries']))
+        directory_link.unlink()
+        broken = bin_dir / 'broken'
+        broken.symlink_to('absent')
+        self.assertTrue(any(r['path'] == str(workspace) and r['protected'] for r in self.cli('storage')['entries']))
+        broken.unlink()
+        with workspace_lock(scratch.parent / ('.' + scratch.name + '.retention.lock')):
+            _, _, busy = self.start()
+            self.assertTrue(any(s['workspace'] == str(workspace) for s in busy['skipped']))
+        _, _, receipt = self.start()
+        self.assertIn(str(scratch), receipt['removed'])
+        self.assertFalse(scratch.exists())
+        self.assertEqual((output / 'artifacts/compile-0.zip').read_bytes(), b'package')
+        self.assertTrue(os.path.samestat(original, external.stat()))
+        self.assertEqual((original.st_mode, original.st_mtime_ns), (external.stat().st_mode, external.stat().st_mtime_ns))
+        self.assertEqual(external.read_bytes(), b'disposable interpreter fixture')
+
+    def test_schema_opt_in_confines_scratch_to_generated_directories(self):
+        for invalid in ['.', 'source', 'art*', 'artifacts/archive', 'source/../artifacts',
+                        '/shared', 'dir/*', 'x*/child', '**', 'C:/out', 'a\\b']:
+            with self.subTest(invalid=invalid):
+                self.data['command_storage']['generated']['Build'] = [invalid]
+                self.descriptor.write_text(json.dumps(self.data))
+                with self.assertRaises(ValueError):
+                    read_project_descriptor(self.root)
+        self.data['command_storage']['generated']['Build'] = ['source/input']
+        (self.root / 'input').mkdir()
+        (self.root / 'input/file').touch()
+        self.data['commands']['source'] = ['input']
+        self.descriptor.write_text(json.dumps(self.data))
+        with self.assertRaisesRegex(ValueError, 'captured source'):
+            ProjectBridge(self.registry).make_plan('Build', 'host', 'Local')
+        del self.data['command_storage']
+        self.descriptor.write_text(json.dumps(self.data))
+        plain = ProjectBridge(self.registry)
+        self.assertFalse(plain.supports_action('storage_inventory'))
+        self.assertFalse(plain.supports_action('run_storage_maintenance'))

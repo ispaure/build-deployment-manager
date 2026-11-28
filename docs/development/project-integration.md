@@ -54,11 +54,65 @@ Only declared ordinary source files/directories are copied. Links, traversal,
 `.git`, `.venv`, `__pycache__` and `test-results` inside those inputs are rejected.
 Do not select the entire repository with `.`. Captured bytes are hashed and later
 working-tree edits do not change the copy. Command changes enter source identity.
-Preparation stores fresh copies under the project's results directory. Retention
-of those outputs remains the project owner's responsibility; no automatic prune
-policy is introduced. Use custom adapters for production snapshot/release policy.
+Preparation stores fresh copies under the project's results directory. The
+project can declare automatic retention for generated working directories.
+Use custom adapters for production snapshot and release policy.
 Historical revisions, focused patterns, suite selections, delivery and journeys
 are intentionally rejected rather than silently ignored.
+
+### Command scratch retention
+
+Add an optional top-level `command_storage` object to `build-project.json`.
+The following example covers two operations whose commands create native build
+trees and a third whose tests create a disposable work directory.
+
+```json
+{
+  "command_storage": {
+    "generated": {
+      "Build Android Probe": ["source/build/catcade"],
+      "Build iOS Development App": ["mobile-project-*"],
+      "Test": ["test-work"]
+    },
+    "keep": 3,
+    "age_days": 1
+  }
+}
+```
+
+Use the exact names from `commands.operations`. Each path starts at the
+prepared workspace, where `source/` contains captured inputs and `artifacts/`
+contains declared products. A trailing `*` on a literal final name prefix
+matches immediate children, as with `mkdtemp(prefix="mobile-project-")`.
+Declare only directories the command creates for disposable work. Preparation
+checks they are absent from the fresh capture. The source root and the entire
+artifact directory are reserved. Keep products under `{output}` and declare
+each required package or test report in the step's `artifacts`. Project code
+that writes from outside its command must coordinate through the workspace or
+generated directory retention lease.
+
+After reviewing the descriptor, refresh its registration with `inspect` and
+`trust`, then prepare a fresh plan. CLI `start`, `run` and `resume` invoke
+`run_storage_maintenance` after executor leases are released. An explicit
+`--output` can be elsewhere in the same checkout. Manager records that exact
+run path and directory identity in a private receipt beside the workspace.
+The receipt binds the prepared plan and the generated directory identities.
+An eligible sweep verifies the exact saved plan, a passed result for every
+step, the original artifacts and their hashed retained copies. It acquires the
+supervisor, workspace, and retention locks before removing generated trees.
+
+The default policy keeps three completed workspaces with enrolled scratch per
+operation and requires at least one day since last use. The triggering run
+is always kept. Pins, active leases, workflow holds, foreign runs, changed
+directory identities and missing package evidence protect the workspace.
+Linked cleanup roots, broken links and redirects to outside directories also
+block removal. Within an owned tree, file symlinks such as Gradle's generated
+Python interpreter links can be unlinked. The target file retains its contents,
+permissions and modification time. A later policy can prune previously enrolled
+paths only within its current declarations. Unenrolled legacy workspaces in
+the active results directory appear as protected for manual review. The
+inventory action is read-only. Inspect the per-run `storage-maintenance.json`
+for removed paths and protected candidates skipped during the sweep.
 
 ## Small adapter facade
 
@@ -220,7 +274,7 @@ devices remain excluded. Keep new checkout-local logs under ignored `tmp/test-re
 Optional custom actions can be listed in `adapter_actions`. The GUI enables
 verification/storage controls only when declared (legacy verification remains
 available when the field is absent). Declare both storage_inventory and
-delete_storage for a complete cleanup workflow. Command projects expose neither
-native verification nor storage deletion. The explicit check-project command is
+delete_storage for a complete manual cleanup workflow. Command projects with
+`command_storage` expose inventory and automatic maintenance. The explicit check-project command is
 their readiness diagnostic. `check-project --prepare` also checks applicable named
 suite requests without executing the returned plans.

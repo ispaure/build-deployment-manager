@@ -68,6 +68,9 @@ def normalize(descriptor):
                 raise ValueError('Artifact types must name declared artifacts.')
             phases.append(Phase(**dict(row, cwd=row.get('cwd', '.'))))
         Plan(descriptor['name'], name, {}, tuple(phases), 'workspace')
+    if 'command_storage' in descriptor:
+        from .command_storage import validate_policy
+        validate_policy(descriptor['command_storage'], operations)
     from .credentials import reject_secrets
     reject_secrets(spec)
     if any(key in descriptor for key in ('bridge', 'interpreter', 'journey', 'test_suites', 'run_fields')):
@@ -134,6 +137,9 @@ def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=
             shutil.copy2(path, target)
             from commonUtils.runtime.streams import file_sha256
             hashes[name] = file_sha256(target)
+        if 'command_storage' in descriptor:
+            from .command_storage import check_fresh_scope
+            check_fresh_scope(workspace, descriptor['command_storage'], operation)
         def expand(text):
             return text.replace('{source}', str(snapshot)).replace('{output}', str(artifact_directory)).replace('{project}', str(root))
         phases = []

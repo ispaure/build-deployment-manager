@@ -1,0 +1,355 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""Retention of project-declared scratch created in a fresh command workspace."""
+from collections import defaultdict
+from contextlib import ExitStack, contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import time
+
+from commonUtils.runtime.streams import file_sha256
+
+from .history import MAX_RESULT_BYTES, load_run
+from .locking import WorkspaceBusy, operation_lock_path, workspace_lock
+from .profiles import save_json
+from .retained_evidence import passed_phase_rows, select_artifact, verify_artifact
+from .retention import beyond_keep, linked, nested_workflow_hold_reason, protection_reason, remove_tree
+
+WORKSPACE = re.compile(r'prepared-[a-f0-9]{32}')
+COMPONENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_. -]*')
+GROUP = 'Command scratch'
+
+
+class ProtectedRun(ValueError):
+    """The saved workflow still needs its data."""
+
+
+def validate_policy(policy, operations):
+    if not isinstance(policy, dict) or set(policy) - {'generated', 'keep', 'age_days'}:
+        raise ValueError('Command storage requires generated paths by operation.')
+    for key in ('keep', 'age_days'):
+        if key in policy and (type(policy[key]) is not int or policy[key] < 0):
+            raise ValueError(f'Command storage {key} must be a nonnegative integer.')
+    groups = policy.get('generated')
+    if not isinstance(groups, dict) or not groups or groups.keys() - operations.keys():
+        raise ValueError('Declare generated directories for named command operations.')
+    for operation, patterns in groups.items():
+        steps = operations[operation]
+        if any(step['effect'] == 'build' for step in steps) and not any(step.get('artifacts') for step in steps):
+            raise ValueError('Declare a retained build product before enrolling build scratch.')
+        if not isinstance(patterns, list) or not patterns:
+            raise ValueError('List the generated directories relative to the prepared workspace.')
+        for pattern in patterns:
+            if not isinstance(pattern, str):
+                raise ValueError('Generated paths must be relative directory names.')
+            parts = pattern.split('/')
+            leaf = parts[-1].removesuffix('*')
+            if not all(COMPONENT.fullmatch(p) and not p.endswith((' ', '.')) for p in [*parts[:-1], leaf]):
+                raise ValueError('Use literal workspace directories with at most a final name prefix and *.')
+            if (parts[0].casefold() == 'artifacts' or len(parts) == 1 and
+                    any(_matches(name, pattern.casefold()) for name in ('source', 'artifacts'))):
+                raise ValueError('Captured source and artifact roots are protected.')
+
+
+def _matches(name, pattern):
+    return name.startswith(pattern[:-1]) if pattern.endswith('*') else name == pattern
+
+
+def _plain(path):
+    if not path.is_absolute() or path != path.resolve() or any(linked(p) for p in (path, *path.parents)):
+        raise ValueError('Linked or noncanonical storage path: ' + str(path))
+    return path
+
+
+def _id(path):
+    info = path.stat()
+    if not info.st_ino:
+        raise ValueError('Storage directory identity is unavailable.')
+    return [info.st_dev, info.st_ino]
+
+
+def _receipt(workspace):
+    return workspace.parent / ('.' + workspace.name + '.command-storage.json')
+
+
+def _targets(workspace, patterns):
+    """Inspect only the named directories or immediate siblings under a declared prefix."""
+    found = {}
+    for pattern in patterns:
+        path = workspace / pattern
+        parent = _plain(path.parent)
+        if not parent.exists():
+            continue
+        paths = (p for p in parent.iterdir() if _matches(p.name, path.name)) if pattern.endswith('*') else [path]
+        for target in paths:
+            _plain(target)
+            if target.exists():
+                if not target.is_dir():
+                    raise ValueError('Generated output is not a directory: ' + str(target))
+                found[target.relative_to(workspace).as_posix()] = _id(target)
+    if any(parent.as_posix() in found for name in found for parent in Path(name).parents):
+        raise ValueError('Generated directory declarations overlap.')
+    return found
+
+
+def _lease_path(path):
+    return _plain(path.parent / ('.' + path.name + '.retention.lock'))
+
+
+def _identity(plan, workspace):
+    return dict(schema=1, workspace=str(workspace), directory_id=_id(workspace),
+                adapter=plan.adapter, operation=plan.operation, plan_identity=plan.identity)
+
+
+def check_fresh_scope(workspace, policy, operation):
+    if _targets(workspace, policy['generated'].get(operation, [])):
+        raise ValueError('Declared generated directory already exists in captured source.')
+
+
+def record_preparation(project, plan):
+    workspace = _plain(Path(plan.workspace))
+    if workspace.parent != project.results_directory or not WORKSPACE.fullmatch(workspace.name):
+        raise ValueError('Expected a fresh Manager command workspace.')
+    path = _plain(_receipt(workspace))
+    if path.exists():
+        raise ValueError('Command workspace already has a storage receipt.')
+    save_json(path, _identity(plan, workspace))
+
+
+def _read(project, workspace):
+    _plain(workspace)
+    path = _plain(_receipt(workspace))
+    if not path.is_file() or path.stat().st_size > 262144:
+        raise ValueError('No valid preparation receipt. Review this workspace manually.')
+    with path.open('rb') as stream:
+        try:
+            receipt = json.loads(stream.read(262145))
+        except RecursionError as error:
+            raise ValueError('Invalid command storage receipt.') from error
+    if (not isinstance(receipt, dict) or receipt.get('schema') != 1
+            or receipt.get('workspace') != str(workspace) or receipt.get('directory_id') != _id(workspace)
+            or not isinstance(receipt.get('adapter'), dict)
+            or receipt['adapter'].get('checkout') != str(project.root)
+            or receipt['adapter'].get('project_id') != project.descriptor['project_id']
+            or not isinstance(receipt.get('operation'), str)
+            or not isinstance(receipt.get('plan_identity'), str)):
+        raise ValueError('Foreign or changed workspace ownership.')
+    completed = {'output', 'output_id', 'directories', 'used_ns'}
+    if completed.intersection(receipt) and (
+            not isinstance(receipt.get('output'), str) or not isinstance(receipt.get('output_id'), list)
+            or not isinstance(receipt.get('directories'), dict) or type(receipt.get('used_ns')) is not int):
+        raise ValueError('Incomplete command storage receipt.')
+    return receipt
+
+
+@contextmanager
+def _saved_run(project, workspace, output, identity):
+    """Use executor lock order, then bind the saved result and plan to the original preparation."""
+    _plain(output)
+    if (project.root not in output.parents or output == workspace or output in workspace.parents
+            or workspace in output.parents or not output.is_dir()):
+        raise ValueError('Run output must be separate from its workspace inside the originating checkout.')
+    with ExitStack() as locks:
+        for lock in (output / 'supervisor.lock', output.parent / ('.' + output.name + '.retention.lock'),
+                     workspace.parent / ('.' + workspace.name + '.retention.lock'), operation_lock_path(workspace)):
+            if not _plain(lock).is_file():
+                raise ValueError('Saved run is missing an executor lock file.')
+            locks.enter_context(workspace_lock(lock))
+        receipt = _read(project, workspace)
+        for name in ('result.json', 'plan.json'):
+            path = _plain(output / name)
+            if not path.is_file() or path.stat().st_size > MAX_RESULT_BYTES:
+                raise ValueError('Run evidence is missing or too large.')
+        plan, report = load_run(output / 'result.json')
+        if (plan.workspace != str(workspace) or plan.identity != identity or
+                any(receipt.get(key) != value for key, value in _identity(plan, workspace).items())):
+            raise ValueError('Saved plan and workspace preparation identity disagree.')
+        if (report.get('source') != plan.source or report.get('project') != plan.project
+                or report.get('operation') != plan.operation):
+            raise ValueError('Saved result differs from the prepared project or source.')
+        if report['status'] != 'passed' or report.get('holds'):
+            raise ProtectedRun('Run is incomplete or held for continuation.')
+        rows = passed_phase_rows(report, [phase.id for phase in plan.phases])
+        for path in (output, workspace):
+            reason = protection_reason(path) or nested_workflow_hold_reason(path)
+            if reason:
+                raise ProtectedRun(reason)
+        for phase in plan.phases:
+            row = rows[phase.id]
+            if len(row.get('artifacts', [])) != len(phase.artifacts):
+                raise ValueError('Saved artifact inventory differs from the plan.')
+            for artifact in phase.artifacts:
+                original = _plain(Path(artifact))
+                if workspace / 'artifacts' not in original.parents:
+                    raise ValueError('Package lies outside the prepared artifact directory.')
+                copy = select_artifact(row, original, copied_under=output / 'artifacts')
+                _plain(Path(copy['path']))
+                verify_artifact(copy, file_sha256)
+        yield receipt
+
+
+def _workspaces(directory):
+    if directory.is_dir():
+        for path in sorted(directory.iterdir()):
+            if WORKSPACE.fullmatch(path.name) and not linked(path) and path.is_dir():
+                yield path
+
+
+def _cutoff(policy):
+    return time.time_ns() - policy.get('age_days', 1) * 86400_000_000_000
+
+
+def _candidates(project, directory):
+    """Rank completed workspaces independently for each declared operation."""
+    groups = defaultdict(list)
+    policy = project.descriptor['command_storage']
+    for path in _workspaces(directory):
+        try:
+            receipt = _read(project, path)
+            if receipt.get('directories') and receipt['operation'] in policy['generated']:
+                groups[receipt['operation']].append(path)
+        except (OSError, ValueError):
+            continue
+    cutoff_ns = _cutoff(policy)
+    candidates = set()
+    for entries in groups.values():
+        older = beyond_keep(entries, keep=policy.get('keep', 3), last_used=lambda p: p.stat().st_mtime_ns)
+        candidates.update(p for p in older if p.stat().st_mtime_ns <= cutoff_ns)
+    return candidates
+
+
+def _foreign_tree(path):
+    """Check the owned tree without descending through directory links or mounts."""
+    _plain(path)
+    device = path.stat().st_dev
+    pending = [path]
+    while pending:
+        folder = pending.pop()
+        if folder.is_mount() or folder.stat().st_dev != device:
+            raise ValueError('Generated directory contains a separately mounted filesystem.')
+        names = set()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                names.add(entry.name)
+                child = Path(entry.path)
+                if entry.is_symlink() or os.name == 'nt' and linked(child):
+                    # rmtree unlinks a contained file symlink, including a venv's
+                    # chained interpreter links. Only stat its type. Never open the target.
+                    mode = entry.stat().st_mode
+                    if stat.S_ISREG(mode) and entry.is_symlink():
+                        continue
+                    if not stat.S_ISDIR(mode) or not child.resolve().is_relative_to(path):
+                        raise ValueError('Generated directory contains a redirected directory or special file.')
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
+                elif not entry.is_file(follow_symlinks=False):
+                    raise ValueError('Generated directory contains a special file.')
+        if '.git' in names or 'supervisor.lock' in names or {'result.json', 'plan.json'} <= names:
+            raise ValueError('Generated directory contains a checkout or separate Manager run.')
+
+
+def _completed_targets(project, workspace, receipt):
+    if (receipt.get('used_ns') != workspace.stat().st_mtime_ns or
+            not isinstance(receipt.get('directories'), dict)):
+        raise ValueError('Workspace has changed since its completed run.')
+    patterns = project.descriptor['command_storage']['generated'].get(receipt['operation'], [])
+    present = _targets(workspace, patterns)
+    for name, inode in present.items():
+        if receipt['directories'].get(name) != inode:
+            raise ValueError('Generated directory is new or was replaced. Review this workspace manually.')
+    return [workspace / name for name in present]
+
+
+def _review(project, workspace, *, due, removed=None):
+    receipt = _read(project, workspace)
+    if not receipt.get('output'):
+        raise ValueError('Prepared workspace has no enrolled successful run.')
+    output = Path(receipt['output'])
+    with _saved_run(project, workspace, output, receipt['plan_identity']) as locked:
+        if receipt != locked or receipt.get('output_id') != _id(output):
+            raise ValueError('The completed run or its ownership receipt changed.')
+        targets = _completed_targets(project, workspace, receipt)
+        with ExitStack() as locks:
+            for path in targets:
+                lock = _lease_path(path)
+                if not lock.is_file():
+                    raise ValueError('Generated directory lease file is missing.')
+                locks.enter_context(workspace_lock(lock))
+                if due and path.stat().st_mtime_ns > _cutoff(project.descriptor['command_storage']):
+                    raise ValueError('Generated directory was recently used.')
+                reason = protection_reason(path) or nested_workflow_hold_reason(path)
+                if reason:
+                    raise ValueError(reason)
+                _foreign_tree(path)
+            if removed is not None:
+                for path in targets:
+                    name = path.relative_to(workspace).as_posix()
+                    if _id(_plain(path)) != receipt['directories'][name]:
+                        raise ValueError('Generated directory changed before removal.')
+                    remove_tree(path)
+                    removed.append(str(path))
+                    del receipt['directories'][name]
+                    receipt['used_ns'] = workspace.stat().st_mtime_ns
+                    save_json(_receipt(workspace), receipt)
+        return targets
+
+
+def inventory(project, directory, cancelled):
+    rows = []
+    candidates = _candidates(project, directory)
+    for workspace in _workspaces(directory):
+        if cancelled():
+            raise ValueError('Project request cancelled.')
+        try:
+            paths = _review(project, workspace, due=workspace in candidates)
+            reason = '' if workspace in candidates else 'Kept by count or age'
+        except (OSError, RuntimeError, ValueError) as error:
+            paths, reason = [workspace], str(error)
+        for path in paths:
+            rows.append(dict(group=GROUP, name=str(path.relative_to(directory)), path=str(path),
+                             protected=reason, category='Rebuildable caches' if path != workspace else 'Workspace'))
+    return rows
+
+
+def maintain(project, directory, run, cancelled):
+    if not isinstance(run, dict) or any(not isinstance(run.get(k), str) for k in ('workspace', 'output', 'plan_identity')):
+        raise ValueError('Command storage requires the exact saved run.')
+    workspace, output = _plain(Path(run['workspace'])), _plain(Path(run['output']))
+    if workspace.parent != directory or not WORKSPACE.fullmatch(workspace.name):
+        raise ValueError('Foreign command workspace.')
+    try:
+        with workspace_lock(_plain(directory / '.command-storage.lock')):
+            return _sweep(project, directory, workspace, output, run['plan_identity'], cancelled)
+    except (ProtectedRun, WorkspaceBusy) as error:
+        return dict(status='incomplete', reason=str(error), removed=[])
+
+
+def _sweep(project, directory, workspace, output, identity, cancelled):
+    with _saved_run(project, workspace, output, identity) as receipt:
+        if receipt['adapter'].get('descriptor_sha256') != project.row['descriptor']:
+            raise ValueError('The saved plan has a different project descriptor.')
+        if receipt.get('output') and (receipt['output'] != str(output) or receipt['output_id'] != _id(output)):
+            raise ValueError('Workspace already belongs to a different saved run.')
+        patterns = project.descriptor['command_storage']['generated'].get(receipt['operation'], [])
+        targets = _targets(workspace, patterns)
+        if 'directories' in receipt and any(receipt['directories'].get(k) != v for k, v in targets.items()):
+            raise ValueError('Generated directory ownership changed since enrollment.')
+        for name in targets:
+            with workspace_lock(_lease_path(workspace / name)):
+                pass  # Establish the entry lock before recording the final workspace timestamp.
+        save_json(_receipt(workspace), dict(receipt, output=str(output), output_id=_id(output),
+                  directories=targets, used_ns=workspace.stat().st_mtime_ns))
+        # Keep the triggering run admitted while acting on older workspaces.
+        removed, skipped = [], []
+        for old in sorted(_candidates(project, directory) - {workspace}):
+            if cancelled():
+                raise ValueError('Project request cancelled.')
+            try:
+                _review(project, old, due=True, removed=removed)
+            except (OSError, RuntimeError, ValueError) as error:
+                skipped.append(dict(workspace=str(old), reason=str(error)))
+    return dict(status='passed', removed=removed, skipped=skipped)

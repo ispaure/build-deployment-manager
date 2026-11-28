@@ -222,6 +222,11 @@ def allocated_bytes(path):
     return total
 
 
+def beyond_keep(entries, *, keep=3, last_used, order_key=None):
+    """Order entries beyond the newest count, using the same tie-break across policies."""
+    return sorted(entries, key=order_key or (lambda p: (last_used(p), p.name)), reverse=True)[keep:]
+
+
 def prune(root, *, eligible, keep=3, age_days=1, apply=False, lock_path=None, now=None, order_key=None,
           max_bytes=None, grace_days=0, last_used=None, protection=None, ownership_files=()):
     """Keep newest/pinned/locked trees; an optional budget can evict recent ones.
@@ -241,12 +246,13 @@ def prune(root, *, eligible, keep=3, age_days=1, apply=False, lock_path=None, no
     rows = []
     lock_path = lock_path or (lambda path: root / ('.' + path.name + '.retention.lock'))
     with workspace_lock(root / '.retention.lock'):
-        entries = sorted((p for p in root.iterdir() if not linked(p) and p.is_dir() and eligible(p)),
-                         key=order_key or (lambda p: (last_used(p), p.name)), reverse=True)
+        entries = [p for p in root.iterdir() if not linked(p) and p.is_dir() and eligible(p)]
+        candidates = beyond_keep(entries, keep=keep, last_used=last_used, order_key=order_key)
         sizes = {path: allocated_bytes(path) for path in entries} if max_bytes is not None else {}
         remaining = sum(sizes.values())
         # Oldest first makes the pressure policy retain the most useful caches.
-        candidates = list(reversed(entries[keep:])) if max_bytes is not None else entries[keep:]
+        if max_bytes is not None:
+            candidates.reverse()
         for path in candidates:
             try:
                 with workspace_lock(lock_path(path)):
