@@ -36,7 +36,7 @@ class ProjectBridge:
 
     def supports_action(self, action):
         if 'commands' in self.descriptor:
-            if action in {'storage_inventory', 'run_storage_maintenance'}:
+            if action in {'storage_inventory', 'delete_storage', 'run_storage_maintenance'}:
                 return 'command_storage' in self.descriptor
             return action in {'plan', 'settings', 'save_settings', 'run_defaults', 'run_choices'}
         declared = self.descriptor.get('adapter_actions')
@@ -96,19 +96,22 @@ class ProjectBridge:
         if preparing:
             row, descriptor = check_storage_registration(self)
         else:
-            maintenance = action in {'storage_maintenance', 'run_storage_maintenance'}
+            maintenance = action in {'storage_maintenance', 'run_storage_maintenance'} or (
+                action == 'delete_storage' and 'commands' in self.descriptor)
             row, descriptor = self.registry.resolve(self.key, trusted=True, reviewed=maintenance)
             if (row['root'] != str(self.root) or descriptor != self.descriptor
                     or maintenance and row['descriptor'] != self.row['descriptor']):
                 raise ValueError('Adapter registration changed; select this project again.')
         if 'commands' in descriptor:
-            if action in {'storage_inventory', 'run_storage_maintenance'} and self.supports_action(action):
+            if action in {'storage_inventory', 'delete_storage', 'run_storage_maintenance'} and self.supports_action(action):
                 if row.get('results_layout') != self.row.get('results_layout'):
                     raise ValueError('Project results layout changed. Reopen the project.')
                 from . import command_storage
                 directory = checked_writer(self.root, self.results_directory)
                 if action == 'storage_inventory':
                     return command_storage.inventory(self, directory, cancelled)
+                if action == 'delete_storage':
+                    return command_storage.delete(self, directory, values.get('selections'), cancelled)
                 return command_storage.maintain(self, directory, values.get('run'), cancelled)
             from .command_project import call
             return call(self.root, descriptor, action, values, cancelled, output_root=self.results_directory)

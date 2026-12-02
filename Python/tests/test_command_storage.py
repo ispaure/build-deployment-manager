@@ -79,8 +79,8 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
             self.assertEqual(len(old), 2)
             self.assertTrue(all(not row['protected'] for row in old))
             self.assertTrue(all((first / name).is_dir() for name in ['source/build/example', 'mobile-project-123']))
-            self.assertIn('does not support action', self.cli('storage', '--delete', 'Command scratch=old',
-                                                              '--confirm', code=1)['error']['message'])
+            self.assertIn('exact generated directory', self.cli('storage', '--delete', 'Command scratch=old',
+                                                                '--confirm', code=1)['error']['message'])
             # Retry on the newest saved run. Its exact receipt lives outside the prepared-workspace root.
             newest = self.root / 'tmp/test-results/proof-4'
             receipt = self.cli('resume', newest)['storage_maintenance']
@@ -92,6 +92,33 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertEqual((out / 'artifacts/compile-0.zip').read_bytes(), b'package')
         self.assertTrue(all((out / name).is_file() for name in ['plan.json', 'result.json', 'compile.log']))
         self.assertFalse(any(Path(row['path']).is_relative_to(first) for row in self.cli('storage')['entries']))
+
+    def test_confirmed_menu_selection_deletes_only_the_named_cache(self):
+        workspace, output, _ = self.start()
+        for _ in range(3):
+            self.start()
+        from build_manager import storage_cleanup
+        from build_manager.storage_inventory import normalize, read_owned_inventory
+
+        selected = workspace / 'source/build/example'
+        other = workspace / 'mobile-project-123'
+        with self.age():
+            row = next(row for row in self.cli('storage')['entries'] if row['path'] == str(selected))
+            selection = row['group'] + '=' + row['name']
+            with workspace_lock(operation_lock_path(workspace)):
+                blocked = self.cli('storage', '--delete', selection, '--confirm')
+                self.assertFalse(blocked['removed'])
+                self.assertTrue(blocked['skipped'])
+            snapshot = normalize(*read_owned_inventory(self.bridge))
+            caches = [row for row in snapshot['rows'] if Path(row['path']) in {selected, other}]
+            preview = storage_cleanup.prepare_preview(self.bridge, caches, 'caches')
+            with patch.object(storage_cleanup, '_current', wraps=storage_cleanup._current) as refresh:
+                result = storage_cleanup.execute(self.bridge, preview)
+            self.assertEqual(refresh.call_count, 1)
+        self.assertCountEqual(result['removed'], [str(selected), str(other)])
+        self.assertFalse(selected.exists())
+        self.assertTrue((workspace / 'artifacts/product.zip').is_file())
+        self.assertEqual((output / 'artifacts/compile-0.zip').read_bytes(), b'package')
 
     def test_leases_holds_artifacts_and_foreign_evidence_protect_older_runs(self):
         # A fresh registration uses its own explicitly configured zero count/age.
@@ -128,6 +155,35 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
                 row = next(r for r in rows if r['path'] == str(path))
                 self.assertTrue(row['protected'])
         self.assertEqual(loose.read_text(), 'separate evidence')
+
+    def test_completed_retention_keeps_latest_payload_and_compact_history(self):
+        self.data['command_storage'].update(keep_completed=2, max_completed_bytes=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        old, output, _ = self.start()
+        newest, newest_output, result = self.start()
+        self.assertFalse((old / 'source').exists())
+        self.assertFalse((old / 'artifacts').exists())
+        self.assertFalse((output / 'artifacts').exists())
+        self.assertIn(str(old / 'source'), result['removed'])
+        self.assertTrue(all((output / name).is_file() for name in ('plan.json', 'result.json', 'compile.log')))
+        self.assertTrue(json.loads((output / 'result.json').read_text())['retirement'])
+        self.assertTrue((newest / 'source/build/example/scratch').is_file())
+        self.assertTrue((newest_output / 'artifacts/compile-0.zip').is_file())
+
+    def test_completed_retention_respects_pins_and_keeps_the_configured_count(self):
+        self.data['command_storage'].update(keep_completed=2)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        pinned, _, _ = self.start()
+        (pinned / 'source/.keep').touch()
+        oldest, old_output, _ = self.start()
+        previous, _, _ = self.start()
+        latest, _, result = self.start()
+        self.assertTrue((pinned / 'source/.keep').is_file())
+        self.assertFalse((oldest / 'source').exists())
+        self.assertIn(str(old_output / 'artifacts'), result['removed'])
+        self.assertTrue(all((path / 'source').is_dir() for path in (previous, latest)))
 
     def test_bad_identity_replaced_directory_and_redirects_refused(self):
         workspace, out, _ = self.start()

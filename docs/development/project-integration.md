@@ -114,6 +114,19 @@ the active results directory appear as protected for manual review. The
 inventory action is read-only. Inspect the per-run `storage-maintenance.json`
 for removed paths and protected candidates skipped during the sweep.
 
+The project Cleanup menu and the confirmed `storage --delete` command can remove
+eligible command scratch. The owner checks the saved run, artifacts and leases
+again before removing the reviewed directories.
+
+Set `keep_completed` to retain only the latest successful command payloads per
+operation. Older runs keep their plans, reports and logs. Their captured
+sources and original and copied packages are removed, and their runs are
+retired from continuation. `max_completed_bytes` optionally reduces payload
+retention further under disk pressure. The newest successful run for each
+operation, pins, active leases and pending workflows take precedence over the
+budget. The budget covers enrolled command payloads in the current results
+location and does not govern ad hoc files or other results folders.
+
 ## Small adapter facade
 
 `build_manager.adapter_sdk` exposes API_VERSION, Plan, Phase, load_profile,

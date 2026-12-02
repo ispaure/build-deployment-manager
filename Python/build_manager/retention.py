@@ -156,9 +156,7 @@ def _hold_expirations(record):
     return leases.values()
 
 
-def protection_reason(path):
-    """Explain persistent protection separately from an active operation lease."""
-    path = Path(path)
+def _hold_protection_reason(path):
     record = path.parent / ('.' + path.name + '.manager-holds.json')
     try:
         expires = max(_hold_expirations(record), default=0)
@@ -167,6 +165,14 @@ def protection_reason(path):
             return 'Retained for workflow review/reconciliation until ' + until
     except (OSError, ValueError, TypeError, OverflowError, AttributeError):
         return 'Unreadable workflow hold; protected' # Never sweep uncertain ownership.
+    return ''
+
+
+def protection_reason(path):
+    """Explain persistent protection separately from an active operation lease."""
+    path = Path(path)
+    if reason := _hold_protection_reason(path):
+        return reason
     try:
         return 'Pinned by .keep' if has_keep_marker(path) else ''
     except OSError:
@@ -202,6 +208,32 @@ def nested_workflow_hold_reason(path):
                     return 'Contains retained workflow outputs; protected'
     except (OSError, ValueError, TypeError, AttributeError):
         return 'Unreadable nested workflow hold; protected'
+    return ''
+
+
+def tree_protection_reason(path):
+    """Check pins and workflow holds in one pass over command scratch."""
+    if reason := _hold_protection_reason(path):
+        return reason
+    pending = [native_path(path)]
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        if os.name != 'nt' or not linked(Path(entry.path)):
+                            pending.append(entry.path)
+                        continue
+                    if entry.name == '.keep':
+                        return 'Pinned by .keep'
+                    if entry.name.startswith('.') and entry.name.endswith('.manager-holds.json'):
+                        record = Path(entry.path)
+                        if linked(record):
+                            return 'Unreadable nested workflow hold; protected'
+                        if any(expires > time.time() for expires in _hold_expirations(record)):
+                            return 'Contains retained workflow outputs; protected'
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 'Unreadable nested workflow hold or pin state; protected'
     return ''
 
 

@@ -4,6 +4,7 @@
 """Retention of project-declared scratch created in a fresh command workspace."""
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from .history import MAX_RESULT_BYTES, load_run
 from .locking import WorkspaceBusy, operation_lock_path, workspace_lock
 from .profiles import save_json
 from .retained_evidence import passed_phase_rows, select_artifact, verify_artifact
-from .retention import beyond_keep, linked, nested_workflow_hold_reason, protection_reason, remove_tree
+from .retention import allocated_bytes, beyond_keep, linked, remove_tree, tree_protection_reason
 
 WORKSPACE = re.compile(r'prepared-[a-f0-9]{32}')
 COMPONENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_. -]*')
@@ -29,9 +30,14 @@ class ProtectedRun(ValueError):
 
 
 def validate_policy(policy, operations):
-    if not isinstance(policy, dict) or set(policy) - {'generated', 'keep', 'age_days'}:
+    limits = {'keep', 'age_days', 'keep_completed', 'max_completed_bytes'}
+    if not isinstance(policy, dict) or set(policy) - {'generated'} - limits:
         raise ValueError('Command storage requires generated paths by operation.')
-    for key in ('keep', 'age_days'):
+    if 'max_completed_bytes' in policy and 'keep_completed' not in policy:
+        raise ValueError('A completed payload budget requires a completed run count.')
+    if policy.get('keep_completed') == 0:
+        raise ValueError('Keep at least one completed run per operation.')
+    for key in limits & policy.keys():
         if key in policy and (type(policy[key]) is not int or policy[key] < 0):
             raise ValueError(f'Command storage {key} must be a nonnegative integer.')
     groups = policy.get('generated')
@@ -143,11 +149,15 @@ def _read(project, workspace):
             not isinstance(receipt.get('output'), str) or not isinstance(receipt.get('output_id'), list)
             or not isinstance(receipt.get('directories'), dict) or type(receipt.get('used_ns')) is not int):
         raise ValueError('Incomplete command storage receipt.')
+    if 'payload_ids' in receipt and not isinstance(receipt['payload_ids'], dict):
+        raise ValueError('Invalid command payload ownership.')
+    if 'payload_bytes' in receipt and (type(receipt['payload_bytes']) is not int or receipt['payload_bytes'] < 0):
+        raise ValueError('Invalid command payload size.')
     return receipt
 
 
 @contextmanager
-def _saved_run(project, workspace, output, identity):
+def _saved_run(project, workspace, output, identity, *, discard_payload=False):
     """Use executor lock order, then bind the saved result and plan to the original preparation."""
     _plain(output)
     if (project.root not in output.parents or output == workspace or output in workspace.parents
@@ -175,9 +185,10 @@ def _saved_run(project, workspace, output, identity):
             raise ProtectedRun('Run is incomplete or held for continuation.')
         rows = passed_phase_rows(report, [phase.id for phase in plan.phases])
         for path in (output, workspace):
-            reason = protection_reason(path) or nested_workflow_hold_reason(path)
+            reason = tree_protection_reason(path)
             if reason:
                 raise ProtectedRun(reason)
+        expected_originals, expected_copies = set(), set()
         for phase in plan.phases:
             row = rows[phase.id]
             if len(row.get('artifacts', [])) != len(phase.artifacts):
@@ -188,7 +199,16 @@ def _saved_run(project, workspace, output, identity):
                     raise ValueError('Package lies outside the prepared artifact directory.')
                 copy = select_artifact(row, original, copied_under=output / 'artifacts')
                 _plain(Path(copy['path']))
-                verify_artifact(copy, file_sha256)
+                if discard_payload:
+                    expected_originals.add(original)
+                    expected_copies.add(Path(copy['path']))
+                else:
+                    verify_artifact(copy, file_sha256)
+        if discard_payload:
+            for folder, expected in zip(_payload_paths(workspace, output)[1:], (expected_originals, expected_copies)):
+                _plain(folder)
+                if folder.exists() and set(folder.iterdir()) - expected:
+                    raise ProtectedRun('Artifact folder contains files outside the saved run inventory.')
         yield receipt
 
 
@@ -264,15 +284,22 @@ def _completed_targets(project, workspace, receipt):
     return [workspace / name for name in present]
 
 
-def _review(project, workspace, *, due, removed=None):
+def _review(project, workspace, *, due, removed=None, selected=None):
     receipt = _read(project, workspace)
     if not receipt.get('output'):
         raise ValueError('Prepared workspace has no enrolled successful run.')
+    if not receipt['directories'] and selected is None:
+        return []
     output = Path(receipt['output'])
     with _saved_run(project, workspace, output, receipt['plan_identity']) as locked:
         if receipt != locked or receipt.get('output_id') != _id(output):
             raise ValueError('The completed run or its ownership receipt changed.')
         targets = _completed_targets(project, workspace, receipt)
+        if selected is not None:
+            available = {path.relative_to(workspace).as_posix(): path for path in targets}
+            if selected - available.keys():
+                raise ValueError('Selected scratch is missing or is no longer enrolled.')
+            targets = [available[name] for name in sorted(selected)]
         with ExitStack() as locks:
             for path in targets:
                 lock = _lease_path(path)
@@ -281,7 +308,7 @@ def _review(project, workspace, *, due, removed=None):
                 locks.enter_context(workspace_lock(lock))
                 if due and path.stat().st_mtime_ns > _cutoff(project.descriptor['command_storage']):
                     raise ValueError('Generated directory was recently used.')
-                reason = protection_reason(path) or nested_workflow_hold_reason(path)
+                reason = tree_protection_reason(path)
                 if reason:
                     raise ValueError(reason)
                 _foreign_tree(path)
@@ -315,6 +342,106 @@ def inventory(project, directory, cancelled):
     return rows
 
 
+def delete(project, directory, selections, cancelled):
+    """Remove only reviewed, eligible command scratch through its owning receipt."""
+    if not isinstance(selections, dict) or set(selections) != {GROUP}:
+        raise ValueError('Select exact Command scratch entries from the project inventory.')
+    names = selections[GROUP]
+    if not isinstance(names, list) or not names or any(not isinstance(name, str) for name in names):
+        raise ValueError('Select exact Command scratch entries from the project inventory.')
+    by_workspace = defaultdict(set)
+    for name in names:
+        parts = name.split('/')
+        if len(parts) < 2 or not WORKSPACE.fullmatch(parts[0]) or any(
+                not COMPONENT.fullmatch(part) or part.endswith((' ', '.')) for part in parts[1:]):
+            raise ValueError('Select an exact generated directory from the project inventory.')
+        by_workspace[directory / parts[0]].add('/'.join(parts[1:]))
+    removed, skipped = [], []
+    with workspace_lock(_plain(directory / '.command-storage.lock')):
+        candidates = _candidates(project, directory)
+        for workspace, selected in by_workspace.items():
+            if cancelled():
+                break
+            try:
+                if workspace not in candidates:
+                    raise ValueError('Scratch is protected by retention or is no longer enrolled.')
+                _review(project, workspace, due=True, removed=removed, selected=selected)
+            except (OSError, RuntimeError, ValueError) as error:
+                skipped.append(f'{workspace.name}: {error}')
+    return dict(removed=removed, skipped=skipped)
+
+
+def _payload_paths(workspace, output):
+    return workspace / 'source', workspace / 'artifacts', output / 'artifacts'
+
+
+def _payload_ids(workspace, output):
+    paths = [_plain(path) for path in _payload_paths(workspace, output)]
+    return {str(path): _id(path) for path in paths if path.is_dir()}
+
+
+def _compact(project, workspace, receipt, removed):
+    output = Path(receipt['output'])
+    with _saved_run(project, workspace, output, receipt['plan_identity'], discard_payload=True) as locked:
+        if receipt != locked or receipt['output_id'] != _id(output):
+            raise ValueError('The completed run or its ownership receipt changed.')
+        paths = [_plain(path) for path in _payload_paths(workspace, output)]
+        targets = [path for path in paths if path.exists()]
+        for target in targets:
+            if receipt['payload_ids'].get(str(target)) != _id(target):
+                raise ValueError('Completed run payload directory was replaced.')
+            _foreign_tree(target)
+        record = output / 'result.json'
+        _, result = load_run(record)
+        # Disable continuation before dropping the workspace. A partial removal
+        # can be retried because compaction does not need to read artifact bytes.
+        if not result.get('retirement'):
+            result['retirement'] = dict(at=datetime.now(timezone.utc).isoformat(),
+                reason='Local storage retention removed the disposable payload. Run evidence remains.')
+            save_json(record, result)
+        for target in targets:
+            remove_tree(target)
+            removed.append(str(target))
+        save_json(_receipt(workspace), dict(receipt, compacted=True, directories={},
+                  used_ns=workspace.stat().st_mtime_ns, payload_bytes=0))
+
+
+def _compact_completed(project, directory, current, cancelled, removed, skipped):
+    policy = project.descriptor['command_storage']
+    if 'keep_completed' not in policy:
+        return
+    budget = policy.get('max_completed_bytes')
+    grouped = defaultdict(list)
+    for workspace in _workspaces(directory):
+        if cancelled():
+            raise ValueError('Project request cancelled.')
+        try:
+            receipt = _read(project, workspace)
+            if not receipt.get('output') or not receipt.get('payload_ids') or receipt.get('compacted'):
+                continue
+            grouped[receipt['operation']].append((workspace, receipt))
+        except (OSError, ValueError):
+            continue
+    candidates, total = [], 0
+    for entries in grouped.values():
+        entries.sort(key=lambda row: (row[1]['used_ns'], row[0].name), reverse=True)
+        for index, (workspace, receipt) in enumerate(entries):
+            size = receipt.get('payload_bytes', 0)
+            total += size
+            if index and workspace != current:
+                candidates.append((receipt['used_ns'], workspace, receipt, size, index >= policy['keep_completed']))
+    for _, workspace, receipt, size, expired in sorted(candidates):
+        if not expired and (budget is None or total <= budget):
+            continue
+        if cancelled():
+            raise ValueError('Project request cancelled.')
+        try:
+            _compact(project, workspace, receipt, removed)
+            total -= size
+        except (OSError, RuntimeError, ValueError) as error:
+            skipped.append(dict(workspace=str(workspace), reason=str(error)))
+
+
 def maintain(project, directory, run, cancelled):
     if not isinstance(run, dict) or any(not isinstance(run.get(k), str) for k in ('workspace', 'output', 'plan_identity')):
         raise ValueError('Command storage requires the exact saved run.')
@@ -341,10 +468,18 @@ def _sweep(project, directory, workspace, output, identity, cancelled):
         for name in targets:
             with workspace_lock(_lease_path(workspace / name)):
                 pass  # Establish the entry lock before recording the final workspace timestamp.
-        save_json(_receipt(workspace), dict(receipt, output=str(output), output_id=_id(output),
-                  directories=targets, used_ns=workspace.stat().st_mtime_ns))
+        enrolled = dict(receipt, output=str(output), output_id=_id(output),
+                        directories=targets, used_ns=workspace.stat().st_mtime_ns)
+        policy = project.descriptor['command_storage']
+        if 'keep_completed' in policy:
+            payload_ids = _payload_ids(workspace, output)
+            enrolled.setdefault('payload_ids', payload_ids)
+            if 'max_completed_bytes' in policy and 'payload_bytes' not in enrolled:
+                enrolled['payload_bytes'] = sum(allocated_bytes(Path(path)) for path in payload_ids)
+        save_json(_receipt(workspace), enrolled)
         # Keep the triggering run admitted while acting on older workspaces.
         removed, skipped = [], []
+        _compact_completed(project, directory, workspace, cancelled, removed, skipped)
         for old in sorted(_candidates(project, directory) - {workspace}):
             if cancelled():
                 raise ValueError('Project request cancelled.')

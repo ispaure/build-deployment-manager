@@ -216,6 +216,24 @@ def execute(project, preview, *, cancelled=lambda: False,
         result['skipped'].extend(changed)
         result['skipped'].extend(row['label'] + ': Nothing removed because the preview changed.' for row in rows)
         return result
+    # Command scratch has a fixed set of disjoint, receipt-owned locations.
+    # Its owner revalidates each selected location under its own leases.
+    from .command_storage import GROUP
+    if (rows and preview.action in {'outputs', 'caches'} and 'command_storage' in project.descriptor
+            and all(row['action']['group'] == GROUP for row in rows)):
+        report(0, total, 'Removing selected command scratch…')
+        try:
+            outcome = project.with_cancellation(cancelled).delete_storage(
+                {GROUP: [row['action']['name'] for row in rows]})
+            result['removed'].extend(outcome['removed'])
+            result['skipped'].extend(outcome['skipped'])
+        except (OSError, ValueError, RuntimeError) as error:
+            if not cancelled():
+                result['failed'].append(str(error))
+        result['cancelled'] = cancelled()
+        report(0 if result['cancelled'] else total, total,
+               'Cleanup stopped' if result['cancelled'] else 'Cleanup finished')
+        return result
     processed = 0
     for index, row in enumerate(rows):
         processed = index
