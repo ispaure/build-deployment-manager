@@ -135,22 +135,7 @@ or copy credential files. Direct editors and bridge writers share this guard. Pr
 and registration defaults live in the OS application-config directory. These
 checks provide defense in depth; trusted adapter code remains outside a sandbox.
 
-## Adoption and verification
-
-Portable tests cover isolated intent forwarding, gate enforcement, approval,
-overlap, retained preparation, partial/unknown outcomes, GUI-to-CLI continuation,
-settings cancellation and credential rejection using temporary harmless projects.
-Owning projects must implement `journey_plan` and prove actual source/artifact/
-recipient identity and provider receipts with explicitly authorized fixtures.
-Existing projects are not silently upgraded by this manager extension.
-Logistics now implements this contract in its owning repository, including a
-shared source/settings capture and the existing native release gates. See its
-`docs/development/build-manager-journeys.md` for usage and remaining native acceptance.
-
-- [Adapter contract](adapters.md)
-- [Guided UI](../user/guided-ui.md)
-- [Workflow review and recovery](../user/workflows.md)
-- [Documentation home](../docs.md)
+Use [validation](validation.md) to test the real bridge and affected consumer contracts. Confirm source, package and recipient policy in the owning project.
 
 ## Explicit execution and one-run values
 
@@ -299,3 +284,5 @@ guess identities from display names. Proposal cards retain canonical IDs separat
 from labels. Opening a device card then scopes its graph, progress and destination
 details to that device; shared compilation remains in its package card. Captured
 action policy determines approval badges even if today's descriptor differs.
+
+[Developer guide](development.md)

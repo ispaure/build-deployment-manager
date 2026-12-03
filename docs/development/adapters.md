@@ -468,13 +468,6 @@ separate from installed/pinned acceptance: it must preserve the consumer namespa
 and report the actual candidate source. This planner never updates a pin,
 submodule or subtree, and portable compatibility never implies release acceptance.
 
-## Simplified integrations
-
-For the command descriptor, additive adapter facade and shared guest lifecycle,
-see [project integration](project-integration.md). Existing API-1 bridges remain
-supported. Command projects derive capabilities from their operation catalog;
-custom adapters can use the same capability resolver as the manager.
-
 ## Optional tooling bootstrap before adapter imports
 
 Declare `tooling_status` and optionally `tooling_update` in `adapter_actions`.
@@ -599,3 +592,5 @@ confirmed-absence interval rather than admitting a replay. Five seconds of
 confirmed absence can end reconciliation. The original operation deadline and
 owned cancellation still bound unknown observations, and success requires the
 matching receipt with an actual integer exit code.
+
+[Developer guide](development.md)

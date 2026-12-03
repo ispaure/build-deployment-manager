@@ -3,8 +3,7 @@
 Open **Project settings → Delivery** and select the provider. The sidebar shows
 the same provider pages across projects. Unavailable pages explain why delivery
 is disabled. Each project supplies the fields for the providers it supports.
-Select **Help** beside a field
-for the exact input and a link to the provider’s instructions. Tester groups and
+Select **Help** beside a field for the exact input and a link to the provider’s instructions. Tester groups and
 messages that seed a new run are under **Run defaults**, with links from the
 provider pages. Review the destination and recipient group before starting a run.
 
@@ -16,7 +15,7 @@ record using this number. The **Bundle ID** identifies the signed app, the **SKU
 is for inventory, and your Apple Account is your sign-in. API key and issuer IDs
 belong to authentication. A project can guard the app’s identity in its tracked
 configuration and show it here as read-only.
-[Apple App Information reference](https://developer.apple.com/help/app-store-connect/reference/app-information/app-information)
+[Apple App Information reference](https://developer.apple.com/help/app-store-connect/reference/app-information/app-and-compliance-information)
 
 For an external recipient group, choose **Apps → your app → TestFlight →
 External Testing** and copy the group’s displayed name. The saved group
@@ -54,7 +53,7 @@ the workflow. Local account references stay on this computer.
 
 ## Account references
 
-Use **More → Accounts** to manage shared references and select the account for
+Use **More → Accounts…** to manage shared references and select the account for
 the project. For an environment-based reference, enter the variable name such
 as `GH_TOKEN`. For a credential helper, use the reference configured on the
 machine. Keep token values in the credential provider.
@@ -75,3 +74,5 @@ Download the profile from **Certificates, Identifiers & Profiles → Profiles** 
 keep it in protected storage outside the checkout. If the project supports
 automatic signing, follow its instructions for leaving manual references empty.
 [Apple provisioning profiles](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile)
+
+[User guide](user.md)

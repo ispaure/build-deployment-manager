@@ -8,8 +8,8 @@ the registered checkout and invokes its adapter in the project interpreter.
 ## Scope and accounting
 
 An inventory covers the selected registration. The sources are the adapter's
-current `storage_inventory` rows and evidence entries from the descriptor's
-`results` and optional `test_evidence` folders. Only explicit adapter cache
+current `storage_inventory` rows and evidence entries from the registration's active and known results roots, plus optional
+`test_evidence` folders. Old result roots retain their recorded paths. Only explicit adapter cache
 descriptions can classify an output as a rebuildable cache. All other adapter
 outputs go in Builds and working files and retain their project descriptions.
 Run holds refer to entries and contribute no allocation of their own. The
@@ -68,6 +68,8 @@ entries to their owners.
 - **Adoption** goes through the adapter's `enroll_storage` action and follows
   project policy.
 
+Command projects can separately enroll scratch and opt into completed payload retention. The policy is verified against the exact saved run. See [command scratch retention](project-integration.md#command-scratch-retention).
+
 The index and the chart supply measurements and presentation. The adapter and
 evidence or retirement owners apply the live guards at the point of mutation.
 
@@ -81,3 +83,5 @@ allows the admitted operation to finish. Closing waits for that work to drain.
 The cleanup result records completed, skipped and failed entries. Refresh
 ownership and evidence after invalidating affected measurements and before
 allowing further destructive actions.
+
+[Developer guide](development.md)

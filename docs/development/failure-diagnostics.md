@@ -93,21 +93,10 @@ surviving executor can continue; its outcomes must be read through normal histor
 
 ## Validation
 
-Use the checkout `.venv`, `PYTHONPATH=Python:Python/tests` and offscreen Qt for
-`test_diagnostics`, `test_manager_diagnostics` and `test_diagnostics_ui`, plus the
-affected results/navigation/preparation tests. Fixtures cover synthetic secrets,
-paths/arguments/key boundaries, safe field extraction, byte/line/read bounds,
-bad links/records, selected cases, current/saved failures, exact local copy,
-cancelled/stale workers, unknown/partial delivery, abrupt owned-child exit,
-concurrent hook teardown and unchanged last-valid run bytes. Only explicitly owned
-disposable subprocesses may be terminated. Native first-use review is separate
-from portable tests; protect/restore clipboard MIME data in memory for any actual
-native clipboard check, without logging its prior contents.
-
-The organization borrows overview-to-problem navigation from
-[TeamCity](https://www.jetbrains.com/help/teamcity/investigating-and-muting-build-failures.html),
-structured failure detail from [GitLab](https://docs.gitlab.com/ci/testing/unit_test_reports/),
-and scoped step/log context from [GitHub Actions](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-workflow-run-logs).
-These are task-flow references, not execution policy or visual templates.
+Use `test_diagnostics.py`, `test_manager_diagnostics.py` and
+`test_diagnostics_ui.py` with [the relevant lifecycle tests](validation.md).
+Cover bounded reads, sharing redaction, cancellation, an explicit clipboard
+write and preserved run bytes. Keep native clipboard or desktop acceptance
+separate from offscreen fixtures.
 
 [Developer guide](development.md) · [User recovery guide](../user/workflows.md)

@@ -109,18 +109,13 @@ version and destination in plan/source/settings and prepared evidence. Preserve
 destination-specific receipts and reconcile unknown provider outcomes before retry.
 GitHub release and mobile deployment are separate destinations even in one sweep.
 
-## Required adoption checklist
+## Test the integration
 
-Logistics maps mobile, desktop and release checks into these groups using its own
-interpreter and source snapshots. Blue Hole maps pure-Python contracts and Blender
-integration/packaging/enable checks using its own supported Blender runtime. Each
-project adds tests for descriptor selection, exact suite forwarding, JUnit output
-on failure, unavailable-native-host behavior, release gate completeness and
-effect dependencies. Neither project can satisfy this contract solely by adding
-suite labels. Native install/deploy validation needs authorized disposable targets;
-publication/dispatch is a separately authorized acceptance action.
+Verify exact suite forwarding, required host handling, a failed case's JUnit
+output, and every release gate that depends on the suite. See
+[consumer and native validation](validation.md#what-each-pass-establishes).
 
-## Reporting helpers and current adoption
+## Reporting helpers
 
 The headless `build_manager.reporting` module provides `write_junit(path, suite,
 cases)`, `JUnitResult` and `run_suite(suite, output, name, fail_on_skip=True)` for
@@ -159,37 +154,13 @@ they cannot change phase identity, authorize actions, or satisfy dependencies.
 Once a structured stream is active, intermediate JUnit snapshots no longer
 overwrite it. Final retained JUnit remains authoritative. File identities from
 observed events are carried into matching final cases for the nested timing tree.
-The Logistics isolated runner and the optional manager `JUnitResult` producer
-emit these events at test start and finish. Standalone runs without the opt-in
+The optional `JUnitResult` producer emits these events at test start and finish. Standalone runs without the opt-in
 environment variable keep their normal output and dependencies.
 
 The [Manager event transport](automation-api.md#execution-and-evidence) can
 send these inventories as compact frames with resynchronization checkpoints.
 Adapters and runners continue to emit schema-1 stdout markers and declare
 JUnit artifacts through the existing interfaces.
-
-Logistics now declares host contracts/UI, Android native/runtime, iOS native and
-complete tester acceptance. Its existing isolated runner emits measured JUnit
-cases, and reviewed tester workflows require tooling, desktop UI, mobile-host and
-full native/runtime acceptance before
-preparation and upload. iOS release coverage always includes iPhone, Duo and iPad;
-standalone iPad coverage remains optional. Imported iOS runtime evidence remains
-an explicit file reference and a retained acceptance artifact.
-
-Blue Hole now declares portable contracts, Blender integration, package inspection
-and complete release acceptance. Release native validation installs the exact ZIP
-in isolated Blender directories and records its checksum. Full case inventories,
-no-skip policy and exact-source hosted evidence gate its reviewed GitHub draft.
-Source implementation and portable integration are present in both repositories;
-real native/hosted acceptance and committed dependency-pin rollout remain separate.
-
-## Declarative suite discovery
-
-[Project test manifests](test-manifests.md) define conventional roots, explicit
-pinned dependency suites, named project interpreters and success prerequisites.
-Logistics desktop and mobile host validation now require commonUtils before
-project host suites. Suite discovery does not execute tests or replace native
-acceptance.
 
 ## Publicly verifiable test receipts
 
@@ -245,3 +216,7 @@ Bounded live test-progress events also accept the same optional `stage` field;
 these remain advisory and cannot replace final evidence. Results exposes a Stage
 column/filter in Tests, a Stage column in Timing, and stage text in case details
 and live tooltips. A display filter does not narrow acceptance or alter execution.
+
+Use [test manifests](test-manifests.md) for execution discovery and [Logistics integration](logistics-integration.md) for its owning suites.
+
+[Developer guide](development.md)

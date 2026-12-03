@@ -126,3 +126,22 @@ pagination isolation, exact waits, private diagnostics and lost/ambiguous writes
 Consumer checks verify the actual generated JWT signature and retained release
 policy. No live account login, provider write or native upload acceptance is
 implied by these tests.
+
+## Emulator and simulator admission
+
+Local Android emulator support is gated by `hosts.py` and requires macOS
+with matching SDK image ABI and working acceleration. A provider adapter
+can explicitly use `execution_context='github-actions'` for Linux x64.
+`android_emulators.py` verifies actual runner environment markers, access to
+`/dev/kvm`, a native x86_64 image and positive KVM acceleration before
+creating an AVD. Caller-supplied emulator overrides cannot supply runner
+markers. A disposable lease records host, context and the AVD/process
+identity used for cleanup. Test admission with fakes and qualify hosted
+execution separately.
+
+`apple_simulators.py` bounds native commands and reports unresolved process
+IDs if cancellation cannot prove retirement. Scope lifecycle cleanup to the
+owned simulator or emulator and retain evidence before removing it. See
+[host capabilities](../user/hosts.md) for operator prerequisites.
+
+[Developer guide](development.md)

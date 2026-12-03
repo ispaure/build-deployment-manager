@@ -78,18 +78,6 @@ manager can show actual counts, timings and failures. Merely declaring a suite
 must never count as running it. Native acceptance, source identity, required
 release scope and delivery policy remain owned by the project.
 
-Logistics uses this manifest for desktop and mobile host validation. Pinned
-commonUtils tests precede Logistics tests; mobile project host suites then precede
-native/runtime acceptance. Focused advanced tests intentionally run only their
-selected scope and cannot replace full delivery gates. The exact phases and
-prerequisites are visible in Review and Run; the configuration proposal is a
-summary until the adapter has prepared its plan.
-
-- [Test organization](test-organization.md)
-- [Adapter contract](adapters.md)
-- [Documentation home](../docs.md)
-
-
 ## Test structure and smoke gates
 
 Projects can opt into source classification validation by declaring
@@ -134,3 +122,5 @@ encode not-run entries as skipped with an explicit reason, while the owning JSON
 report retains not-run status and incomplete coverage. Unrun or narrowed evidence
 cannot satisfy a full release gate. Missing required dependencies and malformed
 classification are preflight failures, not passing skips.
+
+[Developer guide](development.md)

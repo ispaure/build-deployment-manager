@@ -67,7 +67,7 @@ Portable overlapping-process tests are generic scheduling evidence, not proof of
 concurrent Android/iOS acceptance on unavailable hardware.
 
 Plan-level resource amounts can reserve capacity when an entire session truly
-owns a shared resource. Logistics no longer reserves one generic mobile session
+owns a shared resource. Logistics uses scoped resource declarations in place of one generic mobile session
 or orders the complete Android branch after iOS. Its independent platform branches
 can overlap within the worker limit; per-step build/cache/workspace/signing locks
 serialize actual contention. Explicit cleanup dependencies between successive iOS
@@ -187,3 +187,5 @@ Older staged helpers reject the invocation option before launching a child.
 Owned Linux removal waits briefly for invocation locks to retire before deleting
 reports. It retains the ownership marker until the content is gone, preserving
 retryable cleanup proof when a writer or filesystem error prevents removal.
+
+[Storage management](storage-management.md) · [Developer guide](development.md)

@@ -1,36 +1,48 @@
-# Historical data and migration
+# Settings storage and migration
 
-Schema 1 plans and results remain readable without in-place rewriting. An old
-plan remains trusted executable input; loading it never implies permission to
-publish. Existing Logistics profiles, credential references, build counters,
-prepared artifacts, result history and storage locations retain their owner.
-The external engine is installed explicitly into each project tooling environment.
-No leftover local engine is used as fallback.
-
-Unsupported future schemas stop before execution. Preserve original files during
-any explicit migration and validate the new settings before changing authority.
-Prepared artifacts retain their captured identity when profiles change.
+The [configuration file guide](../user/configuration-files.md) lists the active
+on-disk layout. The Manager owns registration, persistence and shared references.
+Projects own profile schema, validation, guarded identities and effective
+settings. The bridge supplies the stable registration's profile path.
 
 ## Private settings layers
 
-Shared account references, machine settings and per-project profiles have separate
-namespaces in the private settings store. A field declares whether account or
-machine defaults may supply it. Precedence is tracked defaults, selected account,
-selected machine, project profile, documented environment variable, run override.
-Guarded identities cannot be overridden. Effective values carry their origin.
-Accounts cannot supply project destinations; authentication and signing remain
-separate. Reference availability does not establish provider publish permission.
+Effective values use their declared sources and carry origin metadata. For
+fields eligible for all layers, precedence runs from tracked defaults through
+selected account, selected machine, checkout profile, documented environment
+value and one-run override. Projects define which fields may use each source.
+Guarded identities remain fixed. Shared accounts offer protected helper,
+environment-name or file references. Projects decide where credentials apply,
+and they own release destinations and signing policy.
 
-The GUI Accounts dialog stores protected file/helper/environment-name references,
-never key/token contents. Project adapters declare allowed account field mappings.
-Logistics maps shared TestFlight account JSON references and GitHub reference/kind
-pairs; Blue Hole maps GitHub reference/kind pairs. Destinations remain project-owned.
-Firebase CLI and existing Git credential-helper behavior remain project-owned.
+The shared device catalogs store exact IDs and display names. The bridge
+merges them with adapter choices for supported mobile recipient fields. The
+project still validates the selected recipient and actual connection. Account
+bindings use the descriptor project ID. Profiles, remembered choices and
+private presets belong to individual registrations.
 
-Explicit legacy import validates and records a checksum before publishing private
-settings. Repeating an unchanged import is idempotent; changed legacy input stops
-for authority resolution. The original remains untouched and authoritative until
-explicitly selected otherwise. Failed validation leaves it usable. No automatic
-migration of the owner's live credentials or counters occurs. Logistics plans
-capture effective settings and a private per-run profile; later settings edits
-cannot relabel or redirect that plan's prepared artifacts.
+## Read older data
+
+Initial conversion stages the configuration tree under its writer locks. The
+named projects conversion keeps registration IDs, selection, presets and
+profiles, including those for unavailable checkouts. It can read descriptors
+to seed device labels without importing adapters. Once published, the new
+tree is authoritative. The old top-level files remain snapshots for recovery
+with the old Manager version.
+
+Registry writes publish atomic files. Adding publishes the registration file
+before adding it to the index. Removal drops index membership while keeping
+the project's private folder. A checkout move through Locate preserves its ID.
+For an adapter-controlled field reset, see [Project settings](project-integration.md#project-settings).
+
+An explicit legacy import validates the source and records a checksum before
+publishing private settings. Repeating an unchanged import is safe. Changed
+input needs an explicit decision about which copy is authoritative.
+
+Schema 1 plans and results remain readable at their recorded paths. Unsupported
+future schemas stop before execution. Loading an older plan keeps its original
+approval requirements. Resume verifies the immutable plan and evidence and may
+require explicit engine review. Preserve the original recorded paths and
+artifact identities when changing where new runs are written.
+
+[Developer guide](development.md)

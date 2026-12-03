@@ -142,34 +142,24 @@ available for existing GUI/process consumers, including its cancellation marker
 and reviewed-step arguments. New automation should use `build-manager` or
 `python -m build_manager.cli` for compact results and discovery.
 
-## Validation
+Use the CLI, registry and workflow fixtures in [Validation](validation.md) to exercise the facade with isolated interpreters and harmless external-action fixtures.
 
-From the repository root, using the locked manager environment and pinned real
-commonUtils source root:
+## Saved choices
 
-```sh
-PYTHONPATH=Python .venv/bin/python -m unittest discover -s Python/tests -p test_cli.py -v
-PYTHONPATH=Python .venv/bin/python -m unittest discover -s Python/tests -p test_registry.py -v
-PYTHONPATH=Python .venv/bin/python -m unittest discover -s Python/tests -p test_workflows.py -v
-```
-
-The CLI contracts use disposable isolated project interpreters, real harmless
-child processes and synthetic delivery effects that only write fixture files.
-They cover argument preservation, descriptor-only discovery, preparation/run,
-compact failures, bounded log reads, review/resume identity checks, changed
-artifacts, uncertain outcomes, credential redaction, headless imports, existing
-module execution and POSIX signal cancellation. They do not establish native
-Windows process cancellation, VM/device operation or actual provider deployment
-acceptance. No production build, publish or dispatch is needed to validate these
-contracts. Keep raw evidence under ignored `tmp/test-results/<run-id>/`.
-
-## Shared presets and reviewed engine continuation
+The registry accepts either an operation selection (`operation`, `platform`,
+`backend`, optional `suite` and `run_options`) or an integrated selection
+(`goal` of `validate` or `deliver`, `selected_platforms`,
+`selected_destinations` and `platform_backends`). Both forms accept
+`revision`, `release_tag`, `build_override` and string-valued `run_overrides`.
+Keep authentication in protected references.
 
 `ManagerAPI.presets(project)`, `save_preset(name, choices, project=..., replace=False)`
 and `prepare_preset(name, project=...)` use the existing registry selection schema.
 Preset preparation routes through the ordinary bridge operation/journey validators;
 project code remains isolated. GUI registry values are reused, with no second
 preset store. `start` is prepare plus ordinary supervised execution.
+
+## Reviewed continuation
 
 `review_run` returns an optional `engine_change` binding the retained/current
 runtime identities. `run_plan(..., resume=True, engine_review=identity)` accepts
@@ -202,3 +192,5 @@ authorization. See [the retained-input contract](adapters.md#optional-delivery-f
 for the exact payload, ownership and validation boundaries. The manager does not
 require current HEAD to equal the retained source; the project must verify its
 retained snapshot and selected platform's prerequisite closure.
+
+[Developer guide](development.md)

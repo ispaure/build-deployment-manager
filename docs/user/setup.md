@@ -1,154 +1,79 @@
-# Set up and launch the manager
+# Set up and launch the Manager
 
-Use this guide to open the manager from a Git checkout. You need Git, Python
-3.12.2 and uv, plus internet access for packages not already cached. The GUI
-requires a graphical desktop on macOS, Linux or Windows. There is no Android or
-iOS manager application: mobile platforms are project build/test/install targets
-controlled from a supported desktop host. See [host capabilities](hosts.md) for
-the target and host combinations currently available. Project SDKs and provider
-accounts are needed only for the project operations that use them.
+Start in the build-deployment-manager Git checkout, where the launchers live.
+You need Git, Python 3.12.2 and uv. The GUI needs a desktop session on macOS,
+Linux or Windows. Android and iOS are project targets. Keep each project's
+interpreter and toolchain in its own environment.
 
-Run commands from the **build-deployment-manager repository root**, the folder
-containing this README and the platform launchers. The commands below create the
-manager's root `.venv`; each registered project keeps its own environment.
+## Install the locked environment
 
-## 1. Initialize the shared dependency
+1. Initialize the pinned commonUtils submodule. In an existing checkout, preserve local submodule edits before running this.
 
-For a fresh checkout, run:
+   ```sh
+   git submodule update --init --recursive
+   ```
 
-```sh
-git submodule update --init --recursive
-```
+2. Install into the checkout's root `.venv`. Use the following environment assignment on macOS or Linux.
 
-This checks out the pinned commonUtils dependency; it is not a command to upgrade
-it to the newest revision. In an existing working copy, preserve any local
-submodule changes before running it. A missing `Python/commonUtils` usually means
-this initialization has not completed.
+   ```sh
+   UV_PROJECT_ENVIRONMENT="$PWD/.venv" uv sync --project Python --locked --python 3.12.2
+   ```
 
-## 2. Install the locked environment
+   Set the environment variable separately in Windows PowerShell.
 
-On macOS or Linux:
+   ```powershell
+   $env:UV_PROJECT_ENVIRONMENT = "$PWD/.venv"
+   uv sync --project Python --locked --python 3.12.2
+   ```
 
-```sh
-UV_PROJECT_ENVIRONMENT="$PWD/.venv" uv sync --project Python --locked --python 3.12.2
-```
+3. Check the installed CLI. On Windows replace `.venv/bin/python` with `.venv\Scripts\python.exe`. Expect a list of commands.
 
-On Windows PowerShell:
+   ```sh
+   .venv/bin/python -m build_manager.cli --help
+   ```
 
-```powershell
-$env:UV_PROJECT_ENVIRONMENT = "$PWD/.venv"
-uv sync --project Python --locked --python 3.12.2
-```
+## Open the desktop app
 
-The manifest, lockfile and Python version pin live in `Python/`. The explicit
-environment path keeps the installed interpreter at the repository root. Setup
-uses the lockfile; it does not pull Git changes or switch branches.
-
-Check the command-line installation without registering or executing a project:
-
-```sh
-.venv/bin/python -m build_manager.cli --help
-```
-
-On Windows use `.venv\Scripts\python.exe` in place of `.venv/bin/python`.
-Expected result: command help listing registration, planning and run commands.
-If Python cannot import `build_manager`, check the working directory and repeat
-locked setup using this checkout's environment.
-
-## 3. Open the GUI and add a project
-
-| Platform | Launcher in the repository root |
+| Host | Launcher in the checkout root |
 | --- | --- |
-| macOS | Double-click `LaunchBuildManager_MAC.command` |
-| Linux | Run `bash LaunchBuildManager_LINUX.sh` |
-| Windows | Open `LaunchBuildManager_WIN.bat` |
+| macOS | Open `LaunchBuildManager_MAC.command`. |
+| Linux | Run `bash LaunchBuildManager_LINUX.sh`. |
+| Windows | Open `LaunchBuildManager_WIN.bat`. |
 
-The wrappers delegate environment setup to pinned commonUtils using
-`launch_config.ini`. They resolve the checkout from their own location and return
-the application's exit status. Missing configuration or shared files stops setup
-with a diagnostic. For private machine-specific launcher overrides, use
-`COMMONUTILS_PERSONAL_CONFIG_FILE` as described in commonUtils' launcher guide.
+Use **Add your first project…** or **More → Add project…**. Choose a checkout
+containing `build-project.json` and inspect the preview before adding. Adding
+authorizes the adapter to run in its declared interpreter. Follow the project's
+setup instructions if its interpreter is missing. Use the [user guide](user.md)
+for a first check.
 
-In the window, use **Add your first project** or **More → Add project**. Choose a
-trusted checkout containing `build-project.json`, inspect the preview and add it.
-Adding it authorizes its adapter to prepare work in its own interpreter. A project
-with a missing environment shows setup guidance; installing its packages in the
-manager environment will not repair it.
+## Check or repair project tooling
 
-You should now see the selected project's work choices. Continue with
-[your first workflow](user.md) or the [control reference](guided-ui.md).
-
-## Command-line use and development
-
-### Check or repair project tooling
-
-For projects declaring the optional bootstrap actions, use **More → Project
-tooling…**. This checks the project's own interpreter environments even when its
-normal adapter cannot import the manager package. **Update project tooling…**
-explicitly invokes that project's declared dependency repair, then refreshes the
-idle project view. A blocked active environment must finish its run first.
-
-The same route is available without the GUI:
+If **More → Project tooling…** is available, check the project's interpreters
+and installed tooling there. **Update project tooling…** asks the project to
+repair its own environments to its declared pin. Wait for any reported active
+environment lease to finish before retrying.
 
 ```sh
 build-manager tooling --project PROJECT
 build-manager tooling --project PROJECT --update --confirm
 ```
 
-Checks do not install anything. Repair uses the project's declared dependency
-pin and project-owned immutable sources, rather than the GUI's running checkout.
-The project owns any post-`uv sync --locked` repair, must explicitly enroll tooling
-environments, and must protect in-flight interpreter leases. Ordinary app launches
-are not permission to install manager tooling. No manager interpreter or sibling
-checkout is substituted for the project's environment. Projects without these
-optional actions continue to use their own setup guide. If the configured project
-interpreter is missing, only declared tooling actions may run their standard-library
-bridge using the manager's existing Python in isolated mode. The project still
-creates or repairs its own target environments; the host interpreter is never an
-installation target. Normal project actions continue to require their configured
-interpreter.
+The first command checks readiness and can run before the normal adapter
+imports. The second authorizes the project's dependency repair. For a project
+without this feature, follow its own setup guide.
 
-### CLI and development entry points
+## Fix a setup problem
 
-Use `.venv/bin/build-manager` on macOS/Linux, or activate the manager environment
-and use `build-manager`. `python -m build_manager.cli` exposes the same interface
-when `python` is this installed interpreter. See the [CLI guide](cli.md).
-The older `python -m build_manager PLAN --output RESULTS` interface executes an
-already prepared plan. Plans contain executable commands: inspect the source,
-commands and destinations before running one. External effects need confirmation.
-
-For development, start with the [harmless plan example](../development/development.md#run-a-harmless-plan-before-changing-an-adapter).
-The full generic suite is `.venv/bin/python -m build_manager.contracts`; it
-includes GUI contracts and uses `QT_QPA_PLATFORM=offscreen` on headless hosts.
-Execution requires manager and submodule Git identities so results can record
-revisions and local edits. An archive without those identities is insufficient.
-
-A consumer can explicitly install this reviewed engine in its existing interpreter
-with `python -m pip install --no-deps -e /path/to/manager/Python`. This preserves
-that consumer's dependency policy; it is separate from manager GUI setup.
-
-## Troubleshooting and local files
-
-| Symptom | Check |
+| Problem | Check |
 | --- | --- |
-| `uv` or Python unavailable | Install the prerequisites, then rerun locked setup |
-| Missing shared launcher or commonUtils | Check submodule initialization; do not point at an unrelated checkout |
-| Project interpreter unavailable | Follow that project's setup instructions |
-| Native backend unavailable | Read [host requirements](hosts.md); a portable test pass cannot make a backend available |
+| Missing commonUtils or launcher | Initialize the recorded submodule under `Python/commonUtils`. |
+| CLI import fails | Use the installed `.venv` from this checkout and rerun locked setup if needed. |
+| Project interpreter is missing | Use the checkout's own setup or supported tooling repair. |
+| Selected backend is unavailable | Check the [host capabilities](hosts.md) and the project's reported prerequisites. |
+| Moving a project | Use **More → Locate moved checkout…** so the existing registration and settings follow it. |
 
-Manager preferences and registrations live outside the checkout; see
-[stored settings](user.md#remember-choices-and-save-run-presets). Preserve `.venv/`
-and editable-install `.egg-info/` metadata while using the installed checkout.
-Build retention belongs to project policy, using manager lease/pin mechanisms.
-Do not sweep `VM/`, credentials, application data or retained evidence under `tmp/test-results/` and the legacy `test-results/` as caches.
-Dedicated [test machines](virtual-machines.md) have a separate authorized lifecycle.
+See [configuration files](configuration-files.md) to back up the Manager, or
+[project integration](../development/project-integration.md) to register a
+repository that has its own commands but no adapter yet.
 
 [User guide](user.md)
-
-## Integrate a simple command project
-
-A repository with existing local commands can use a single command descriptor,
-without a Python bridge. Use [init-project and check-project](cli.md#scaffold-and-check-a-project)
-for scaffolding and explicit diagnostics. The folder preview distinguishes missing
-adapter files from files that are present but have not been loaded. Registering a
-folder still does not install its dependencies or run its commands.

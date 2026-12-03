@@ -33,7 +33,15 @@ and this catalog:
 }
 ```
 
-This example assumes the project's build script accepts `--outDir`; it does not
+For a scaffold, run the following from the Manager environment. The command
+creates a descriptor exclusively, then you must fill in `commands.source`
+with public inputs before preparing a plan.
+
+```sh
+build-manager init-project /path/to/project --name Widget --project-id org.example.widget --command npm run build
+```
+
+The example above assumes the project's build script accepts `--outDir`; it does not
 install npm packages. Declare dependency preparation as an earlier command when
 needed. Dependencies must remain isolated to the captured project workspace.
 
@@ -114,7 +122,7 @@ the active results directory appear as protected for manual review. The
 inventory action is read-only. Inspect the per-run `storage-maintenance.json`
 for removed paths and protected candidates skipped during the sweep.
 
-The project Cleanup menu and the confirmed `storage --delete` command can remove
+The reviewed storage dialog and the confirmed `storage --delete` command can remove
 eligible command scratch. The owner checks the saved run, artifacts and leases
 again before removing the reviewed directories.
 
@@ -266,7 +274,7 @@ plan identity, workspace and output directory. The same request provides the
 registered results directory and `manager_python`, the current Manager Python
 interpreter, when available. A policy that acts on the completed run must
 recheck the saved result under the run and workspace locks. The original
-`storage_maintenance` request remains unchanged. See the [CLI layout commands](../user/cli.md).
+`storage_maintenance` request remains unchanged. See the [CLI layout commands](../user/cli.md#maintain-a-checkout-and-its-results).
 
 ## Validation and compatibility
 
