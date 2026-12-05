@@ -5,6 +5,7 @@
 from dataclasses import dataclass, field, replace
 import json
 from .proposed_workflow import propose
+from .providers import TESTER_UPLOAD_PROVIDERS
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,7 @@ def retained_proposal(plan, capability=None):
             platforms=destinations[key].get('platforms', list(targets))) for key in selected_destinations})
     recipients = {}
     for destination_id, destination in resolved['destinations'].items():
-        if destination_id in {'firebase', 'testflight', 'github'}:
+        if destination_id in TESTER_UPLOAD_PROVIDERS | {'github'}:
             actions = [phase for phase in plan.phases if phase.id in destinations[destination_id]['steps']
                        and (phase.effect if phase.effect != 'inherit' else plan.effect)
                        in {'upload', 'deploy', 'publish', 'dispatch'}]

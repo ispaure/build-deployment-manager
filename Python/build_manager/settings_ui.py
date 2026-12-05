@@ -39,6 +39,10 @@ SETTING_SECTIONS = {
 }
 
 
+def delivery_provider(prefix):
+    return prefix.replace('_', '-')
+
+
 def setting_section(name, entry, run_fields):
     if name in run_fields or entry.get('section') in ('Defaults for new runs', 'Run defaults'):
         return RUN_DEFAULTS
@@ -47,8 +51,9 @@ def setting_section(name, entry, run_fields):
     if name in ('ios.team', 'ios.profile'):
         return SETTING_SECTIONS['signing']
     prefix, separator, _ = name.partition('.')
-    if separator and prefix in DELIVERY_LABELS:
-        return (*DELIVERY, DELIVERY_LABELS[prefix])
+    # Setting names use underscores (google_play.track); provider keys use hyphens.
+    if separator and delivery_provider(prefix) in DELIVERY_LABELS:
+        return (*DELIVERY, DELIVERY_LABELS[delivery_provider(prefix)])
     if separator and prefix in SETTING_SECTIONS:
         return SETTING_SECTIONS[prefix]
     label = entry.get('section', prefix.replace('_', ' ').title())
@@ -313,8 +318,8 @@ class SettingsDialog(QDialog):
             groups.setdefault(group, []).append(name)
 
         destinations = (getattr(self.project, 'journey_capability', None) or {}).get('destinations', {})
-        provider_fields = {name.partition('.')[0] for name in rows}
-        provider_fields.update(name.partition('.')[0] for name in run_fields)
+        provider_fields = {delivery_provider(name.partition('.')[0]) for name in rows}
+        provider_fields.update(delivery_provider(name.partition('.')[0]) for name in run_fields)
         self.section_notes = {
             (intent,): 'This project has no settings in this section.'
             for intent in INTENTS
@@ -386,7 +391,7 @@ class SettingsDialog(QDialog):
         _, run_links = self.sections[RUN_DEFAULTS]
         for provider, label in DELIVERY_LABELS.items():
             page = (*DELIVERY, label)
-            if any(name.startswith(provider + '.') for name in groups[RUN_DEFAULTS]):
+            if any(delivery_provider(name.partition('.')[0]) == provider for name in groups[RUN_DEFAULTS]):
                 _, links = self.sections[page]
                 self.add_section_link(links, 'Open ' + label + ' run defaults', RUN_DEFAULTS)
                 self.add_section_link(run_links, 'Open ' + label + ' delivery settings', page)

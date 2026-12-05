@@ -5,6 +5,7 @@
 from PySide6.QtWidgets import (QComboBox,QDialog,QDialogButtonBox,QFileDialog,
     QFormLayout,QLabel,QLineEdit,QPushButton,QVBoxLayout,QMessageBox)
 from .settings import SettingsStore,reference_status
+from .providers import ACCOUNT_PROVIDERS
 from .ui_components import style_dialog_buttons, style_utilities
 
 
@@ -12,7 +13,7 @@ class AccountsDialog(QDialog):
     def __init__(self,store=None,project=None,parent=None,*,providers=None):
         super().__init__(parent)
         self.store=store or SettingsStore();self.project=project
-        self.providers=tuple(providers or ('github','firebase','testflight'))
+        self.providers=tuple(providers or ACCOUNT_PROVIDERS)
         self.setWindowTitle('Connected accounts')
         self.resize(560, 440)
         layout=QVBoxLayout(self);layout.setSpacing(12)
@@ -59,7 +60,8 @@ class AccountsDialog(QDialog):
         }.get(kind, ''))
 
     def provider_changed(self,*_):
-        choices={'github':('credential-helper','environment-name'),'firebase':('firebase-cli',),'testflight':('protected-file',)}
+        choices={'github':('credential-helper','environment-name'),'firebase':('firebase-cli',),'testflight':('protected-file',),
+                 'google-play':('protected-file',)}
         labels = {'credential-helper': 'Existing Git credential helper', 'environment-name': 'Environment variable name',
                   'firebase-cli': 'Existing Firebase CLI login', 'protected-file': 'Protected credential file'}
         self.kind.clear()

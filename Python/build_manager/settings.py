@@ -13,6 +13,7 @@ from .locking import workspace_lock
 from .profiles import load_profile, save_profile
 from .registry import config_directory
 from .credentials import reject_secrets, resolve_external_credential_path
+from .providers import ACCOUNT_PROVIDERS
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,7 @@ def reference_status(path):
 def validate_account(provider, reference, kind):
     if not all(isinstance(value, str) for value in (provider, reference, kind)):
         raise ValueError('Account references need a provider, kind and text reference.')
-    if provider not in {'github','firebase','testflight'}:
+    if provider not in ACCOUNT_PROVIDERS:
         raise ValueError('Unsupported account reference provider.')
     if kind not in {'protected-file','credential-helper','environment-name','firebase-cli'}:
         raise ValueError('Unsupported credential reference kind.')

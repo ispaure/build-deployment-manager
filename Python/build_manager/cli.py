@@ -125,7 +125,7 @@ def parser_for_cli():
     plan.add_argument('--project')
     plan.add_argument('--preset', help='Use a saved or suggested project preset')
     plan.add_argument('--authorize-deliveries', action='store_true',
-                      help='Prepare selected Firebase, TestFlight and GitHub deliveries for confirmation at run start')
+                      help='Prepare selected Firebase, Google Play, TestFlight and GitHub deliveries for confirmation at run start')
     plan.add_argument('--operation')
     plan.add_argument('--target')
     plan.add_argument('--backend')
@@ -169,7 +169,7 @@ def parser_for_cli():
     save.add_argument('--replace', action='store_true')
     start = sub.add_parser('start', help='Prepare and run a saved project preset; delivery pauses for review by default')
     start.add_argument('--authorize-deliveries', action='store_true',
-                       help='With --confirm, authorize selected Firebase, TestFlight and GitHub deliveries at start')
+                       help='With --confirm, authorize selected Firebase, Google Play, TestFlight and GitHub deliveries at start')
     start.add_argument('--project')
     start.add_argument('--preset', required=True)
     start.add_argument('--run-value', action='append', default=[], help='Declared field=value for this run only')

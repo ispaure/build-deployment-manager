@@ -5,6 +5,8 @@
 from dataclasses import dataclass, replace
 import json
 
+from .providers import TESTER_UPLOAD_PROVIDERS
+
 
 @dataclass(frozen=True)
 class ProposedStep:
@@ -153,7 +155,7 @@ def propose(*, capability, goal, revision, platforms, destinations, backends,
                         recipient=recipient, approval_required=row.get('approval_required', True)))
             else:
                 issue = bool(missing) or bool(row.get('recipient_field'))
-                start_upload = (name in {'firebase', 'testflight', 'github'} and not row.get('recipient_field')
+                start_upload = (name in TESTER_UPLOAD_PROVIDERS | {'github'} and not row.get('recipient_field')
                                 and not row.get('approval_required', False))
                 nodes.append(ProposedStep('deliver.' + name, label,
                     'Choose devices in Delivery' if row.get('recipient_field') else

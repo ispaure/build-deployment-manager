@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+from .providers import TESTER_UPLOAD_PROVIDERS
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ class Phase:
         from .infrastructure_recovery import validate_policy
         validate_policy(self)
         if type(self.approval_required) is not bool or not self.approval_required and not (
-                self.effect == 'deploy' or self.effect == 'upload' and self.provider in {'firebase', 'testflight'}
+                self.effect == 'deploy' or self.effect == 'upload' and self.provider in TESTER_UPLOAD_PROVIDERS
                 or self.effect in {'upload', 'publish', 'dispatch'} and self.provider == 'github'):
             raise ValueError('Only explicit device deployment, tester upload or GitHub action may omit a separate approval.')
         if (not isinstance(self.reuse_probe, (list, tuple)) or

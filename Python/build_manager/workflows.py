@@ -10,6 +10,7 @@ from commonUtils.runtime.streams import file_sha256
 from commonUtils.runtime.operations import check_cancelled
 
 from .retained_evidence import verify_artifact
+from .providers import TESTER_UPLOAD_PROVIDERS
 
 EXTERNAL={'deploy','upload','publish','dispatch'}
 
@@ -34,7 +35,7 @@ def apply_start_review_policy(plan):
         effect = phase.effect if phase.effect != 'inherit' else plan.effect
         if not provider and effect == 'dispatch' and phase.id in dispatches:
             provider = 'github'
-        if (effect == 'upload' and provider in {'firebase', 'testflight'}
+        if (effect == 'upload' and provider in TESTER_UPLOAD_PROVIDERS
                 or effect in {'upload', 'publish', 'dispatch'} and provider == 'github'):
             phase = replace(phase, effect=effect, provider=provider, approval_required=False)
         phases.append(phase)

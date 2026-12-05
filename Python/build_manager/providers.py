@@ -24,8 +24,12 @@ CAPABILITIES={
     'testflight':ProviderCapability('testflight','ios',('ipa',),'implemented','Existing project-owned TestFlight distribution.',('protected-file',)),
     'firebase':ProviderCapability('firebase','android',('apk','aab'),'implemented','Existing Firebase App Distribution.',('firebase-cli',)),
     'app-store':ProviderCapability('app-store','ios',('ipa',),'not implemented','App Store publication is a future extension; TestFlight remains separate.'),
-    'google-play':ProviderCapability('google-play','android',('aab',),'not implemented','Google Play publication is a future extension; Firebase remains separate.'),
+    'google-play':ProviderCapability('google-play','android',('aab',),'implemented','Google Play testing tracks through the Play Developer API; runs alongside Firebase.',('protected-file',)),
 }
+
+# Tester uploads the reviewed start may authorize once their prerequisites pass.
+TESTER_UPLOAD_PROVIDERS = frozenset({'firebase', 'testflight', 'google-play'})
+ACCOUNT_PROVIDERS = ('github', 'firebase', 'testflight', 'google-play')
 
 DELIVERY_LABELS = {
     'testflight': 'TestFlight', 'firebase': 'Firebase', 'github': 'GitHub',
@@ -44,6 +48,8 @@ class SettingHelp:
 APPLE_APP_INFORMATION = 'https://developer.apple.com/help/app-store-connect/reference/app-information/app-information'
 APPLE_API_KEYS = 'https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api'
 FIREBASE_CLI = 'https://firebase.google.com/docs/app-distribution/android/distribute-cli'
+PLAY_INTERNAL = 'https://support.google.com/googleplay/android-developer/answer/9845334'
+PLAY_API_ACCESS = 'https://developers.google.com/android-publisher/getting_started'
 GITHUB_CREDENTIALS = 'https://docs.github.com/en/get-started/git-basics/caching-your-github-credentials-in-git'
 
 GITHUB_REFERENCE_HELP = SettingHelp(
@@ -114,6 +120,19 @@ SETTING_HELP = {
         'Apple lists API key details under Users and Access → Integrations. Store the JSON and key '
         'in a protected location outside the checkout and select the JSON path here.',
         'account-references', 'Apple App Store Connect API keys', APPLE_API_KEYS),
+    'google_play.package_name': SettingHelp(
+        'The Android package name, such as com.example.app. Play Console shows it under the app name once the '
+        'first bundle is uploaded; it must match the signed bundle and can never change.',
+        'google-play', 'Google Play internal testing', PLAY_INTERNAL),
+    'google_play.track': SettingHelp(
+        'The testing track to release to. internal reaches up to 100 listed testers within minutes; '
+        'closed tracks such as alpha need Play review.',
+        'google-play', 'Google Play internal testing', PLAY_INTERNAL),
+    'auth.google_play_reference': SettingHelp(
+        'Choose the service account JSON key downloaded from Google Cloud → IAM & Admin → Service accounts. '
+        'Invite its email in Play Console → Users and permissions with permission to release to testing tracks. '
+        'Store the JSON outside the checkout.',
+        'account-references', 'Google Play Developer API access', PLAY_API_ACCESS),
     'auth.key_reference': SettingHelp(
         'Find App Store Connect API keys under Users and Access → Integrations. Select the path '
         'to the existing downloaded .p8 key in protected storage outside the checkout.',
@@ -136,12 +155,12 @@ def require_provider(provider):
 
 def unimplemented_distribution_rows(platforms):
     rows={}
-    for key in ('app-store','google-play'):
+    for key in ('app-store',):
         capability=CAPABILITIES[key]
         if capability.platform in platforms:
             rows['distribution.'+key]=dict(value='Not implemented — '+capability.reason,
                 origin='provider capability contract',read_only=True,section='Future distribution',
-                label='App Store publication' if key=='app-store' else 'Google Play publication',description=capability.reason)
+                label='App Store publication',description=capability.reason)
     return rows
 
 

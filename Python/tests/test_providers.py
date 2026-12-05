@@ -12,7 +12,7 @@ from build_manager.providers import unimplemented_distribution_rows,require_prov
 class ProviderCapabilityTests(unittest.TestCase):
     def test_future_stores_fail_before_any_credential_or_transport_access(self):
         transport=Mock();credentials=Mock()
-        for provider in ('app-store','google-play'):
+        for provider in ('app-store',):
             with self.assertRaisesRegex(ValueError,'not implemented'):
                 phase=Phase('future',(sys.executable,'-c','raise AssertionError'),'.',effect='publish',provider=provider)
                 credentials();transport();Executor().run(Plan('fixture','future',{},(phase,),'.'),'unused')
@@ -20,7 +20,7 @@ class ProviderCapabilityTests(unittest.TestCase):
         rows=unimplemented_distribution_rows(('ios','android'))
         self.assertTrue(all(row['read_only'] and row['value'].startswith('Not implemented') for row in rows.values()))
         self.assertEqual(unimplemented_distribution_rows(('blender',)),{})
-        for provider in ('testflight','firebase','github'):require_provider(provider)
+        for provider in ('testflight','firebase','google-play','github'):require_provider(provider)
 
 
     def test_actual_cli_rejects_crafted_store_plan_before_creating_run(self):
@@ -50,7 +50,7 @@ class ProviderCapabilityTests(unittest.TestCase):
             app.processEvents()
             time.sleep(.005)
             self.assertLess(time.monotonic(), deadline)
-        for key in ('distribution.app-store','distribution.google-play'):
+        for key in ('distribution.app-store',):
             self.assertIn(key,dialog.read_only)
             self.assertTrue(dialog.controls[key].text().startswith('Not implemented'))
         dialog.close();app.processEvents()

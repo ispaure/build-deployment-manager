@@ -36,6 +36,13 @@ SCHEMA = {
 PROTECTED = {'testflight.app_id', 'auth.github_reference', 'signing.app_profile'}
 
 
+class DeliverySectionTests(unittest.TestCase):
+    def test_google_play_settings_open_on_the_google_play_page(self):
+        from build_manager.settings_ui import setting_section
+        self.assertEqual(setting_section('google_play.track', {}, set()), ('Delivery', 'Google Play'))
+        self.assertEqual(setting_section('firebase.group', {}, set()), ('Delivery', 'Firebase'))
+
+
 class ProjectSettingsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

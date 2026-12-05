@@ -25,6 +25,7 @@ or **Prepare and deliver** to select destinations and review their prerequisites
 | Automate from a terminal | [CLI](cli.md) |
 | Check which hosts can run a target | [Host capabilities](hosts.md) |
 | Configure Firebase, TestFlight, GitHub or signing | [Delivery setup](delivery-setup.md) |
+| Set up Google Play internal testing for Android testers | [Google Play setup](google-play-setup.md) |
 | Edit shared device lists or back up Manager settings | [Configuration files](configuration-files.md) |
 | Prepare a dedicated Fedora or Windows guest | [Test machines](virtual-machines.md) |
 

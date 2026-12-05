@@ -116,7 +116,7 @@ def describe_start_behavior(plan):
     effects = {phase.effect if phase.effect != 'inherit' else plan.effect for phase in plan.phases}
     authorized_actions = any(phase.effect in {'upload', 'publish', 'dispatch'}
                              and not getattr(phase, 'approval_required', True) for phase in plan.phases)
-    authorized = 'Start authorizes selected Firebase, TestFlight and GitHub actions after their prerequisites pass. ' if authorized_actions else ''
+    authorized = 'Start authorizes selected Firebase, Google Play, TestFlight and GitHub actions after their prerequisites pass. ' if authorized_actions else ''
     if any((phase.effect if phase.effect != 'inherit' else plan.effect) in EXTERNAL
            and getattr(phase, 'approval_required', True) for phase in plan.phases):
         return authorized + ('Start runs eligible checks and preparation. '
