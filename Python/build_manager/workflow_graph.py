@@ -3,18 +3,44 @@
 
 """Pure display-graph calculations; executable dependencies remain unchanged."""
 
-def layout_positions(phases):
-    """Keep each column near its parents, preserving stable sibling order."""
-    levels, rows = {}, {}
+def layout_positions(phases, sections=None):
+    """Keep each column near its parents, preserving stable sibling order.
+
+    With sections (phase id -> source/platforms/build/delivery), build cards
+    start after the test cards that don't need them and delivery cards after
+    the last build card, so each column header names a single stage.
+    """
     visible = {phase.id for phase in phases}
+    sections = sections or {}
+    parents_of = {phase.id: [key for key in (*phase.dependencies, *getattr(phase, 'waits_for', ())) if key in visible]
+                  for phase in phases}
+    after_build = set()
     for phase in phases:
-        parents = [key for key in (*phase.dependencies, *getattr(phase, 'waits_for', ())) if key in visible]
-        level = 1 + max((levels[key] for key in parents), default=-1)
-        levels[phase.id] = level
-        rows.setdefault(level, []).append(phase)
+        if any(sections.get(key) == 'build' or key in after_build for key in parents_of[phase.id]):
+            after_build.add(phase.id)
+
+    def column_levels(floors):
+        levels = {}
+        for phase in phases:
+            level = 1 + max((levels[key] for key in parents_of[phase.id]), default=-1)
+            levels[phase.id] = max(level, floors.get(sections.get(phase.id), 0))
+        return levels
+
+    levels = column_levels({})
+    for _ in phases:
+        tests = max((level for key, level in levels.items()
+                     if sections.get(key) == 'platforms' and key not in after_build), default=-1)
+        builds = max((level for key, level in levels.items() if sections.get(key) == 'build'), default=tests)
+        floors = {'build': tests + 1, 'delivery': builds + 1}
+        if all(level >= floors.get(sections.get(key), 0) for key, level in levels.items()):
+            break
+        levels = column_levels(floors)
+    rows = {}
+    for phase in phases:
+        rows.setdefault(levels[phase.id], []).append(phase)
     width = max((len(row) for row in rows.values()), default=1)
     positions = {}
-    for level, row in rows.items():
+    for level, row in sorted(rows.items()):
         def parent_center(phase):
             parents = [key for key in (*phase.dependencies, *getattr(phase, 'waits_for', ())) if key in visible]
             nearest = max((levels[key] for key in parents), default=-1)

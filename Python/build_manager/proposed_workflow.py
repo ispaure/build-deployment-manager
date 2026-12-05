@@ -135,8 +135,10 @@ def propose(*, capability, goal, revision, platforms, destinations, backends,
                 prepare = add_package(package, name)
             else:
                 prepare = 'prepare.' + name
+                # Nothing is built or packaged here: it is a readiness check, shown with Testing.
                 nodes.append(ProposedStep(prepare, 'Preparation', label + ' · project resolves prerequisites during Review',
-                    required or ('source',), 'delivery', name, bool(missing), platforms=tuple(row['platforms'])))
+                    required or ('source',), 'delivery', name, bool(missing), platforms=tuple(row['platforms']),
+                    category='platforms'))
             people = (recipients or {}).get(row.get('recipient_field'), [])
             if row.get('recipient_field') and not people:
                 blockers.append(ChoiceBlocker('recipients.' + name, 'Choose ' + label + ' recipients…',

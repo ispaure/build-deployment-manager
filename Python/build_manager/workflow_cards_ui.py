@@ -286,7 +286,6 @@ class FlowCanvas(QWidget):
         for child, parents in self.trace_parents.items():
             for parent in parents:
                 self.trace_children.setdefault(parent, []).append(child)
-        self.positions = layout_positions(phases)
         for column in range(self.grid.columnCount()):
             self.grid.setColumnMinimumWidth(column, 0)
         self.order_edges = {(key, phase.id) for phase in phases for key in getattr(phase, 'waits_for', ()) if key in keys}
@@ -299,13 +298,16 @@ class FlowCanvas(QWidget):
         width = max(216, self.fontMetrics().horizontalAdvance('Waiting for approval') + 48)
         self.base_card_width = width
         self.base_card_height = 64 if compact else 100
-        column_sections = {}
+        sections = {}
         for phase in phases:
             category, _ = self.card_details.get(phase.id, ('', ''))
-            section = (category or getattr(phase, 'category', '') or getattr(phase, 'section', '')
-                       if compact else phase_category(phase, plan))
+            sections[phase.id] = (category or getattr(phase, 'category', '') or getattr(phase, 'section', '')
+                                  if compact else phase_category(phase, plan))
+        self.positions = layout_positions(phases, sections)
+        column_sections = {}
+        for phase in phases:
             label = {'source': 'Source', 'platforms': 'Testing', 'delivery': 'Delivery',
-                     'build': 'Build & Package'}.get(section, 'Testing')
+                     'build': 'Build & Package'}.get(sections[phase.id], 'Testing')
             column_sections.setdefault(self.positions[phase.id][0], set()).add(label)
         groups = []
         for column, labels in column_sections.items():

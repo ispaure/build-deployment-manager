@@ -110,6 +110,35 @@ class PackageWorkflowTests(unittest.TestCase):
         self.assertEqual(positions['upload'][1], positions['export'][1])
         self.assertLess(positions['upload'][1], positions['devices'][1])
 
+    def test_columns_keep_testing_build_and_delivery_apart(self):
+        from types import SimpleNamespace
+        from build_manager.workflow_ui import layout_positions
+        def step(key, parents=()):return SimpleNamespace(id=key, dependencies=parents)
+        steps = [step('source'), step('desktop-build', ('source',)), step('ios', ('source',)),
+                 step('android', ('source',)), step('github-ready', ('ios',)), step('apk', ('android',)),
+                 step('export', ('ios',)), step('devices', ('android',)), step('signed', ('export',)),
+                 step('firebase', ('apk',)), step('testflight', ('signed',))]
+        sections = {'source': 'source', 'ios': 'platforms', 'android': 'platforms', 'github-ready': 'platforms',
+                    'desktop-build': 'build', 'apk': 'build', 'export': 'build', 'signed': 'build',
+                    'devices': 'delivery', 'firebase': 'delivery', 'testflight': 'delivery'}
+        positions = layout_positions(steps, sections)
+        columns = {}
+        for key, (column, _) in positions.items():
+            columns.setdefault(column, set()).add(sections[key])
+        self.assertTrue(all(len(kinds) == 1 for kinds in columns.values()), columns)
+        order = [columns[column].pop() for column in sorted(columns)]
+        self.assertEqual([kind for index, kind in enumerate(order) if index == 0 or order[index - 1] != kind],
+                         ['source', 'platforms', 'build', 'delivery'])
+        self.assertEqual(layout_positions(steps), layout_positions(steps, {}))
+
+    def test_github_preparation_is_a_testing_card(self):
+        capability = deepcopy(CAPABILITY)
+        capability['destinations']['github'] = dict(label='GitHub source release', platforms=['ios'])
+        proposal = propose(capability=capability, goal='deliver', revision='HEAD', platforms=['ios'],
+                           destinations=['github'], backends={})
+        nodes = {node.id: node for node in proposal.phases}
+        self.assertEqual(nodes['prepare.github'].category, 'platforms')
+
     def test_captured_release_packages_stay_unblocked_and_hosted_execution_requires_commit(self):
         for backend in ('Local', 'GitHub'):
             capability = deepcopy(CAPABILITY)
@@ -135,7 +164,8 @@ class PackageWorkflowTests(unittest.TestCase):
         canvas = FlowCanvas()
         try:
             canvas.reset(proposal)
-            self.assertEqual([header.text() for header in canvas.headers], ['Source','Testing','Delivery'])
+            self.assertEqual([header.text() for header in canvas.headers],
+                             ['Source','Testing','Build & Package','Delivery'])
         finally:canvas.close()
         capability['destinations']['testflight']['source_policy'] = 'clean-checkout'
         proposal = propose(capability=capability, goal='deliver', revision='HEAD', platforms=['ios'],
