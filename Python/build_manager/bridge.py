@@ -114,7 +114,8 @@ class ProjectBridge:
                     return command_storage.delete(self, directory, values.get('selections'), cancelled)
                 return command_storage.maintain(self, directory, values.get('run'), cancelled)
             from .command_project import call
-            return call(self.root, descriptor, action, values, cancelled, output_root=self.results_directory)
+            return call(self.root, descriptor, action, values, cancelled, output_root=self.results_directory,
+                        profile=self.registry.path.parent / row['name'] / 'profile.json')
         interpreter = descriptor['interpreter']
         if isinstance(interpreter, dict):
             interpreter = interpreter[sys.platform]

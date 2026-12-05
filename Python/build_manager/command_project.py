@@ -73,6 +73,8 @@ def normalize(descriptor):
         validate_policy(descriptor['command_storage'], operations)
     from .credentials import reject_secrets
     reject_secrets(spec)
+    from .command_settings import entries
+    entries(descriptor)
     if any(key in descriptor for key in ('bridge', 'interpreter', 'journey', 'test_suites', 'run_fields')):
         raise ValueError('Command projects cannot also declare a custom adapter or selectable suites/fields.')
     expected = dict(platforms=['host'], operations=list(operations), backends={'host': ['Local']})
@@ -106,7 +108,7 @@ def inventory(root, names, *, public_only=True):
     return files
 
 
-def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=None):
+def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=None, profile=None):
     allowed = {'operation', 'target', 'backend', 'revision', 'suite', 'pattern', 'release_tag', 'run_overrides', 'build_override'}
     if (set(values) - allowed or values.get('revision', 'working-tree') != 'working-tree'
             or any(values.get(k) for k in ('suite', 'pattern', 'release_tag', 'run_overrides', 'build_override'))):
@@ -140,6 +142,9 @@ def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=
         if 'command_storage' in descriptor:
             from .command_storage import check_fresh_scope
             check_fresh_scope(workspace, descriptor['command_storage'], operation)
+        from .command_settings import environment as settings_environment
+        settings = settings_environment(descriptor, profile)
+
         def expand(text):
             return text.replace('{source}', str(snapshot)).replace('{output}', str(artifact_directory)).replace('{project}', str(root))
         phases = []
@@ -149,23 +154,32 @@ def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=
                 raise ValueError('Command working directory is absent from captured source.')
             artifacts = tuple(str(artifact_directory / p) for p in row.get('artifacts', []))
             phases.append(Phase(**dict(row, argv=tuple(expand(v) for v in row['argv']), cwd=str(cwd),
-                environment={'PYTHONPATH': '', 'PYTHONHOME': '', **{k: expand(v) for k, v in row.get('environment', {}).items()}},
+                environment={'PYTHONPATH': '', 'PYTHONHOME': '', **settings,
+                             **{k: expand(v) for k, v in row.get('environment', {}).items()}},
                 artifacts=artifacts, artifact_types={str(artifact_directory / k): v for k, v in row.get('artifact_types', {}).items()})))
-        return Plan(descriptor['name'], operation, {'files_sha256': hashes, 'selection': 'captured working-tree',
-            'commands_sha256': hashlib.sha256(json.dumps(descriptor['commands'], sort_keys=True).encode()).hexdigest()},
+        identity = {'files_sha256': hashes, 'selection': 'captured working-tree',
+            'commands_sha256': hashlib.sha256(json.dumps(descriptor['commands'], sort_keys=True).encode()).hexdigest()}
+        if settings:
+            identity['settings_sha256'] = hashlib.sha256(next(iter(settings.values())).encode()).hexdigest()
+        return Plan(descriptor['name'], operation, identity,
             tuple(phases), str(workspace), backend='Local', effect='build' if any(p.effect == 'build' for p in phases) else 'test')
     except BaseException:
         shutil.rmtree(workspace)
         raise
 
 
-def call(root, descriptor, action, values, cancelled=lambda: False, *, output_root=None):
+def call(root, descriptor, action, values, cancelled=lambda: False, *, output_root=None, profile=None):
     if cancelled():
         raise ValueError('Project request cancelled.')
     if action == 'plan':
-        return make_plan(root, descriptor, values, cancelled, output_root=output_root).data()
-    if action in {'settings', 'run_defaults', 'run_choices'}:
+        return make_plan(root, descriptor, values, cancelled, output_root=output_root, profile=profile).data()
+    from . import command_settings
+    if action == 'settings':
+        return command_settings.view(descriptor, profile)
+    if action in {'run_defaults', 'run_choices'}:
         return {}
-    if action == 'save_settings' and not values.get('changes'):
-        return {}
+    if action == 'save_settings':
+        if not values.get('changes') and not values.get('resets'):
+            return {}
+        return command_settings.save(descriptor, profile, values.get('changes', {}), values.get('resets', ()))
     raise ValueError('Command project does not support action: ' + action)

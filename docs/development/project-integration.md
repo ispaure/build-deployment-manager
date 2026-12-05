@@ -1,8 +1,8 @@
 # Project integration and guest workloads
 
-Use a command project for local test/build commands; use an API-1 adapter for
-custom source capture, selectable suites, settings, native builders or release
-policy. Both feed the existing Plan/Phase executor and retain normal review,
+Use a command project for local test/build commands and their declared
+settings; use an API-1 adapter for custom source capture, selectable suites,
+native builders or release policy. Both feed the existing Plan/Phase executor and retain normal review,
 logs, artifacts and failure behavior. Neither path discovers or executes tests
 merely because their files exist.
 
@@ -67,6 +67,39 @@ project can declare automatic retention for generated working directories.
 Use custom adapters for production snapshot and release policy.
 Historical revisions, focused patterns, suite selections, delivery and journeys
 are intentionally rejected rather than silently ignored.
+
+### Command settings
+
+Add an optional top-level `settings` object to show a project's configuration
+in **Project settings**, such as its Firebase, TestFlight and Google Play
+destinations. Each name is `section.field`. Its value is the default kept in
+the repository, either as a plain value or as an object:
+
+```json
+{
+  "settings": {
+    "firebase.group": "friends",
+    "google_play.package_name": {"value": "org.example.widget", "read_only": true},
+    "google_play.track": {"value": "internal", "choices": ["internal", "alpha"]},
+    "auth.google_play_reference": {"value": "~/Library/Application Support/BuildDeploymentManager/credentials/google-play/service-account.json", "kind": "reference"}
+  }
+}
+```
+
+Object fields are `value` (text, whole number or true/false), `label`,
+`description`, `read_only`, `choices` and `kind` (`text`, `multiline`,
+`reference` or `directory`, for text values). Prefixes such as `firebase`,
+`testflight`, `google_play` and `github` place fields on that provider's
+Delivery page, and `auth` fields go under Account references. A `reference`
+shows whether its file exists. Defaults never hold secrets: point at a
+protected file instead.
+
+Saved edits go to the project's private `profile.json` beside its registration,
+outside the checkout. Saving a default or resetting a field removes its
+override. Each prepared step receives the effective values as a JSON object in
+`BUILD_MANAGER_SETTINGS`, and the plan records their hash. Scripts that also run
+outside the manager can read the same defaults from `build-project.json` and the
+overrides from that profile.
 
 ### Command scratch retention
 
