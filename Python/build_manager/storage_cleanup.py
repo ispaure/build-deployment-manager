@@ -36,7 +36,8 @@ CONSEQUENCES = {
                 'A retry or delivery that needs these exact files may no longer work. '
                 'Published releases and installed apps are unchanged.'),
     'bulky': ('Logs, screenshots, recordings and copied installers will be removed. '
-              'Run outcomes, structured reports and receipts remain in local history. '
+              'Run outcomes, structured reports and receipts remain in local history; '
+              'unstructured evidence folders are removed entirely. '
               'Removed diagnosis evidence cannot be opened again; a retry or delivery '
               'may need its files prepared again.'),
     'runs': ('The selected runs will disappear from local history, including their '

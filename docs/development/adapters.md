@@ -93,10 +93,14 @@ chosen disposable locations. See [storage management](storage-management.md).
 The storage dialog lists saved runs in the descriptor's `results` directory and
 the [registered results layout](project-integration.md#preserve-history-when-changing-a-result-directory).
 Projects can declare a `test_evidence` list of checkout-relative folders to
-include older saved runs and loose logs, screenshots or recordings. Declare
-only generated evidence folders. The manager inspects direct entries, requires
-matching plan and result records for runs, and refuses linked locations.
-Loose files have a one-day age guard. Test evidence deletion is manual.
+include older saved runs, loose logs, screenshots or recordings, and
+unstructured evidence folders. Declare only generated evidence folders. The
+manager inspects direct entries, requires matching plan and result records for
+runs, and refuses linked locations. A direct folder without run records is
+removed whole by **Remove bulky files**. A `.keep` pin, a workflow hold, an
+active, held or unknown nested run, or a file written within one day protects
+it. Loose files have the same one-day age guard. Declared results roots are
+never listed as evidence folders. Test evidence deletion is manual.
 
 ### Opt-in test infrastructure recovery
 

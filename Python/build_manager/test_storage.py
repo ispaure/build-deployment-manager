@@ -149,6 +149,8 @@ def inspect(path, kind):
         return 'Loose evidence', reason, size(info), size(info), stamp(info)
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError('Run folder is missing')
+    if kind == 'folder':
+        return inspect_folder(path, info)
     status, reason, version = run_state(path)
     total = bulky = 0
     for file, file_info in run_files(path):
@@ -158,22 +160,51 @@ def inspect(path, kind):
     return status, reason, total, bulky, version
 
 
+def inspect_folder(path, info):
+    """Unstructured evidence folders are disposable as a whole once idle and unprotected.
+
+    Nested Manager runs keep their own protections: an active, held or unknown
+    outcome anywhere inside protects the whole folder.
+    """
+    reason = protection_reason(path) or nested_workflow_hold_reason(path)
+    total = 0
+    newest = None
+    for file, file_info in run_files(path):
+        total += size(file_info)
+        newest = max(newest or 0, file_info.st_mtime)
+        if not reason and file.name == 'result.json' and (file.parent / 'plan.json').is_file():
+            try:
+                reason = run_state(file.parent)[1]
+            except (OSError, ValueError, KeyError) as error:
+                reason = 'Nested run is unreadable: ' + str(error)
+            if reason:
+                reason = 'Nested run ' + file.parent.name + ': ' + reason
+    newest = info.st_mtime if newest is None else newest
+    if not reason and time.time() - newest < MIN_LOOSE_AGE:
+        reason = 'Recently written'
+    return 'Evidence folder', reason, total, total, stamp(info) + [newest]
+
+
 def inventory(project):
     rows = []
-    for folder, loose in result_roots(project).items():
+    roots = result_roots(project)
+    for folder, loose in roots.items():
         if not folder.is_dir():
             continue
         for path in folder.iterdir():
-            if path.name.startswith('.') or linked(path):
+            if path.name.startswith('.') or linked(path) or path in roots:
                 continue
-            kind = 'run' if (path / 'result.json').is_file() else 'file'
+            kind = 'run' if (path / 'result.json').is_file() else 'folder' if path.is_dir() else 'file'
+            if kind == 'folder' and not loose:
+                continue
             if kind == 'file' and (not loose or path.suffix.lower() not in LOOSE_SUFFIXES or not path.is_file()):
                 continue
             try:
                 status, reason, total, bulky, version = inspect(path, kind)
             except (OSError, ValueError) as error:
                 status, reason, total, bulky, version = 'Unavailable', str(error), None, None, None
-            modified = (version[1][-1] if kind == 'run' else version[-1]) / 1e9 if version else None
+            modified = (version[1][-1] / 1e9 if kind == 'run' else version[-1] if kind == 'folder'
+                        else version[-1] / 1e9) if version else None
             rows.append(dict(path=str(path), name=path.name, kind=kind, status=status, protected=reason,
                              allocated_bytes=total, bulky_bytes=bulky, version=version, modified=modified))
     return rows
@@ -187,12 +218,15 @@ def delete(project, rows, *, entire=False):
         path = Path(row['path'])
         kind = row['kind']
         try:
-            if (path.parent not in roots or path.name.startswith('.') or kind not in {'run', 'file'}
-                    or kind == 'file' and not roots[path.parent]):
+            if (path.parent not in roots or path in roots or path.name.startswith('.')
+                    or kind not in {'run', 'file', 'folder'}
+                    or kind in {'file', 'folder'} and not roots[path.parent]):
                 raise ValueError('Select a direct entry in a declared evidence folder')
             with ExitStack() as locks:
                 if any(linked(part) for part in (path, *path.parents)):
                     raise ValueError('Linked evidence')
+                if kind == 'folder':
+                    locks.enter_context(workspace_lock(path.parent / ('.' + path.name + '.retention.lock')))
                 if kind == 'run':
                     if not path.is_dir() or linked(path / 'supervisor.lock'):
                         raise ValueError('Run folder or lock is unavailable')
@@ -202,7 +236,9 @@ def delete(project, rows, *, entire=False):
                 expected_size = row['allocated_bytes'] if entire else row['bulky_bytes']
                 if reason or version != row['version'] or (total if entire else bulky) != expected_size:
                     raise ValueError(reason or 'Evidence changed. Refresh and review the selection again')
-                if kind == 'file':
+                if kind == 'folder':
+                    remove_tree(path)
+                elif kind == 'file':
                     if entire:
                         raise ValueError('Loose evidence uses Delete bulky files')
                     path.unlink()

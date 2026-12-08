@@ -55,6 +55,47 @@ class TestEvidenceCleanup(unittest.TestCase):
         self.assertEqual(inventory(self.project), [])
         self.assertTrue((legacy / 'handoff.json').is_file())
 
+    def test_unstructured_evidence_folders_are_removed_whole_when_idle(self):
+        legacy = self.root / 'legacy'
+        old = time.time() - 90000
+
+        def folder(name, *, recent=False):
+            path = legacy / name
+            (path / 'nested').mkdir(parents=True)
+            for file in (path / 'shot.png', path / 'nested' / 'report.json'):
+                file.write_text(name)
+                os.utime(file, (time.time(),) * 2 if recent else (old, old))
+            return path
+
+        stale, fresh, pinned, guarded = (folder('stale'), folder('fresh', recent=True),
+                                         folder('pinned'), folder('guarded'))
+        (pinned / 'nested' / '.keep').write_text('')
+        nested = self.project.results_directory
+        self.project.results_directory = guarded
+        self.run_folder('unknown', status='unknown')
+        self.project.results_directory = nested
+        self.project.descriptor = {'test_evidence': ['legacy', 'runs']}
+        self.run_folder('done')
+        rows = {row['name']: row for row in inventory(self.project)}
+        self.assertEqual(rows['stale']['kind'], 'folder')
+        self.assertEqual(rows['stale']['bulky_bytes'], rows['stale']['allocated_bytes'])
+        self.assertFalse(rows['stale']['protected'])
+        self.assertEqual(rows['fresh']['protected'], 'Recently written')
+        self.assertEqual(rows['pinned']['protected'], 'Pinned by .keep')
+        self.assertIn('External outcome needs review', rows['guarded']['protected'])
+        self.assertNotIn('runs', rows)  # A declared results root is never an evidence folder.
+        outcome = delete(self.project, [rows[name] for name in ('stale', 'fresh', 'pinned', 'guarded')])
+        self.assertEqual(outcome['removed'], [str(stale)])
+        self.assertFalse(stale.exists())
+        self.assertTrue(all(path.is_dir() for path in (fresh, pinned, guarded)))
+        (fresh / 'shot.png').write_text('changed')
+        self.assertTrue(delete(self.project, [rows['fresh']])['skipped'])
+
+    def test_folders_outside_declared_evidence_are_not_listed(self):
+        self.run_folder('done')
+        (self.project.results_directory / 'scratch').mkdir()
+        self.assertEqual({row['name'] for row in inventory(self.project)}, {'done'})
+
     def test_rechecks_locks_holds_and_reviewed_identity(self):
         run = self.run_folder('done')
         self.run_folder('held', holds=[str(self.root / 'workspace')])
