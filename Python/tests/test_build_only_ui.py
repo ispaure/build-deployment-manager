@@ -38,12 +38,14 @@ class BuildOnlyTests(unittest.TestCase):
         self.assertEqual(choices['goal'], 'build')
         self.assertEqual(choices['operation'], 'Build')
         self.assertEqual(choices['suite'], '')
+        # Destinations ticked without a click are remembered only for deliveries.
+        self.assertEqual(choices['selected_destinations'], [])
         panel.configuration.choose_goal('deliver')
         panel.configuration.restore_choices(choices)
         self.assertEqual(panel.choices(), choices)
         self.assertTrue(panel.configuration.guided.isHidden())
         self.assertFalse(panel.configuration.legacy.isHidden())
-        self.assertTrue(panel.configuration.sections['delivery'].isHidden())
+        self.assertFalse(panel.destination_checks['firebase'].isChecked())
         self.assertIn('without running tests', panel.readiness.text())
         self.inspect(panel)
         args, kwargs = panel.project.make_plan.call_args

@@ -27,8 +27,8 @@ class DocumentationUITests(unittest.TestCase):
                 window.show()
                 window.set_active(True)
                 self.assertTrue(window.help_button.isEnabled())
-                self.assertIs(window.controls.itemAt(window.controls.count() - 1).widget(),
-                              window.help_button)
+                bar = window.manager_bar.layout()
+                self.assertIs(bar.itemAt(bar.count() - 1).widget(), window.help_button)
                 window.help_button.click()
                 reader = window.documentation_window
                 docs = Path(__file__).resolve().parents[2] / 'docs'

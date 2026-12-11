@@ -162,3 +162,38 @@ class TestEvidenceCleanup(unittest.TestCase):
             finish_worker()
         self.assertFalse((run / 'check.log').exists())
         self.assertTrue((run / 'result.json').is_file())
+
+
+class CheckoutLayoutTests(unittest.TestCase):
+    def test_run_names_sort_by_time_and_name_the_operation(self):
+        from datetime import datetime, timezone
+        from build_manager.test_storage import run_name
+        now = datetime(2026, 12, 11, 9, 5, 7, tzinfo=timezone.utc)
+        name = run_name('Build iOS — TestFlight IPA!', now=now)
+        self.assertRegex(name, r'^20261211-090507-build-ios-testflight-ipa-[0-9a-f]{8}$')
+        self.assertRegex(run_name('', now=now), r'^20261211-090507-[0-9a-f]{8}$')
+        self.assertLessEqual(len(run_name('x' * 200, now=now)), 57)
+
+    def test_tmp_layout_keeps_descriptor_and_earlier_tmp_roots_as_history(self):
+        from build_manager.test_storage import layout_roots
+        root = Path('/checkout')
+        roots = layout_roots(root, {'results': 'test-results/build-manager'}, 'tmp')
+        self.assertEqual(roots, (root / 'tmp/build-manager/runs', root / 'test-results/build-manager',
+                                 root / 'tmp/test-results/build-manager'))
+        self.assertEqual(layout_roots(root, {'results': 'tmp/build-manager/runs'}, 'tmp'),
+                         (root / 'tmp/build-manager/runs', root / 'tmp/test-results/build-manager'))
+        self.assertEqual(layout_roots(root, {'results': 'tmp/build-manager/runs'}, None),
+                         (root / 'tmp/build-manager/runs',))
+
+    def test_writer_creates_manager_readme_only_for_the_manager_folder(self):
+        from build_manager.test_storage import prepare_writer
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            prepare_writer(root, root / 'tmp/build-manager/runs')
+            text = (root / 'tmp/build-manager/README.md').read_text()
+            for name in ('tmp/build-manager/runs/', 'tmp/build/', 'tmp/evidence/', 'tmp/scratch/'):
+                self.assertIn(name, text)
+            prepare_writer(root, root / 'results')
+            self.assertFalse((root / 'README.md').exists())
+            with self.assertRaisesRegex(ValueError, 'inside the project checkout'):
+                prepare_writer(root, root / '../outside')

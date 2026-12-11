@@ -1,0 +1,176 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""Command-project delivery journeys and the Manager's shared delivery steps."""
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+from build_manager import device_install
+from build_manager.firebase import FirebaseCLI
+from build_manager.journeys import validate_plan
+
+import test_test_route as fixtures
+
+DEVICES = json.dumps(['00008160-001E79182260000A', '00008130-001C30122612001C'])
+SETTINGS = {
+    'testflight.app_id': '123', 'testflight.bundle_id': 'org.example.route', 'testflight.group_id': 'group-1',
+    'testflight.external_group': 'Friends',
+    'auth.testflight_reference': {'value': '/protected/testflight-auth.json', 'kind': 'reference'},
+    'firebase.app_id': '1:1:android:ab', 'firebase.group': 'friends',
+}
+
+
+class CommandJourneyTests(unittest.TestCase):
+    setUpClass = fixtures.TestRouteTests.__dict__['setUpClass']
+    tearDownClass = fixtures.TestRouteTests.__dict__['tearDownClass']
+    setUp = fixtures.TestRouteTests.setUp
+    bridge = fixtures.TestRouteTests.bridge
+
+    def descriptor(self, **destinations):
+        data = dict(schema=1, adapter_api=1, project_id='org.example.route-commands', name='Route commands',
+                    settings=SETTINGS, commands=dict(source=fixtures.SOURCE, operations={
+                        'Build': [dict(id='compile', argv=[sys.executable, '-c', 'pass'], effect='build',
+                                       artifacts=['app-device.zip', 'app.apk'])],
+                        'Package': [dict(id='package', argv=[sys.executable, '-c', 'pass'], effect='build',
+                                         artifacts=['app.ipa'])]}),
+                    test_route={**fixtures.ROUTE, 'interpreters': {'project': '{project}/' + fixtures.PYTHON,
+                                                                   'manager': '@manager'}, 'before': ['Build']},
+                    test_suites=fixtures.SUITES,
+                    journey=dict(provider_interpreter='{project}/.venv/bin/python', destinations=destinations or {
+                        'ios-devices': dict(provider='ios-device', build='Build', artifact='app-device.zip'),
+                        'firebase': dict(provider='firebase', build='Build', artifact='app.apk'),
+                        'testflight': dict(provider='testflight', build='Package', artifact='app.ipa')}))
+        (self.root / 'build-project.json').write_text(json.dumps(data))
+        return data
+
+    def test_declaration_derives_destinations_and_run_fields(self):
+        self.descriptor()
+        bridge = self.bridge()
+        journey = bridge.descriptor['journey']
+        self.assertEqual(journey['platforms'], {'host': dict(label='Project tests', operation='Test', backend='Local')})
+        devices = journey['destinations']['ios-devices']
+        self.assertEqual((devices['recipient_field'], devices['device_platform'], devices['testing_optional']),
+                         ('devices.ios', 'ios', True))
+        self.assertNotIn('testing_optional', journey['destinations']['testflight'])
+        self.assertEqual({row['id']: row['kind'] for row in bridge.run_fields},
+                         {'devices.ios': 'multiselect', 'firebase.release_notes': 'multiline',
+                          'testflight.what_to_test': 'multiline'})
+        self.assertTrue(bridge.supports_action('journey_plan'))
+
+    def test_invalid_declarations_are_refused(self):
+        for row, message in ((dict(provider='ios-device', build='Build', artifact='missing.zip'), 'artifact'),
+                             (dict(provider='ios-device', build='Missing', artifact='app.zip'), 'build'),
+                             (dict(provider='store', build='Build', artifact='app.apk'), 'provider')):
+            with self.subTest(message):
+                self.descriptor(target=row)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.bridge()
+
+    def test_full_journey_gates_builds_once_then_delivers(self):
+        self.descriptor()
+        plan = self.bridge().make_journey('deliver', ['host'], ['ios-devices', 'firebase', 'testflight'],
+                                          run_overrides={'devices.ios': DEVICES, 'testflight.what_to_test': 'Try it'})
+        validate_plan(plan)
+        phases = {p.id: p for p in plan.phases}
+        self.assertEqual([p.id for p in plan.phases if p.effect == 'build' and p.id.startswith(('compile', 'package'))],
+                         ['compile', 'package'])
+        self.assertEqual(plan.journey['platforms']['host'], ['labels.smoke', 'labels', 'manager-checks'])
+        installs = plan.journey['destinations']['ios-devices']['steps']
+        self.assertEqual(len(installs), 2)
+        install = phases[installs[0]]
+        self.assertEqual((install.effect, install.approval_required), ('deploy', False))
+        self.assertIn('--bundle-id', install.argv)
+        self.assertEqual(install.environment['PYTHONPATH'], str(Path(device_install.__file__).parents[1]))
+        self.assertEqual(json.loads(phases['compile'].environment['BUILD_MANAGER_IOS_DEVICES']), json.loads(DEVICES))
+        upload = phases['upload-testflight']
+        self.assertEqual((upload.provider, upload.approval_required), ('testflight', False))
+        notes = Path(upload.argv[upload.argv.index('--notes-file') + 1])
+        self.assertEqual(notes.read_text(), 'Try it')
+        self.assertIn('firebase-cli', phases['upload-firebase'].dependencies)
+        self.assertEqual(plan.capacities, {'test-route:org.example.route-commands': 1})
+
+    def test_device_only_journey_skips_tests_and_requires_recipients(self):
+        self.descriptor()
+        bridge = self.bridge()
+        plan = bridge.make_journey('deliver', [], ['ios-devices'], run_overrides={'devices.ios': DEVICES})
+        self.assertEqual(plan.journey['platforms'], {})
+        self.assertFalse(any(p.kind == 'test' for p in plan.phases))
+        with self.assertRaisesRegex(ValueError, 'Choose at least one device'):
+            bridge.make_journey('deliver', [], ['ios-devices'])
+        with self.assertRaisesRegex(ValueError, 'test platform'):
+            bridge.make_journey('deliver', [], ['testflight'])
+
+    def test_operations_ignore_journey_run_fields(self):
+        self.descriptor()
+        plan = self.bridge().make_plan('Package', 'host', 'Local', run_overrides={'devices.ios': DEVICES})
+        self.assertEqual([p.id for p in plan.phases], ['package'])
+
+
+class DeviceInstallTests(unittest.TestCase):
+    def test_install_records_an_attempt_and_refuses_a_repeat(self):
+        calls = []
+
+        def fake(device, package, identity):
+            calls.append('checked')
+            yield dict(platform='android', packageName='org.example')
+            calls.append('installed')
+            yield dict(installed=dict(versionCode='7'))
+
+        with TemporaryDirectory() as folder:
+            package, receipt = Path(folder) / 'app.apk', Path(folder) / 'receipt.json'
+            package.write_bytes(b'apk')
+            with mock.patch.object(device_install, 'android_install', fake):
+                record = device_install.install('android', 'f5f78ef1', package, receipt)
+                self.assertEqual(calls, ['checked', 'installed'])
+                self.assertEqual(json.loads(receipt.read_text())['status'], 'installed')
+                self.assertEqual(record['installed'], dict(versionCode='7'))
+                with self.assertRaisesRegex(ValueError, 'Reconcile'):
+                    device_install.install('android', 'f5f78ef1', package, receipt)
+
+    def test_failed_install_leaves_an_unknown_attempt(self):
+        def failing(device, package, identity):
+            yield dict(platform='ios')
+            raise RuntimeError('device went away')
+
+        with TemporaryDirectory() as folder:
+            package, receipt = Path(folder) / 'app.zip', Path(folder) / 'receipt.json'
+            package.write_bytes(b'zip')
+            with mock.patch.object(device_install, 'ios_install', failing):
+                with self.assertRaises(RuntimeError):
+                    device_install.install('ios', '00008160-001E79182260000A', package, receipt)
+            attempt = json.loads((Path(folder) / 'receipt.attempt.json').read_text())
+            self.assertEqual(attempt['status'], 'unknown')
+            self.assertFalse(receipt.exists())
+
+    def test_ios_identity_requires_profile_coverage(self):
+        with TemporaryDirectory() as folder:
+            app = Path(folder) / 'App.app'
+            app.mkdir()
+            import plistlib
+            (app / 'Info.plist').write_bytes(plistlib.dumps(dict(
+                CFBundleIdentifier='org.example', CFBundleShortVersionString='1.0', CFBundleVersion='3')))
+            with mock.patch.object(device_install, 'provisioning', return_value=dict(ProvisionedDevices=['OTHER'])):
+                with self.assertRaisesRegex(ValueError, 'does not include'):
+                    device_install.ios_identity(app, 'DEVICE', 'org.example')
+            with self.assertRaisesRegex(ValueError, 'bundle ID'):
+                device_install.ios_identity(app, 'DEVICE', 'org.other')
+
+    def test_device_ids_are_checked(self):
+        with self.assertRaises(ValueError):
+            device_install.checked_device('--malicious')
+
+
+class FirebaseCommandTests(unittest.TestCase):
+    def test_pinned_cli_prefix_reaches_every_command(self):
+        cli = FirebaseCLI(['/tools/node', '/tools/firebase.js'], '/tmp')
+        command = cli.distribution_command('app.apk', app_id='1:1:android:ab', group='friends', release_notes='n.txt')
+        self.assertEqual(command[:3], ['/tools/node', '/tools/firebase.js', 'appdistribution:distribute'])
+        self.assertEqual(FirebaseCLI('/usr/bin/firebase', '/tmp').prefix, ['/usr/bin/firebase'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -60,6 +60,9 @@ class ScopedRunTests(unittest.TestCase):
     def test_keyboard_card_keeps_overview_and_scopes_shared_inspector(self):
         self.view.resize(1200, 780)
         self.view.show()
+        # Results open on the step list; the dependency map is one click away.
+        self.assertTrue(self.view.results_workspace.list_view_button.isChecked())
+        self.view.results_workspace.map_view_button.click()
         self.app.processEvents()
         main = self.grouped.canvas.cards['platform.android'][0]
         main.setFocus()

@@ -8,7 +8,7 @@ from PySide6.QtCore import QElapsedTimer, QEvent, QSignalBlocker, Qt, Signal, QT
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QFormLayout, QGroupBox, QHeaderView, QHBoxLayout, QLabel, QPlainTextEdit,
     QPushButton, QSizePolicy, QSplitter, QStyle, QToolButton,
-    QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+    QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QStackedWidget, QButtonGroup)
 from commonUtils.ui.pyside import resizable_scroll_area
 from .grouped_workflow_ui import GroupedFlowView
 from .plan_summary import phase_title, destination_label_for_phase
@@ -129,7 +129,10 @@ class ReviewPlanView(QWidget):
         self.problems.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxCritical))
         self.problems.clicked.connect(self.show_problems)
         self.problems.hide()
-        layout.addWidget(self.problems)
+        # A compact quiet action at the left, not a full-width bar that reads as a field.
+        from .ui_components import style_button
+        style_button(self.problems, 'quiet')
+        layout.addWidget(self.problems, 0, Qt.AlignmentFlag.AlignLeft)
         self.splitter = AdaptiveSplitter(sizes=(450, 550), minimums=(300, 400))
         self.splitter.setChildrenCollapsible(False)
         self.flow = GroupedFlowView(graph_mode=True, inspect_single_cards=True, nested_navigation=False)
@@ -183,6 +186,7 @@ class ReviewPlanView(QWidget):
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(4)
         self.sidebar_splitter.addWidget(details_panel)
+        self.details_panel = details_panel
         self.sidebar_splitter.setSizes([180, 380])
         self.sidebar_splitter.setStretchFactor(0, 1)
         self.sidebar_splitter.setStretchFactor(1, 2)
@@ -195,6 +199,7 @@ class ReviewPlanView(QWidget):
         self.selection_heading = QLabel('Whole workflow')
         self.selection_heading.setWordWrap(True)
         self.selection_heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.selection_heading.setContentsMargins(6, 0, 0, 0)
         self.selection_heading.setStyleSheet('font-weight: 600;')
         self.scope_label = QLabel('Scope: whole workflow')
         self.scope_label.setWordWrap(True)
@@ -211,9 +216,12 @@ class ReviewPlanView(QWidget):
         heading.setSpacing(8)
         heading.addWidget(self.selection_heading, 1)
         heading.addWidget(self.scope_label, 2)
+        # The heading already names the selection (with its card); a separate
+        # "Scope: …" caption restated it. Keep its text as the accessible scope.
+        self.scope_label.hide()
         heading.addWidget(self.blocker)
         side.addLayout(heading)
-        self.inspector_tabs = EvidenceNavigator()
+        self.inspector_tabs = EvidenceNavigator(segmented=run_mode)
         self.inspector_tabs.setAccessibleName('Selected task details, command and complete plan')
         side.addWidget(self.inspector_tabs, 3)
         self.details_scroll = resizable_scroll_area(framed=False)
@@ -294,6 +302,8 @@ class ReviewPlanView(QWidget):
         else:
             self.technical_section = self.plan_tabs
         technical.currentChanged.connect(self.materialize_evidence)
+        if run_mode:
+            self._install_results_navigator(task_panel)
         self.splitter.addWidget(self.inspector_scroll)
         self.splitter.setSizes([450, 550])
         self.splitter.setStretchFactor(0, 45)
@@ -312,6 +322,77 @@ class ReviewPlanView(QWidget):
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.timeout.connect(self.render_slice)
+
+    _PROBLEM_STATES = {'failed', 'error', 'timeout', 'timed out', 'crashed', 'unknown', 'interrupted'}
+
+    def _install_results_navigator(self, task_panel):
+        """Results read like a CI build page: the step list navigates, the map is a view.
+
+        The list (cards → tasks → tests, with state and time) is the default
+        because it scales, keeps long names readable and supports jumping
+        between failures. The dependency map shows the same selection when the
+        structure matters. The selected step's evidence stays on the right.
+        """
+        self.results_sidebar = QWidget()
+        sidebar = QVBoxLayout(self.results_sidebar)
+        sidebar.setContentsMargins(0, 0, 0, 0)
+        sidebar.setSpacing(4)
+        switch = QHBoxLayout()
+        switch.setSpacing(2)
+        self.list_view_button = QPushButton('List')
+        self.map_view_button = QPushButton('Map')
+        self.results_view_group = QButtonGroup(self)
+        for button, name in ((self.list_view_button, 'Step list'), (self.map_view_button, 'Dependency map')):
+            button.setCheckable(True)
+            button.setAutoDefault(False)
+            button.setAccessibleName(name)
+            button.setStyleSheet(EvidenceNavigator.SEGMENT_STYLE)
+            self.results_view_group.addButton(button)
+            switch.addWidget(button)
+        switch.addStretch()
+        from .ui_components import style_button
+        self.next_failure_button = style_button(QPushButton('Next failure'), 'quiet')
+        self.next_failure_button.setToolTip('Select the next failed step or test (F)')
+        self.next_failure_button.clicked.connect(self.select_next_failure)
+        switch.addWidget(self.next_failure_button)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        shortcut = QShortcut(QKeySequence('F'), self.results_sidebar)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut.activated.connect(self.select_next_failure)
+        sidebar.addLayout(switch)
+        self.results_views = QStackedWidget()
+        self.results_views.addWidget(task_panel)
+        self.results_views.addWidget(self.flow)
+        sidebar.addWidget(self.results_views, 1)
+        self.splitter.insertWidget(0, self.results_sidebar)
+        self.list_view_button.setChecked(True)
+        self.list_view_button.toggled.connect(lambda checked: self.results_views.setCurrentIndex(0 if checked else 1))
+        self.tasks.setMaximumHeight(16777215)
+
+    def _problem_rows(self):
+        rows, stack = [], [self.tasks.topLevelItem(i) for i in range(self.tasks.topLevelItemCount())][::-1]
+        while stack:
+            item = stack.pop()
+            if item.childCount() == 0 and item.text(1).strip().lower() in self._PROBLEM_STATES:
+                rows.append(item)
+            stack.extend(item.child(i) for i in range(item.childCount() - 1, -1, -1))
+        return rows
+
+    def select_next_failure(self):
+        rows = self._problem_rows()
+        if not rows:
+            return
+        current = self.tasks.currentItem()
+        position = rows.index(current) if current in rows else -1
+        row = rows[(position + 1) % len(rows)]
+        parent = row.parent()
+        while parent is not None:
+            parent.setExpanded(True)
+            parent = parent.parent()
+        if hasattr(self, 'results_views'):
+            self.list_view_button.setChecked(True)
+        self.tasks.setCurrentItem(row)
+        self.tasks.scrollToItem(row)
 
     def _connect_task_size_refresh(self):
         if not self._task_size_observer_active:
@@ -388,13 +469,21 @@ class ReviewPlanView(QWidget):
         self._dependency_work = iter(data.dependency_rows)
         self.phases = data.phases
         self.task_owners, self.task_names = data.task_owners, data.task_names
+        self._prerequisite_signature = None
         self._overview_nodes = {node.id: node for node in data.grouped.phases}
         self._card_details = getattr(data.grouped, 'card_details', None) or {}
         self.selected, self.facts, self.detail_selection = '', {}, None
         self.captured.setText('\n\n'.join(name + ': ' + value for name, value in data.captured_choices) +
                               ('\n\nCaptured notes and recipients:\n' + inputs if inputs else ''))
         self.captured_summary.setText(data.captured_summary)
-        self.source_details.toggle.setText('Captured choices · full identity, notes and recipients')
+        if self.run_mode:
+            # Results lead with outcome and failures; what ran where folds into
+            # one collapsed section instead of a paragraph above the workspace.
+            self.captured_summary.hide()
+            self.captured.setText(data.captured_summary + '\n\n' + self.captured.text())
+            self.source_details.toggle.setText('Run details · source, hosts and destinations')
+        else:
+            self.source_details.toggle.setText('Captured choices · full identity, notes and recipients')
         self.source_details.toggle.setChecked(False)
         self.inspector_tabs.setCurrentWidget(self.details_scroll)
         self.plan_tabs.last = 0
@@ -437,6 +526,8 @@ class ReviewPlanView(QWidget):
                                       (f'\n{extra} prerequisite steps from other cards' if extra else ''))
         else:
             self.task_heading.setText(self.flow.heading.text() if key else 'Workflow cards · ' + str(len(keys)) + ' execution steps')
+        # The results list header already says what the rows are.
+        self.task_heading.setVisible(not (self.run_mode and not key))
         with QSignalBlocker(self.tasks):
             self.tasks.clear()
         self.rows, self.card_rows = {}, {}
@@ -690,8 +781,15 @@ class ReviewPlanView(QWidget):
             self.details_scroll.ensureWidgetVisible(self.error_summary)
 
     def set_fact(self, label, text):
-        self.fact_values[label].setText(text)
-        self.fact_form.setRowVisible(self.fact_values[label], bool(text))
+        staged = getattr(self, '_staged_facts', None)
+        if staged is not None:
+            staged[label] = text
+            return
+        value = self.fact_values[label]
+        if value.text() != text:
+            value.setText(text)
+        if value.isVisibleTo(self.fact_form.parentWidget()) != bool(text):
+            self.fact_form.setRowVisible(value, bool(text))
 
     def execution_location(self, key):
         journey = getattr(self.plan, 'journey', {})
@@ -705,17 +803,51 @@ class ReviewPlanView(QWidget):
         return ', '.join(dict.fromkeys(filter(None, locations))) or self.plan.backend
 
     def render_details(self):
-        key = self.selected
-        group = self.flow.selected
-        self.scope_label.setText('Scope: task · ' + phase_title(self.phases[key]) if key else
-            'Scope: card · ' + self.flow.heading.text() if group else 'Scope: whole workflow')
+        # Live runs re-render on every tick: stage row text and visibility so
+        # widgets only receive final values instead of blanking and refilling.
+        self._staged_facts = dict.fromkeys(self.fact_values, '')
+        self._context_visible = False
+        try:
+            self._render_details()
+        finally:
+            staged, self._staged_facts = self._staged_facts, None
+            for label, text in staged.items():
+                self.set_fact(label, text)
+            if self.context_info.isVisibleTo(self) != self._context_visible:
+                self.context_info.setVisible(self._context_visible)
+
+    def _set_prerequisites(self, key, phase=None):
+        parents = tuple(dict.fromkeys((*phase.dependencies, *getattr(phase, 'waits_for', ())))) if phase else ()
+        signature = (key, parents)
+        if getattr(self, '_prerequisite_signature', None) == signature:
+            return
+        self._prerequisite_signature = signature
         while self.prerequisite_layout.count():
             widget = self.prerequisite_layout.takeAt(0).widget()
             if widget:
                 widget.hide()
                 widget.deleteLater()
-        for label in self.fact_values:
-            self.set_fact(label, '')
+        if parents:
+            heading = QLabel('Prerequisites')
+            heading.setStyleSheet('font-weight: 600;')
+            self.prerequisite_layout.addWidget(heading)
+        from .ui_components import SelectionSummary
+        for parent in parents:
+            button = SelectionSummary()
+            label = self.task_names.get(parent, phase_title(self.phases[parent]))
+            if parent in getattr(phase, 'waits_for', ()):
+                label += ' · wait for completion'
+            button.set_summary(label)
+            button.setToolTip(phase_title(self.phases[parent]) + '\n' + parent)
+            button.clicked.connect(lambda checked=False, parent=parent: self.inspect_phase(parent))
+            self.prerequisite_layout.addWidget(button)
+
+    def _render_details(self):
+        key = self.selected
+        group = self.flow.selected
+        self.scope_label.setText('Scope: task · ' + phase_title(self.phases[key]) if key else
+            'Scope: card · ' + self.flow.heading.text() if group else 'Scope: whole workflow')
+        self._set_prerequisites(key, self.phases[key] if key else None)
         technical = self.plan_tabs.navigator
         technical.setTabEnabled(technical.indexOf(self.command), bool(key))
         self.fact_panel.setVisible(bool(key))
@@ -725,22 +857,20 @@ class ReviewPlanView(QWidget):
         self.error_panel.setVisible(problem)
         self.size_task_list(problem)
         self.error_summary.clear()
-        self.context_info.clear()
-        self.context_info.hide()
         self.selection_heading.setVisible(bool(key))
         if not key:
             count = sum(len(getattr(phase, 'test_files', ())) for phase in self.phases.values())
             self.context_info.setText(f'{len(self.phases)} execution steps across {len(self.flow.grouped.phases)} workflow cards.\n'
                 + (f'{count} declared test files are available in the tree.\n' if count else '')
                 + 'Select a card, task or test to inspect its details. Time bars show each item’s share of measured time at its level; expanded children total 100%.')
-            self.context_info.show()
+            self._context_visible = True
             if self.flow.selected == 'source':
                 self.selection_heading.setText('Captured source')
                 self.selection_heading.show()
                 self.context_info.setText(self.presentation.captured_choices[0][1] +
                     '\n\nNo executable source subtasks were declared.' if not self.flow.group_keys('source')
                     else self.presentation.captured_choices[0][1])
-                self.context_info.show()
+                self._context_visible = True
             elif group in self._overview_nodes:
                 node = self._overview_nodes[group]
                 category, description = self._card_details.get(group, (node.category, node.description))
@@ -753,7 +883,11 @@ class ReviewPlanView(QWidget):
         phase, fact = self.phases[key], self.facts.get(key, {})
         states = display_states(self.plan, self.facts) if self.facts else self.presentation.preview_states
         state, reason = states[key]
-        self.selection_heading.setText(self.task_names.get(key, phase_title(phase)))
+        name = self.task_names.get(key, phase_title(phase))
+        owner = self._overview_nodes.get(getattr(self, 'task_owners', {}).get(key, ''))
+        card = getattr(owner, 'label', '') if owner is not None else ''
+        # Same-named steps run per platform; the card label tells them apart.
+        self.selection_heading.setText(card + ' · ' + name if card and card.lower() not in name.lower() else name)
         self.selection_heading.setToolTip(phase_title(phase) + '\n' + key)
         if problem:
             lines = []
@@ -821,21 +955,6 @@ class ReviewPlanView(QWidget):
             notes.append('One infrastructure recovery attempt is authorized for this repeatable test on ' + recovery['target'] + '.')
         notes.extend(self.presentation.later_notes.get(key, ()))
         self.set_fact('Notes', '\n'.join([*notes, *self.presentation.shared_notes]))
-        parents = tuple(dict.fromkeys((*phase.dependencies, *getattr(phase, 'waits_for', ()))))
-        if parents:
-            heading = QLabel('Prerequisites')
-            heading.setStyleSheet('font-weight: 600;')
-            self.prerequisite_layout.addWidget(heading)
-        from .ui_components import SelectionSummary
-        for parent in parents:
-            button = SelectionSummary()
-            label = self.task_names.get(parent, phase_title(self.phases[parent]))
-            if parent in getattr(phase, 'waits_for', ()):
-                label += ' · wait for completion'
-            button.set_summary(label)
-            button.setToolTip(phase_title(self.phases[parent]) + '\n' + parent)
-            button.clicked.connect(lambda checked=False, parent=parent: self.inspect_phase(parent))
-            self.prerequisite_layout.addWidget(button)
         from .resources import resource_details
         technical = ['Step identity: ' + key, shlex.join(phase.argv), 'Working directory: ' + phase.cwd,
                      'Required for success: ' + ('Yes' if phase.required else 'No'), 'Timeout: ' + str(phase.timeout) + ' seconds',

@@ -92,7 +92,8 @@ class Executor:
         self.resource_directory = resource_directory
         self.evidence_directory = evidence_directory
 
-    def run(self, plan, output, *, confirmed=False, resume=False, approvals=(), reconcile=None, engine_review=None, retry_failed=True):
+    def run(self, plan, output, *, confirmed=False, resume=False, approvals=(), reconcile=None, engine_review=None, retry_failed=True,
+            preset=None):
         from .identity import capture_engine_source_identity
         from .models import Plan
         from .workflows import EXTERNAL
@@ -115,9 +116,10 @@ class Executor:
         # failure over the active controller's report.
         with workspace_lock(output / 'supervisor.lock'):
             return self._run_locked(plan, output, engine=engine, resume=resume,
-                approvals=approvals, reconcile=reconcile, engine_review=engine_review, retry_failed=retry_failed)
+                approvals=approvals, reconcile=reconcile, engine_review=engine_review, retry_failed=retry_failed,
+                preset=preset)
 
-    def _run_locked(self, plan, output, *, engine, resume, approvals, reconcile, engine_review, retry_failed):
+    def _run_locked(self, plan, output, *, engine, resume, approvals, reconcile, engine_review, retry_failed, preset=None):
         from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
         from .identity import engine_review_identity
         from .resources import HostResourceSlots
@@ -134,6 +136,11 @@ class Executor:
             report = dict(schema=1, engine=engine, project=plan.project, operation=plan.operation,
                           plan_identity=plan.identity, source=plan.source, backend=plan.backend,
                           started_at=timestamp(), status='queued', phases=[])
+            if preset is not None:
+                # Descriptive only: which saved or suggested preset the choices came from.
+                if not isinstance(preset, str) or not preset.strip() or len(preset) > 100:
+                    raise ValueError('A preset label must be 1–100 characters.')
+                report['preset'] = preset.strip()
         if not resume:
             plan.save(output/'plan.json')
         migration = None

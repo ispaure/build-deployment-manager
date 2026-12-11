@@ -189,13 +189,16 @@ def _saved_run(project, workspace, output, identity, *, discard_payload=False):
             if reason:
                 raise ProtectedRun(reason)
         expected_originals, expected_copies = set(), set()
+        # Test route reports: a route Test plan writes to reports/, build gates to test-route-<id>/reports/.
+        report_folders = {workspace / 'reports', *(path / 'reports' for path in workspace.glob('test-route-*'))}
         for phase in plan.phases:
             row = rows[phase.id]
             if len(row.get('artifacts', [])) != len(phase.artifacts):
                 raise ValueError('Saved artifact inventory differs from the plan.')
             for artifact in phase.artifacts:
                 original = _plain(Path(artifact))
-                if workspace / 'artifacts' not in original.parents:
+                route_report = original.parent in report_folders and phase.kind != 'build'
+                if not route_report and workspace / 'artifacts' not in original.parents:
                     raise ValueError('Package lies outside the prepared artifact directory.')
                 copy = select_artifact(row, original, copied_under=output / 'artifacts')
                 _plain(Path(copy['path']))

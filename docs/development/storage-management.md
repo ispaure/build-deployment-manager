@@ -9,7 +9,9 @@ the registered checkout and invokes its adapter in the project interpreter.
 
 An inventory covers the selected registration. The sources are the adapter's
 current `storage_inventory` rows and evidence entries from the registration's active and known results roots, plus optional
-`test_evidence` folders. Old result roots retain their recorded paths. Only explicit adapter cache
+`test_evidence` folders. Old result roots retain their recorded paths. See the
+[checkout folder layout](project-integration.md#checkout-folder-layout) for where
+each kind of file belongs. Only explicit adapter cache
 descriptions can classify an output as a rebuildable cache. All other adapter
 outputs go in Builds and working files and retain their project descriptions.
 Run holds refer to entries and contribute no allocation of their own. The

@@ -52,7 +52,7 @@ class ManagerUITests(unittest.TestCase):
         # arrives later. Windows forbids deleting result.json while a reader
         # still owns it, unlike POSIX unlink. Finish readers before the fixture.
         self.addCleanup(lambda: self.assertTrue(QThreadPool.globalInstance().waitForDone(5000)))
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()  # macOS temp folders sit under a symlink
 
     def test_idle_panel_and_application_shutdown_exit_cleanly(self):
         code = '''from pathlib import Path
@@ -118,11 +118,15 @@ with TemporaryDirectory() as folder:
         self.addCleanup(panel.close)
         self.inspect(panel)
         self.assertTrue(panel.start.isEnabled(), panel.status.text())
-        directory = checkout.resolve() / 'tmp/test-results/build-manager'
+        directory = checkout.resolve() / 'tmp/build-manager/runs'
         self.assertEqual(Path(panel.plan.workspace).parent, directory)
         panel.run_plan()
         self.assertEqual(self.finish(panel)['status'], 'passed')
         self.assertEqual(panel.result.parent.parent, directory)
+        self.assertRegex(panel.result.parent.name, r'^\d{8}-\d{6}-[a-z0-9-]+-[0-9a-f]{8}$')
+        self.assertTrue((checkout / 'tmp/build-manager/README.md').is_file())
+        # Only run and source-capture folders are visible; the staged plan is hidden.
+        self.assertTrue(all(item.is_dir() for item in directory.iterdir() if not item.name.startswith('.')))
         self.assertIn('GUI fixture log', panel.preview.toPlainText())
         self.assertFalse((checkout / 'test-results').exists())
 

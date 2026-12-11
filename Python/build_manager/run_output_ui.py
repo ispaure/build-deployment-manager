@@ -80,7 +80,8 @@ class RunOutputView(QWidget):
                  for key, text in self.lines if key in keys or key is None and not selected]
         self.scope_label = ('Logs for the selected step.' if selected else
                             'Logs for this card and the runner.' if card else 'Logs for the workflow and the runner.')
-        notice = self.scope_label
+        # A selected step's log needs no caption; mixed card or workflow output does.
+        notice = '' if selected else self.scope_label
         dropped = self.dropped.intersection(keys) or not selected and None in self.dropped
         if selected and terminal:
             evidence = self.read_step(selected, reference, reader)
@@ -98,7 +99,8 @@ class RunOutputView(QWidget):
             notice += ' Captured output will appear here as the work runs.'
         elif not selected and not any(lines):
             notice += ' No runner output was captured.'
-        self.notice.setText(notice)
+        self.notice.setText(notice.strip())
+        self.notice.setVisible(bool(notice.strip()))
         text = '\n'.join(lines) if any(lines) else ''
         if text == self.log.toPlainText() and identity == self.scope_identity:
             return

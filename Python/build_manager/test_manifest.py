@@ -136,7 +136,9 @@ def build_test_phases(root, group, interpreters, runner, *, environment=None):
         if not interpreter:
             raise ValueError('Configure structure checker interpreter: ' + contract['interpreter'])
         result.append(Phase('test-structure', (str(interpreter), *contract['command']),
-                            str(root), timeout=120, environment=dict(environment or {}), kind='setup'))
+                            str(root), timeout=120, environment=dict(environment or {}), kind='setup',
+                            # Source-only check: never inherit a delivery plan's external effect.
+                            effect='inspect'))
     smoke_rows = [row for row in rows if row.get('smoke_args')]
     smoke_ids = tuple(row['id'] + '.smoke' for row in smoke_rows)
     reserved = {row['id'] for row in rows}

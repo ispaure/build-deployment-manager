@@ -135,12 +135,10 @@ class HistoryRootsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'checkout-relative'):
                     read_project_descriptor(self.project)
 
-    def test_layout_requires_reviewed_registration_and_ignores_checkout_supplied_layout(self):
+    def test_layout_requires_trusted_registration_and_ignores_checkout_supplied_layout(self):
         registry = self.api.registry
         self.write_descriptor(results_layout='tmp')
-        with self.assertRaisesRegex(ValueError, 'reviewed registration'):
-            registry.set_results_layout(self.key, 'tmp')
-        registry.trust(self.key)
+        # A descriptor change after trust does not require trusting again.
         bridge = self.api._project(self.key)
         self.assertEqual(bridge.checked_results_directory(), self.legacy)
         registry.set_results_layout(self.key, 'tmp')
@@ -148,9 +146,9 @@ class HistoryRootsTests(unittest.TestCase):
             bridge.checked_results_directory()
         bridge = self.api._project(self.key)
         registry.mutate(lambda data: data['projects'][self.key].update(trusted=False))
-        with self.assertRaisesRegex(ValueError, 'reviewed registration'):
+        with self.assertRaisesRegex(ValueError, 'trusted registration'):
             bridge.checked_results_directory()
-        with self.assertRaisesRegex(ValueError, 'reviewed registration'):
+        with self.assertRaisesRegex(ValueError, 'trusted registration'):
             registry.set_results_layout(self.key, 'tmp')
         for value in ('../outside', str(self.root), None):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Unknown registered results layout'):
@@ -159,11 +157,15 @@ class HistoryRootsTests(unittest.TestCase):
     def test_maintenance_rechecks_raw_descriptor_bytes_at_bridge_dispatch(self):
         bridge = self.api._project(self.key)
         self.file.write_bytes(self.file.read_bytes() + b'\n')
-        with self.assertRaisesRegex(ValueError, 'reviewed registration'):
-            bridge.call('storage_maintenance')
-        self.api.registry.trust(self.key)
         with self.assertRaisesRegex(ValueError, 'registration changed'):
             bridge.call('storage_maintenance')
+        # Reopening accepts the changed descriptor without trusting it again;
+        # dispatch proceeds past registration to the (absent) fixture interpreter.
+        with self.assertRaisesRegex(ValueError, 'interpreter is missing'):
+            self.api._project(self.key).call('storage_maintenance')
+        self.api.registry.mutate(lambda data: data['projects'][self.key].update(trusted=False))
+        with self.assertRaisesRegex(ValueError, 'trusted registration'):
+            self.api._project(self.key).call('storage_maintenance')
 
     def test_cutover_storage_rechecks_pins_holds_locks_and_registration(self):
         from build_manager.locking import workspace_lock

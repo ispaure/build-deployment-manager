@@ -35,7 +35,7 @@ links, heading links and examples resolve.
 | Registry, interpreter or settings | `test_registry.py`, `test_bridge_process.py`, `test_configuration_files.py`, `test_project_settings_ui.py`, `test_project_tooling.py` |
 | Preparation, review or workspace UI | `test_preparation_lifecycle_ui.py`, `test_review_workspace_ui.py`, `test_guided_ui.py`, `test_history_navigation_ui.py`, `test_grouped_workflow.py` |
 | Execution, cancellation or recovery | `test_executor.py`, `test_scheduler.py`, `test_workflows.py`, `test_saved_run_cancellation.py`, `test_infrastructure_recovery.py` |
-| Suites, progress or evidence | `test_example_project.py`, `test_test_manifest.py`, `test_test_results.py`, `test_test_progress.py`, `test_event_stream.py` |
+| Suites, progress or evidence | `test_example_project.py`, `test_test_route.py`, `test_test_manifest.py`, `test_test_results.py`, `test_test_progress.py`, `test_event_stream.py` |
 | CLI, reviewed delivery or provider actions | `test_cli.py`, `test_journeys.py`, `test_start_uploads.py`, `test_retained_delivery.py`, `test_device_retry.py`, `test_provider_transports.py` |
 | Storage, holds or older results | `test_storage_inventory.py`, `test_storage_cleanup.py`, `test_command_storage.py`, `test_storage_ui.py`, `test_history_roots.py` |
 | Host, guest or device transport | `test_hosts.py`, `test_guest_workload.py`, `test_parallels.py`, `test_windows_guest.py`, `test_android_emulators.py`, `test_apple_simulators.py` |
@@ -57,7 +57,7 @@ holds, changed identities, old result roots and a partial or cancelled cleanup.
 
 Report the source and dependency identities, interpreter, host/architecture,
 tested scope, skips or failures and the evidence location. Save new raw Manager
-evidence under ignored `tmp/test-results/<run-id>/`. Resolve historical
+evidence under ignored `tmp/evidence/<run-id>/`. Resolve historical
 receipts at the recorded paths. A skipped required platform check cannot
 satisfy a project's release gate.
 

@@ -92,7 +92,9 @@ class ResultsOverviewTests(unittest.TestCase):
         item = self.view.delivered.topLevelItem(2)
         self.assertEqual(item.text(0), 'ReleaseApp.zip')
         self.assertEqual(item.text(1), 'File missing · record retained')
-        self.assertEqual(item.text(2), path)
+        # The column names the folder inside the run; the full path stays in the tooltip.
+        self.assertEqual(item.text(2), 'Run folder')
+        self.assertEqual(item.toolTip(2), path)
         self.view.inspect_delivered(item)
         self.assertIs(self.view.technical.navigator.currentWidget(), self.view.detail)
         self.assertIn('a'*64, self.view.detail.toPlainText())

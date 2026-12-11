@@ -123,7 +123,7 @@ class WorkflowGraphView(QWidget):
         tools.addStretch()
         self.fit_button, self.zoom_in, self.zoom_out = QPushButton('Fit'), QPushButton('+'), QPushButton('−')
         for control, name in ((self.fit_button, 'Fit entire workflow'), (self.zoom_in, 'Zoom in'), (self.zoom_out, 'Zoom out')):
-            control.setAccessibleName(name); control.setToolTip(name); tools.addWidget(control)
+            control.setAccessibleName(name); control.setToolTip(name); control.setFlat(True); tools.addWidget(control)
         layout.addLayout(tools)
         self.guidance = QLabel('Read left to right. Arrows show prerequisites. Branches can overlap when workers and resources allow. Select a card for details.')
         self.guidance.setWordWrap(True)

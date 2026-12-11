@@ -15,7 +15,9 @@ class FirebaseError(RuntimeError):
 
 class FirebaseCLI:
     def __init__(self, executable, workspace, *, environment=None):
-        self.executable = str(executable)
+        # A path, or an argument prefix such as [node, firebase.js] for the pinned CLI.
+        self.prefix = [str(v) for v in executable] if isinstance(executable, (list, tuple)) else [str(executable)]
+        self.executable = self.prefix[0]
         self.workspace = Path(workspace)
         self.environment = environment
 
@@ -48,14 +50,14 @@ class FirebaseCLI:
             raise error(message) from None
 
     def query(self, *arguments):
-        return self._json([self.executable, *arguments, '--json', '--non-interactive'])
+        return self._json([*self.prefix, *arguments, '--json', '--non-interactive'])
 
     def login(self, *, reauth=False):
-        subprocess.run([self.executable, 'login', *(['--reauth'] if reauth else [])],
+        subprocess.run([*self.prefix, 'login', *(['--reauth'] if reauth else [])],
                        cwd=self.workspace, env=self.environment, check=True)
 
     def distribution_command(self, artifact, *, app_id, group, release_notes, json_output=False):
-        return [self.executable, 'appdistribution:distribute', str(artifact), '--app', app_id,
+        return [*self.prefix, 'appdistribution:distribute', str(artifact), '--app', app_id,
                 '--groups', group, '--release-notes-file', str(release_notes), '--non-interactive',
                 *(['--json'] if json_output else [])]
 
@@ -69,3 +71,45 @@ class FirebaseCLI:
         except (OSError, subprocess.SubprocessError):
             raise ProviderOutcomeUnknown('Firebase distribution outcome is unknown; reconcile this operation before retrying.') from None
         return None
+
+
+def main(argv=None):
+    """Distribute one prepared APK/AAB: python -m build_manager.firebase distribute ..."""
+    import argparse
+    import os
+    import sys
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument('action', choices=('distribute',))
+    parser.add_argument('--artifact', type=Path, required=True)
+    parser.add_argument('--app', required=True)
+    parser.add_argument('--project')
+    parser.add_argument('--group', required=True)
+    parser.add_argument('--notes-file', type=Path, required=True)
+    parser.add_argument('--receipt', type=Path, required=True)
+    args = parser.parse_args(argv)
+    from .firebase_tools import command
+    attempt = args.receipt.with_name(args.receipt.stem + '.attempt.json')
+    if args.receipt.exists() or attempt.exists():
+        print('Reconcile the recorded Firebase distribution before retrying.', file=sys.stderr)
+        return 1
+    workspace = args.receipt.parent
+    workspace.mkdir(parents=True, exist_ok=True)
+    attempt.write_text(json.dumps(dict(status='unknown', artifact=str(args.artifact), app=args.app, group=args.group)))
+    cli = FirebaseCLI(command(), workspace, environment=dict(os.environ))
+    try:
+        extra = ['--project', args.project] if args.project else []
+        result = cli._json([*cli.distribution_command(args.artifact, app_id=args.app, group=args.group,
+                                                      release_notes=args.notes_file, json_output=True), *extra],
+                           write=True)
+    except ProviderOutcomeUnknown as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    args.receipt.write_text(json.dumps(dict(status='distributed', artifact=str(args.artifact), app=args.app,
+                                            group=args.group, result=result), indent=2))
+    attempt.unlink()
+    print('Distributed to Firebase group ' + args.group + '.', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

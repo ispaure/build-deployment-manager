@@ -51,6 +51,23 @@ class SettingsAsyncTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(dialog.closed); self.assertEqual(dialog.controls, {})
 
+    def test_maintenance_actions_run_after_close_and_wait_for_unsaved_edits(self):
+        class Project:
+            def settings_view(self): return {'group': {'value': 'fixture'}}
+        ran = []
+        dialog = SettingsDialog(Project(), actions={'Test connections…': (lambda: ran.append('check'), 'tip')})
+        dialog.show(); self.wait(dialog)
+        button = dialog.action_buttons['Test connections…']
+        self.assertTrue(button.isEnabled())
+        dialog.controls['group'].setText('edited')
+        self.assertFalse(button.isEnabled())
+        dialog.controls['group'].setText('fixture')
+        self.assertTrue(button.isEnabled())
+        button.click()
+        self.assertFalse(dialog.isVisible()); self.assertEqual(ran, [])
+        self.app.processEvents()
+        self.assertEqual(ran, ['check'])
+
     def test_failure_retry_empty_and_malformed_responses_have_visible_states(self):
         class Project:
             def settings_view(self): raise RuntimeError('synthetic adapter failure')

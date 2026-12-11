@@ -47,6 +47,29 @@ class CLITests(unittest.TestCase):
         self.assertEqual(rows[-1]['cli_schema'], 1)
         return rows[-1]
 
+    def test_failures_log_readably_to_stderr_without_touching_json_or_opening_windows(self):
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(['--registry', str(self.registry), 'list', '--unknown-option'])
+        self.assertEqual(code, 2)
+        record = json.loads(out.getvalue().splitlines()[-1])
+        self.assertEqual(record['error']['code'], 'invalid_arguments')
+        # Not a terminal: plain text, no colour escapes, no traceback by default.
+        self.assertIn('[ERR] build-manager | request: unrecognized arguments', err.getvalue())
+        self.assertNotIn('\033[', err.getvalue())
+        self.assertNotIn('Traceback', err.getvalue())
+        out, err = StringIO(), StringIO()
+        with patch('build_manager.cli.execute', side_effect=TypeError('unexpected shape')), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = main(['--registry', str(self.registry), 'list'])
+        self.assertEqual(code, 1)
+        record = json.loads(out.getvalue().splitlines()[-1])
+        self.assertEqual(record['error'], dict(code='internal_error', message='TypeError: unexpected shape'))
+        self.assertIn('[CRT] build-manager | list: TypeError: unexpected shape', err.getvalue())
+        self.assertIn('Traceback', err.getvalue())
+
     def plan(self, *phases, effect='test'):
         plan = Plan('Fixture', 'Check', {'revision': 'literal source'}, tuple(phases),
                     str(self.root / 'workspace'), effect=effect)
@@ -130,7 +153,9 @@ print(json.dumps(dict(schema=1, result=result)))
         self.assertEqual((old / 'plan.json').read_bytes(), old_plan)
         legacy_files = {p: p.stat().st_mtime_ns for p in old.parent.rglob('*') if p.is_file()}
         new = Path(self.invoke('start', '--project', key, '--preset', 'check')['output'])
-        self.assertEqual(new.parent, root.resolve() / 'tmp/test-results/build-manager')
+        self.assertEqual(new.parent, root.resolve() / 'tmp/build-manager/runs')
+        self.assertTrue((root / 'tmp/build-manager/README.md').is_file())
+        self.assertRegex(new.name, r'^\d{8}-\d{6}-[a-z0-9-]+-[0-9a-f]{8}$')
         self.assertEqual({p: p.stat().st_mtime_ns for p in old.parent.rglob('*') if p.is_file()}, legacy_files)
         new_plan = json.loads((new / 'plan.json').read_bytes())
         self.assertEqual(new_plan['adapter'], json.loads(old_plan)['adapter'])

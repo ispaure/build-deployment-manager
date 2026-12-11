@@ -415,26 +415,35 @@ class DiagnosticPreviewTests(unittest.TestCase):
         from build_manager.registry import Registry
         from build_manager.manager_diagnostics import DiagnosticStore
         from build_manager.diagnostics_ui import offer_manager_diagnostics
-        from PySide6.QtWidgets import QPushButton, QComboBox
         with TemporaryDirectory() as directory:
             root = Path(directory)
             store = DiagnosticStore(root)
             session = store.start()
             session.record_exception(RuntimeError, RuntimeError('Synthetic manager error'), None)
             session.close()
+            abandoned = store.start()  # Never closed: reads back as an unexpected end.
+            abandoned.lease.__exit__(None, None, None)
             window = ManagerWindow(Registry(root))
             window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
             try:
-                offer_manager_diagnostics(window, store, store.pending())
+                records = store.pending()
+                offer_manager_diagnostics(window, store, records)
                 window.show()
                 self.app.processEvents()
-                picker = next(c for c in window.findChildren(QComboBox)
-                              if c.accessibleName() == 'Previous manager diagnostic')
-                self.assertEqual(picker.count(), 1)
-                button = next(b for b in window.findChildren(QPushButton) if b.text() == 'Dismiss diagnostic')
-                self.assertTrue(button.isVisible())
-                QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-                self.assertEqual(store.pending(), [])
+                # No banner above the run tabs: one notice for the real error, the list in Manager settings.
+                self.assertTrue(window.diagnostic_notice.isVisible())
+                self.assertIn('error in an earlier session', window.diagnostic_notice.text())
+                self.assertEqual(window.manager_actions['Manager diagnostics…'].text(), 'Manager diagnostics (2)…')
+                QTest.mouseClick(window.diagnostic_notice, Qt.MouseButton.LeftButton)
+                dialog = window.diagnostics_dialog
+                self.assertEqual(dialog.table.rowCount(), 2)
+                error_row = next(i for i, row in enumerate(dialog.records) if row['state'] == 'error')
+                dialog.table.selectRow(error_row)
+                QTest.mouseClick(dialog.dismiss_button, Qt.MouseButton.LeftButton)
+                self.assertEqual([row['state'] for row in store.pending()], ['ended'])
+                self.assertFalse(window.diagnostic_notice.isVisible())
+                self.assertEqual(window.manager_actions['Manager diagnostics…'].text(), 'Manager diagnostics (1)…')
+                dialog.close()
             finally:
                 window.close()
                 window.deleteLater()

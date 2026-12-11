@@ -57,5 +57,3 @@ def stop_owned_process(pid, expected_fingerprint, *, token=None):
 identity = read_process_fingerprint
 
 
-def stop_owned(pid, expected, *, token=None):
-    return stop_owned_process(pid, expected, token=token)

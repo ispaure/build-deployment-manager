@@ -46,6 +46,7 @@ class RunView(QWidget):
         self.saved_context.setWordWrap(True)
         self.saved_context.setTextFormat(Qt.TextFormat.PlainText)
         self.saved_context.setAccessibleName('Saved run identity')
+        self.saved_context.setStyleSheet('color: palette(placeholder-text);')
         self.saved_context.hide()
         layout.addWidget(self.saved_context)
         from .run_summary_ui import RunOutcomeView, RunSummaryView
@@ -159,7 +160,10 @@ class RunView(QWidget):
         self.inspect_delivery = style_button(QPushButton('Inspect selected result'))
         self.inspect_delivery.setEnabled(False)
         self.inspect_delivery.clicked.connect(lambda: self.inspect_delivered(self.delivered.currentItem()))
-        self.delivered.currentItemChanged.connect(lambda item: self.inspect_delivery.setEnabled(item is not None))
+        # Shown once a row is selected, instead of a disabled full-width bar.
+        self.delivered.currentItemChanged.connect(lambda item: (self.inspect_delivery.setEnabled(item is not None),
+                                                                self.inspect_delivery.setVisible(item is not None)))
+        self.inspect_delivery.hide()
         delivery_layout.addWidget(self.inspect_delivery)
         layout.addWidget(self.pages, 1)
         summary_layout = self.results_workspace.run_summary_layout
@@ -317,6 +321,10 @@ class RunView(QWidget):
             entry['label'] = label
             self.tabs.setTabVisible(index, visible)
         self.outcome_view.files.setText('View ' + label.lower())
+        # "Retained file" on every row says nothing; show the column only for exceptions.
+        shown = [self.delivered.topLevelItem(i) for i in range(self.delivered.topLevelItemCount())
+                 if not self.delivered.topLevelItem(i).isHidden()]
+        self.delivered.setColumnHidden(1, bool(shown) and all(item.text(1) == 'Retained file' for item in shown))
 
     def set_detail_text(self, text, key):
         self.step_inspector.set_detail_text(text, key)
@@ -545,10 +553,19 @@ class RunView(QWidget):
         key = diagnosis.step_id if diagnosis and diagnosis.step_id else self.selected
         logs = bool(key and (self.facts.get(key, {}).get('log') or active_failure or
             any(phase == key for phase, _ in self.output.lines))) or bool(self.run_error)
+        traceback = ''
+        if diagnosis and diagnosis.test_id and diagnosis.step_id:
+            from .diagnostics import _case_id
+            case = next((case for case in self.facts.get(diagnosis.step_id, {}).get('tests', ())
+                         if _case_id(case) == diagnosis.test_id and case.get('status') in {'failed', 'error'}), None)
+            traceback = (case or {}).get('message') or ''
+            if case and diagnosis.category == 'test':
+                # The pane heading names the step; name the failing test here.
+                heading = ('Test error · ' if case.get('status') == 'error' else 'Test failed · ') + case.get('name', '')
         self.outcome_view.present(heading=heading, message=message, guidance=guidance, problems=problems,
             deliveries=deliveries, case=bool(diagnosis and diagnosis.test_id), logs=logs,
             blocker=bool(self.blocking_key), files=self.tabs.isTabVisible(self.tabs.indexOf(self.delivery_page)),
-            diagnostics=bool(self.outcome or heading))
+            diagnostics=bool(self.outcome or heading), traceback=traceback)
 
     def delivery_counts(self):
         counts = {}
@@ -666,7 +683,14 @@ class RunView(QWidget):
             labels.append('Unknown outcome · check provider status before retrying')
         elif failures:
             from .workflow_presentation import title
-            names = ', '.join(title(self.phases[key]) if key in self.phases else key for key in failed_keys[:2])
+            names_by_key = getattr(self.results_workspace, 'task_names', {})
+            owners = getattr(self.results_workspace, 'task_owners', {})
+            cards = getattr(self.results_workspace, '_overview_nodes', {})
+            def readable(key):
+                name = names_by_key.get(key) or (title(self.phases[key]) if key in self.phases else key)
+                card = getattr(cards.get(owners.get(key, '')), 'label', '')
+                return card + ' · ' + name if card and card.lower() not in name.lower() else name
+            names = ', '.join(readable(key) for key in failed_keys[:2])
             labels.append(f'{failures} failed step' + ('s' if failures != 1 else '') + ' · ' + names)
         elif problems:
             labels.append('Run interrupted or unsuccessful · inspect the retained result')
@@ -682,8 +706,9 @@ class RunView(QWidget):
             for key, row in self.facts.items())
         self.attention_review.setText('Review GitHub checks…' if dispatch else 'Review delivery…')
         color = '#c54040' if problems else '#b37c12'
-        self.attention.setStyleSheet('QFrame#runAttention { border: 1px solid palette(mid); '
-            'border-left: 4px solid ' + color + '; border-radius: 6px; background: palette(alternate-base); }')
+        # One coloured line under the outcome badge, not another boxed banner.
+        self.attention.setStyleSheet('QFrame#runAttention { border: none; border-left: 3px solid ' + color +
+            '; background: transparent; } QLabel { color: ' + color + '; }')
         self.attention.setVisible(problems or needs_review)
         self.attention_changed.emit()
 
@@ -856,7 +881,7 @@ class RunView(QWidget):
             for artifact in fact.get('artifacts', ()):
                 path = artifact['path']
                 name = PurePath(artifact.get('original_path') or path).name
-                row = QTreeWidgetItem([name, self.artifact_status(path), path])
+                row = QTreeWidgetItem([name, self.artifact_status(path), self.artifact_location(path)])
                 row.setIcon(0, self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
                 row.setToolTip(0, 'SHA-256: ' + artifact.get('sha256', 'Not recorded'))
                 row.setToolTip(2, path)
@@ -878,6 +903,16 @@ class RunView(QWidget):
             identity = item.data(0, Qt.ItemDataRole.UserRole + 1)
             if identity[0] == 'artifact' and not item.isHidden():
                 item.setText(1, self.artifact_status(identity[2]))
+        self.filter_delivered()
+
+    def artifact_location(self, path):
+        """Folder of a retained file, relative to the run's evidence when possible."""
+        try:
+            relative = Path(path).relative_to(Path(self.evidence_root)) if self.evidence_root else None
+        except (TypeError, ValueError):
+            relative = None
+        folder = str((relative or PurePath(path)).parent)
+        return 'Run folder' if folder in {'', '.'} else folder
 
     def artifact_status(self, path):
         available = self.artifact_available(path)

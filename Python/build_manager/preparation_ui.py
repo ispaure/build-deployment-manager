@@ -17,6 +17,11 @@ class PreparationFailure(str):
         return failure
 
 
+def failure_text(caught):
+    """A worker's error message that still carries its traceback for the error popup."""
+    return PreparationFailure(str(caught), traceback.format_exc())
+
+
 @dataclass(frozen=True)
 class PreparedResult:
     job: object
@@ -74,7 +79,7 @@ class ReadRetainedRun(QRunnable):
                     from .review_presentation import prepare_review_data
                     self.review = prepare_review_data(plan, fields=self.fields, capability=self.capability)
         except Exception as caught:
-            error = str(caught)
+            error = failure_text(caught)
         finally:
             self.done.set()
             self.results.put((self, plan, report, error))

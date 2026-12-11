@@ -4,10 +4,11 @@
 """Shared action hierarchy for the optional Qt presentation."""
 from PySide6.QtCore import Qt, QSize, QEvent, Signal, QRect, QPoint, QObject, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QFont
+from shiboken6 import isValid
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialogButtonBox, QPushButton,
     QSizePolicy, QWidget, QGridLayout, QStackedWidget, QLabel, QHBoxLayout,
     QVBoxLayout, QSplitter, QToolButton, QMenu, QWidgetAction, QFormLayout, QLayout, QSpacerItem,
-    QLineEdit, QAbstractSpinBox)
+    QLineEdit, QAbstractSpinBox, QDialog, QPlainTextEdit)
 
 
 class WrappingLayout(QLayout):
@@ -19,6 +20,11 @@ class WrappingLayout(QLayout):
         self.setContentsMargins(0, 0, 0, 0)
 
     def addItem(self, item): self.items.append(item)
+    def live_items(self):
+        # Qt deletes a child's layout item with the widget; while a window is
+        # torn down (and restyled) the Python list can briefly outlive it.
+        self.items = [item for item in self.items if isValid(item)]
+        return self.items
     def count(self): return len(self.items)
     def itemAt(self, index): return self.items[index] if 0 <= index < len(self.items) else None
     def takeAt(self, index): return self.items.pop(index) if 0 <= index < len(self.items) else None
@@ -30,7 +36,7 @@ class WrappingLayout(QLayout):
     def sizeHint(self): return self.minimumSize()
     def minimumSize(self):
         size = QSize()
-        for item in self.items:
+        for item in self.live_items():
             if not item.widget() or not item.widget().isHidden(): size = size.expandedTo(item.minimumSize())
         margins = self.contentsMargins()
         return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
@@ -41,7 +47,7 @@ class WrappingLayout(QLayout):
         margins = self.contentsMargins()
         area = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
         rows, row, used = [], [], 0
-        for item in self.items:
+        for item in self.live_items():
             if item.widget() and item.widget().isHidden(): continue
             width = min(max(0, area.width()), item.sizeHint().width())
             if row and used + self.spacing() + width > area.width():
@@ -216,7 +222,7 @@ class EvidenceNavigator(QWidget):
     """One native evidence selector; pages never acquire nested tab bars."""
     currentChanged = Signal(int)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, segmented=False):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -231,6 +237,22 @@ class EvidenceNavigator(QWidget):
         label.setBuddy(self.selector)
         row.addWidget(label)
         row.addWidget(self.selector, 1)
+        # A short evidence list reads better as one row of segments. The combo
+        # box stays the model (and keyboard path) but is shown only for long lists.
+        self.segmented = segmented
+        self.segments = QWidget()
+        self.segments.setObjectName('evidenceSegments')
+        self.segments.setAccessibleName('Evidence view')
+        self.segment_layout = QHBoxLayout(self.segments)
+        self.segment_layout.setContentsMargins(0, 0, 0, 0)
+        self.segment_layout.setSpacing(2)
+        self.segment_buttons = []
+        self.segment_layout.addStretch()
+        row.addWidget(self.segments, 1)
+        self.segments.setVisible(segmented)
+        if segmented:
+            label.hide()
+            self.selector.hide()
         layout.addLayout(row)
         self.stack = ViewportStack()
         self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
@@ -242,6 +264,8 @@ class EvidenceNavigator(QWidget):
     def _selected(self, index):
         if index >= 0:
             self.stack.setCurrentWidget(self.selector.itemData(index))
+        for position, button in enumerate(getattr(self, 'segment_buttons', ())):
+            button.setChecked(position == index)
 
     def addTab(self, widget, label):
         index = (next((i for i, entry in enumerate(self.entries) if entry['label'].startswith('Technical · ')), len(self.entries))
@@ -266,6 +290,34 @@ class EvidenceNavigator(QWidget):
         self.selector.setCurrentIndex(index)
         self.selector.blockSignals(False)
         self._selected(index)
+        self._refresh_segments()
+
+    SEGMENT_STYLE = '''QPushButton { border: 1px solid transparent; border-radius: 6px; padding: 4px 12px;
+        background: transparent; color: palette(placeholder-text); min-height: 18px; }
+        QPushButton:hover { background: palette(midlight); color: palette(text); }
+        QPushButton:checked { background: palette(base); color: palette(text); border-color: palette(mid); }
+        QPushButton:focus { border-color: palette(highlight); }
+        QPushButton:disabled { color: palette(mid); }'''
+
+    def _refresh_segments(self):
+        if not self.segmented:
+            return
+        for button in self.segment_buttons:
+            self.segment_layout.removeWidget(button)
+            button.hide()  # deleteLater is deferred; never paint a stale segment.
+            button.deleteLater()
+        self.segment_buttons = []
+        for index in range(self.selector.count()):
+            button = QPushButton(self.selector.itemText(index))
+            button.setCheckable(True)
+            button.setAutoDefault(False)
+            button.setStyleSheet(self.SEGMENT_STYLE)
+            button.setChecked(index == self.selector.currentIndex())
+            button.setEnabled(self.selector.model().item(index).isEnabled())
+            button.setAccessibleName(self.selector.itemText(index) + ' evidence')
+            button.clicked.connect(lambda checked=False, index=index: self.selector.setCurrentIndex(index))
+            self.segment_layout.insertWidget(len(self.segment_buttons), button)
+            self.segment_buttons.append(button)
 
     def count(self): return len(self.entries)
     def widget(self, index): return self.entries[index]['widget']
@@ -458,7 +510,17 @@ def style_button(button, role='secondary'):
         return button
     button.setProperty('actionRole', role)
     base = 'QPushButton { min-height: 20px; padding: 6px 12px; border-radius: 6px;'
-    if role == 'primary':
+    if role == 'quiet':
+        # Secondary commands beside content: borderless until hovered or focused.
+        button.setProperty('quiet', True)
+        button.setStyleSheet('''QPushButton { min-height: 20px; padding: 6px 10px; border-radius: 6px;
+            background: transparent; color: palette(button-text); border: 1px solid transparent; }
+            QPushButton:hover { background: palette(midlight); }
+            QPushButton:focus { border: 1px solid palette(highlight); }
+            QPushButton:checked { background: palette(midlight); border-color: palette(mid); }
+            QPushButton:disabled { color: palette(mid); }
+        ''')
+    elif role == 'primary':
         button.setStyleSheet(base + '''
             background: palette(highlight); color: palette(highlighted-text); border: 2px solid palette(highlight); font-weight: 600; }
             QPushButton:hover { border-color: palette(text); }
@@ -507,3 +569,166 @@ def style_utilities(dialog):
     for button in dialog.findChildren(QPushButton):
         if button.property('actionRole') is None:
             style_button(button)
+
+
+def error_details(error):
+    """Full traceback text for a caught exception, or its prepared details."""
+    import traceback
+    details = getattr(error, 'details', '')
+    if details:
+        return details
+    if getattr(error, '__traceback__', None) is not None:
+        return ''.join(traceback.format_exception(error))
+    return str(error)
+
+
+class ErrorDialog(QDialog):
+    """A failure that is not a test result: summary first, full traceback below.
+
+    Opens window-modal without blocking the caller, so work already on screen
+    stays as it was. Text arrives redacted; copying keeps it that way.
+    """
+
+    def __init__(self, parent, title, summary, details='', *, action=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(title)
+        self.setObjectName('managerErrorDialog')
+        layout = QVBoxLayout(self)
+        self.heading = QLabel(title)
+        self.heading.setStyleSheet('font-weight: 600; font-size: 14px;')
+        self.heading.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.heading)
+        self.summary = QLabel(summary)
+        self.summary.setWordWrap(True)
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.summary)
+        self.details = QPlainTextEdit(details)
+        self.details.setReadOnly(True)
+        self.details.setAccessibleName('Error details and traceback')
+        self.details.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        from PySide6.QtGui import QFontDatabase
+        self.details.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.details.setVisible(bool(details and details.strip() != summary.strip()))
+        self.details.setMinimumHeight(240)
+        self.setMinimumWidth(640)
+        layout.addWidget(self.details, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        self.copy = buttons.addButton('Copy details', QDialogButtonBox.ButtonRole.ActionRole)
+        self.copy.clicked.connect(lambda: QApplication.clipboard().setText(
+            summary + ('\n\n' + details if self.details.isVisible() else '')))
+        if action:
+            label, callback = action
+            self.action = buttons.addButton(label, QDialogButtonBox.ButtonRole.ActionRole)
+            self.action.clicked.connect(callback)
+        style_dialog_buttons(buttons)
+        for button in buttons.buttons():
+            button.setAutoDefault(False)
+        layout.addWidget(buttons)
+        self.resize(760, 460 if self.details.isVisible() else 160)
+
+
+def show_error(parent, title, summary, details='', *, action=None):
+    """Show one error popup per window; a newer failure replaces the older one."""
+    previous = getattr(parent, '_error_dialog', None)
+    if previous is not None and isValid(previous):
+        previous.close()
+    dialog = ErrorDialog(parent, title, summary, details, action=action)
+    parent._error_dialog = dialog
+    dialog.open()
+    return dialog
+
+
+class ListEditor(QWidget):
+    """Edit a short list of names, one per row, instead of comma-separated text.
+
+    Type in the box and press Enter (or Add); double-click a row to rename it;
+    Remove deletes the selected row. Duplicates and blank names are ignored.
+    `text()` joins with ", " for callers that still store one string.
+    """
+    changed = Signal()
+
+    def __init__(self, placeholder='Add…', parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QListWidget, QVBoxLayout, QAbstractItemView
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        self.list = QListWidget()
+        self.list.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                  | QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.list.setMaximumHeight(self.list.fontMetrics().lineSpacing() * 5 + 12)
+        self.list.itemChanged.connect(self._renamed)
+        self.list.itemSelectionChanged.connect(self._update)
+        row = QHBoxLayout()
+        self.entry = QLineEdit()
+        self.entry.setPlaceholderText(placeholder)
+        self.entry.returnPressed.connect(self.add_entry)
+        self.entry.textChanged.connect(self._update)
+        self.add_button = QPushButton('Add')
+        self.add_button.clicked.connect(self.add_entry)
+        self.remove_button = QPushButton('Remove')
+        self.remove_button.clicked.connect(self.remove_selected)
+        for widget in (self.entry, self.add_button, self.remove_button):
+            row.addWidget(widget, 1 if widget is self.entry else 0)
+        layout.addWidget(self.list)
+        layout.addLayout(row)
+        self._update()
+
+    def values(self):
+        return [self.list.item(index).text().strip() for index in range(self.list.count())
+                if self.list.item(index).text().strip()]
+
+    def setValues(self, values):
+        self.list.blockSignals(True)
+        self.list.clear()
+        for value in values or ():
+            self._append(str(value))
+        self.list.blockSignals(False)
+        self._update()
+
+    def text(self):
+        return ', '.join(self.values())
+
+    def setText(self, text):
+        self.setValues([part.strip() for part in str(text or '').split(',') if part.strip()])
+
+    def clear(self):
+        self.setValues([])
+        self.entry.clear()
+
+    def _append(self, value):
+        from PySide6.QtWidgets import QListWidgetItem
+        value = value.strip()
+        if not value or value in self.values():
+            return False
+        item = QListWidgetItem(value)
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+        self.list.addItem(item)
+        return True
+
+    def add_entry(self):
+        if self._append(self.entry.text()):
+            self.entry.clear()
+            self.changed.emit()
+        self._update()
+
+    def remove_selected(self):
+        for item in self.list.selectedItems():
+            self.list.takeItem(self.list.row(item))
+        self.changed.emit()
+        self._update()
+
+    def _renamed(self, item):
+        value = item.text().strip()
+        others = [self.list.item(i).text().strip() for i in range(self.list.count()) if self.list.item(i) is not item]
+        if not value or value in others:
+            self.list.takeItem(self.list.row(item))
+        self.changed.emit()
+
+    def _update(self):
+        self.add_button.setEnabled(bool(self.entry.text().strip()))
+        self.remove_button.setEnabled(bool(self.list.selectedItems()))
+        self.list.setVisible(self.list.count() > 0)

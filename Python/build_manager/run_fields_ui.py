@@ -4,7 +4,7 @@
 """Inputs for this run, initialized asynchronously from project defaults."""
 from queue import Queue,Empty
 from threading import Event
-from PySide6.QtCore import QRunnable,QThreadPool,QTimer,Signal,QEvent
+from PySide6.QtCore import QRunnable,QThreadPool,QTimer,Signal,QEvent,Qt
 from PySide6.QtWidgets import QWidget,QFormLayout,QLabel,QLineEdit,QPlainTextEdit,QComboBox
 
 
@@ -24,6 +24,29 @@ class RunChoice(QComboBox):
         if index >= 0:self.setCurrentIndex(index)
 
     def setPlaceholderText(self, value):self.setToolTip(value)
+
+
+class GroupChoice(QComboBox):
+    """A tester group picked by name from the Manager's account settings."""
+    textChanged = Signal(str)
+
+    def __init__(self, groups):
+        super().__init__()
+        for group in groups:self.addItem(group, group)
+        self.setToolTip('Tester groups come from Manager settings › Accounts.')
+        self.currentIndexChanged.connect(lambda _: self.textChanged.emit(self.text()))
+
+    def text(self):return self.currentData() or ''
+
+    def setText(self, value):
+        value = str(value or '').strip()
+        if value and self.findData(value) < 0:
+            # A saved group the account does not list yet stays selectable.
+            self.addItem(value + ' · not in Manager settings', value)
+        index = self.findData(value)
+        if index >= 0:self.setCurrentIndex(index)
+
+    def setPlaceholderText(self, value):pass
 
 
 class ReadDefaults(QRunnable):
@@ -50,15 +73,23 @@ class RunFieldsView(QWidget):
         self.controls,self.labels,self.edited={},{},set()
         self.defaults = {}
         self.destination_forms, self.field_forms, self.active_fields = {}, {}, set()
+        self.rows = {row['id']: row for row in self.fields}
+        # Destination settings still at their project default fold into one line.
+        self.summary_buttons, self.expanded_forms, self.pinned = {}, set(), set()
+        # Values a preset restored count as saved settings, like project defaults.
+        self.baseline = {}
         self.workflow_form = None
         self.form=QFormLayout(self)
         self.form.setContentsMargins(0,0,0,0)
         self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.status=QLabel('Run choices are remembered on this computer. Project defaults stay unchanged.')
         self.status.setWordWrap(True);self.form.addRow(self.status)
+        self.status.setStyleSheet('color: palette(placeholder-text); font-style: italic;')
         from .recipient_ui import RecipientPicker
+        groups = self.tester_groups(project)
         for row in self.fields:
-            field=(RunChoice(row) if row.get('kind') == 'choice' else RecipientPicker(
+            field=(RunChoice(row) if row.get('kind') == 'choice' else
+                   GroupChoice(groups[row['id']]) if row['id'] in groups else RecipientPicker(
                 single_recipient=row.get('single_recipient', False)) if row.get('kind') == 'multiselect' else
                    QPlainTextEdit() if row.get('kind')=='multiline' else QLineEdit())
             if isinstance(field, RecipientPicker):
@@ -84,6 +115,22 @@ class RunFieldsView(QWidget):
         if any(row.get('kind') == 'multiselect' for row in self.fields):
             self.reload_choices()
         self.setVisible(False)
+
+    def tester_groups(self, project):
+        """Group choices for text fields fed by Manager account groups."""
+        from .shared_resources import choices, shared_source
+        sources = {row['id']: shared_source(row['id'], row) for row in self.fields
+                   if row.get('kind', 'text') == 'text'}
+        sources = {name: source for name, source in sources.items() if source and source[2] == 'groups'}
+        if not sources:
+            return {}
+        values = {}
+        directory = getattr(getattr(project, 'registry', None), 'directory', None)
+        if directory is not None:
+            from .settings import SettingsStore
+            try:values = SettingsStore(directory).read()
+            except (OSError, ValueError, RuntimeError):values = {}
+        return {name: [value for _, value in choices(values, source)] for name, source in sources.items()}
 
     @staticmethod
     def size_notes(field):
@@ -129,10 +176,108 @@ class RunFieldsView(QWidget):
                 field.note.setText('Saved devices could not be loaded. Reload or enter an already paired, connected device ID.')
                 from .redaction import Redactor
                 field.note.setToolTip(Redactor()(error))
+        self.refresh_summaries()
         self.defaults_loaded.emit()
 
     def mark_edited(self):
         self.edited.add(self.sender().property('runField'))
+        self.refresh_summaries()
+
+    def value(self, name):
+        field = self.controls[name]
+        return field.toPlainText() if isinstance(field, QPlainTextEdit) else field.text()
+
+    def at_default(self, name):
+        """Whether a destination setting still holds its project default.
+
+        Free text written per run (tester notes) never folds away, and an
+        empty required selection stays visible so it can be completed.
+        """
+        row, field = self.rows[name], self.controls[name]
+        if isinstance(field, QPlainTextEdit) or row.get('workflow_option'):
+            return False
+        default = str(self.baseline.get(name, self.defaults.get(name, row.get('default', ''))) or '')
+        value = self.value(name)
+        if row.get('kind') == 'multiselect':
+            from .run_fields import parse_multiselect_ids
+            try:
+                chosen, saved = parse_multiselect_ids(value), parse_multiselect_ids(default or '[]')
+            except ValueError:
+                return False
+            return bool(chosen) and set(chosen) == set(saved)
+        return value.strip() == default.strip()
+
+    def summary_value(self, name):
+        row, field = self.rows[name], self.controls[name]
+        if isinstance(field, (RunChoice, GroupChoice)):
+            return field.text() if isinstance(field, GroupChoice) else field.currentText()
+        if row.get('kind') == 'multiselect':
+            from .run_fields import parse_multiselect_ids
+            chosen = parse_multiselect_ids(field.text())
+            labels = {choice['id']: choice['label'] for choice in field.choices()}
+            names = [labels.get(key, key) for key in chosen]
+            return ', '.join(names) if len(names) <= 2 else f'{len(names)} devices'
+        value = self.value(name).strip()
+        if not value:
+            return ''
+        if value[:1] in '{[':
+            return row['label']  # Structured overrides read poorly inline.
+        return value if len(value) <= 32 else value[:31] + '…'
+
+    def summary_button(self, form):
+        button = self.summary_buttons.get(id(form))
+        if button is None:
+            # A wrapping line with a link: long values must not widen the page.
+            button = QLabel()
+            button.setWordWrap(True)
+            button.setTextFormat(Qt.TextFormat.RichText)
+            button.setAccessibleName('Saved destination settings')
+            button.setStyleSheet('color: palette(placeholder-text);')
+            button.linkActivated.connect(lambda _link, form=form: self.toggle_defaults(form))
+            form.insertRow(0, button)
+            self.summary_buttons[id(form)] = button
+        return button
+
+    def toggle_defaults(self, form):
+        self.expanded_forms.symmetric_difference_update({id(form)})
+        self.refresh_summaries()
+
+    def reveal(self, name):
+        """Show a field even when it is folded into its destination's defaults."""
+        form = self.field_forms.get(name)
+        if form is not None and form is not self.form and form is not self.workflow_form:
+            self.expanded_forms.add(id(form))
+            self.refresh_summaries()
+
+    def refresh_summaries(self):
+        forms = {}
+        for name in self.active_fields:
+            form = self.field_forms[name]
+            if form is not self.form and form is not self.workflow_form:
+                forms.setdefault(id(form), (form, []))[1].append(name)
+        for key, button in self.summary_buttons.items():
+            if key not in forms:
+                button.hide()
+        for key, (form, names) in forms.items():
+            # A field shown because it differed stays put while someone edits it.
+            self.pinned.update(name for name in names if not self.at_default(name))
+            folded = [name for name in names if name not in self.pinned and self.at_default(name)]
+            expanded = key in self.expanded_forms
+            for name in names:
+                form.setRowVisible(self.labels[name], expanded or name not in folded)
+            if not folded:
+                if key in self.summary_buttons:
+                    self.summary_buttons[key].hide()
+                continue
+            button = self.summary_button(form)
+            values = [value for value in (self.summary_value(name) for name in folded) if value]
+            from html import escape
+            button.setText('<a href="toggle">Hide saved settings</a>' if expanded else
+                           'Saved settings · ' + escape(' · '.join(values) or 'unchanged') + ' · <a href="toggle">Change…</a>')
+            button.setToolTip('\n'.join(self.rows[name]['label'] + ': ' + (self.summary_value(name) or 'not set')
+                                         for name in folded))
+            form.setRowVisible(button, True)
+            button.show()
 
     def loaded(self):
         try:values,error=self.results.get_nowait()
@@ -149,6 +294,7 @@ class RunFieldsView(QWidget):
                 field=self.controls[name];field.blockSignals(True)
                 field.setPlainText(str(value)) if isinstance(field,QPlainTextEdit) else field.setText(str(value))
                 field.blockSignals(False)
+        self.refresh_summaries()
         self.defaults_loaded.emit()
 
     def set_destination_forms(self, forms):
@@ -159,6 +305,7 @@ class RunFieldsView(QWidget):
 
     def update_context(self, goal, destinations, operation):
         visible=False
+        self.pinned.clear()
         self.active_fields.clear()
         for row in self.fields:
             active=(row.get('workflow_option', False)
@@ -174,10 +321,14 @@ class RunFieldsView(QWidget):
                 self.field_forms[name].takeRow(self.labels[name])
                 target.addRow(self.labels[name], self.controls[name])
                 self.field_forms[name] = target
+                # Destination forms put labels above fields; wrapping there only
+                # breaks short labels like "Firebase recipient / group" in two.
+                self.labels[name].setWordWrap(target is self.form)
             target.setRowVisible(self.labels[name], active)
             if active:
                 self.active_fields.add(name)
             visible = visible or (active and target is self.form)
+        self.refresh_summaries()
         self.setVisible(visible or (bool(self.active_fields) and 'could not be loaded' in self.status.text()))
         self.updateGeometry()
 
@@ -195,6 +346,7 @@ class RunFieldsView(QWidget):
                 # An older picker could save several IDs. Require an explicit new choice.
                 values[name] = '[]'
         validate_overrides(self.fields, values)
+        self.baseline = dict(values)
         for name, value in values.items():
             self.edited.add(name)  # Pending defaults must not overwrite restored choices.
             field = self.controls[name]

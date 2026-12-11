@@ -115,6 +115,7 @@ class CommandProjectTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         self.assertFalse(marker.exists())
         original = (self.root / 'build-project.json').read_bytes()
+        self.assertEqual(json.loads(original)['results'], 'tmp/build-manager/runs')
         second = subprocess.run(args, capture_output=True, text=True)
         self.assertNotEqual(second.returncode, 0)
         self.assertEqual((self.root / 'build-project.json').read_bytes(), original)

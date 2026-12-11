@@ -66,20 +66,28 @@ class ToolbarGoalTests(unittest.TestCase):
         self.addCleanup(factory.stop)
         self.window = ManagerWindow(Store())
         self.addCleanup(self.window.close)
+        # These tests drive a run tab; the window itself opens on Home.
+        self.assertEqual(self.window.pages.currentWidget(), self.window.home)
+        self.window.show_runs()
         self.panel = self.window.panel
         self.view = self.panel.configuration
 
     def test_compact_header_keeps_management_available_and_paths_on_demand(self):
         window = self.window
-        self.assertEqual(window.controls.count(), 5)
+        self.assertEqual(window.controls.count(), 4)
         self.assertEqual(window.projects.currentText(), 'one')
         self.assertEqual(window.projects.toolTip(), str(self.root / 'one'))
-        self.assertEqual(set(window.menu_actions), {'Add project…', 'Locate moved checkout…',
-            'Remove registration', 'Accounts…', 'Test machines…', 'Check connections and settings…',
-            'Manage build storage…', 'Manager settings…'})
+        self.assertEqual(set(window.menu_actions), {'Locate moved checkout…', 'Remove registration',
+            'Manage build storage…'})
+        # Manager-wide actions sit above the run tabs, not in a project's menu.
+        self.assertEqual(set(window.manager_actions), {'General…', 'Accounts…', 'Test machines…', 'Devices…',
+                                                       'Manager diagnostics…'})
+        for control in (window.add_project_button, window.manager_settings_button, window.help_button):
+            self.assertTrue(window.manager_bar.isAncestorOf(control))
+            self.assertFalse(window.panel.isAncestorOf(control))
         self.assertTrue(window.menu_actions['Manage build storage…'].isEnabled())
         self.assertNotIn('Project tooling…', window.menu_actions)
-        self.assertIs(window.controls.itemAt(4).widget(), window.help_button)
+        self.assertIs(window.controls.itemAt(3).widget(), window.more)
         self.data['projects']['two']['name'] = 'one'
         window.refresh()
         self.assertNotEqual(window.projects.itemText(0), window.projects.itemText(1))
@@ -88,12 +96,15 @@ class ToolbarGoalTests(unittest.TestCase):
         self.tooling_enabled = True
         window = ManagerWindow(self.window.registry)
         self.addCleanup(window.close)
-        self.assertIn('Project tooling…', window.menu_actions)
-        self.assertTrue(window.menu_actions['Project tooling…'].isEnabled())
+        # Tooling lives in Project settings, beside the settings it maintains.
+        self.assertNotIn('Project tooling…', window.menu_actions)
+        actions = window.project_settings_actions(window.panel)
+        self.assertIn('Project tooling…', actions)
         window.panel.project.tooling_status.assert_not_called()
         with patch.object(window, 'open_project_tooling') as open_tooling:
-            window.menu_actions['Project tooling…'].trigger()
+            actions['Project tooling…'][0]()
             open_tooling.assert_called_once_with(window.panel)
+        self.assertNotIn('Project tooling…', self.window.project_settings_actions(self.window.panel))
 
     def test_text_size_reaches_docked_controls_after_native_style_resolution(self):
         original = QFont(self.app.font())
@@ -110,15 +121,21 @@ class ToolbarGoalTests(unittest.TestCase):
         panel.start.setEnabled(True)
         self.window.show(); self.app.processEvents()
         self.assertEqual(panel.preset.currentText(), 'Custom run')
-        self.assertTrue(view.goal.isVisible())
+        # No work type dropdown: the tabs decide what the run does.
+        self.assertFalse(view.goal.isVisible())
         self.assertTrue(all(button.isHidden() for button in view.goal_buttons.values()))
-        view.goal.setFocus()
-        QTest.keyClick(view.goal, Qt.Key.Key_Down)
-        QTest.keyClick(view.goal, Qt.Key.Key_Down)
+        view.config_tabs.setCurrentWidget(view.config_pages['platforms']); self.app.processEvents()
+        self.assertTrue(view.run_kind_buttons['validate'].isChecked())
+        view.config_tabs.setCurrentWidget(view.config_pages['delivery']); self.app.processEvents()
+        panel.destination_checks['firebase'].click()
         self.assertEqual(panel.choices()['goal'], 'deliver')
         self.assertIsNone(panel.plan)
         self.assertFalse(panel.start.isEnabled())
-        QTest.keyClick(view.goal, Qt.Key.Key_Down)
+        self.assertFalse(view.run_kind_buttons['build'].isEnabled())
+        panel.destination_checks['firebase'].click()
+        self.assertEqual(panel.choices()['goal'], 'validate')
+        view.config_tabs.setCurrentWidget(view.config_pages['platforms']); self.app.processEvents()
+        view.run_kind_buttons['advanced'].click()
         self.assertEqual(panel.choices()['goal'], 'advanced')
         self.assertTrue(view.legacy.isVisible())
         panel.project.make_plan.assert_not_called()
@@ -140,11 +157,13 @@ class ToolbarGoalTests(unittest.TestCase):
         self.assertTrue(view.config_tabs.tabIcon(1).isNull())
         self.assertEqual(view.config_tabs.tabText(view.config_tabs.indexOf(view.config_pages['platforms'])), 'Platforms (2)')
         self.assertIn('(2)', view.config_tabs.tabToolTip(view.config_tabs.indexOf(view.config_pages['platforms'])))
-        view.goal_buttons['validate'].click()
+        # Clearing the last destination makes it a checks run again.
+        panel.destination_checks['firebase'].click()
+        self.assertEqual(panel.choices()['goal'], 'validate')
         self.assertEqual(view.config_tabs.tabText(2), 'Delivery (0)')
-        self.assertFalse(view.config_tabs.isTabEnabled(2))
-        self.assertTrue(panel.destination_checks['firebase'].isChecked())
-        view.goal_buttons['deliver'].click()
+        self.assertTrue(view.config_tabs.isTabEnabled(2))
+        panel.destination_checks['firebase'].click()
+        self.assertEqual(panel.choices()['goal'], 'deliver')
         self.assertIn('Firebase', view.config_tabs.tabToolTip(2))
         view.config_tabs.setCurrentIndex(2)
         self.assertIs(view.config_tabs.currentWidget(), view.config_pages['delivery'])
@@ -194,9 +213,8 @@ class ToolbarGoalTests(unittest.TestCase):
         self.assertEqual(view.config_tabs.currentIndex(), 0)
         view.open_section('delivery')
         view.choose_goal('validate')
-        self.assertFalse(view.config_tabs.isTabEnabled(2))
-        selected = next(name for name, page in view.config_pages.items() if page is view.config_tabs.currentWidget())
-        self.assertNotEqual(selected, 'delivery')
+        # Destinations stay reachable: ticking one is how a run becomes a delivery.
+        self.assertTrue(view.config_tabs.isTabEnabled(2))
         view.choose_goal('advanced')
         self.assertEqual(view.config_tabs.currentIndex(), 1)
         panel.project.make_plan.assert_not_called()
@@ -215,10 +233,9 @@ class ToolbarGoalTests(unittest.TestCase):
         self.assertTrue(panel.goal.isHidden())
         self.assertFalse(window.preset_actions['Save changes to selected preset…'].isEnabled())
         self.assertFalse(window.preset_actions['Delete preset'].isEnabled())
-        panel.configuration.override_goal.click()
-        self.assertFalse(panel.goal.isHidden())
-        panel.goal.setCurrentIndex(panel.goal.findData('build'))
-        panel.goal.activated.emit(panel.goal.currentIndex())
+        self.assertTrue(panel.configuration.override_goal.isHidden())
+        panel.configuration.run_kind_buttons['build'].click()
+        self.assertEqual(panel.choices()['goal'], 'build')
         self.assertFalse(panel.preset_note.isHidden())
         window.preset_actions['Reset overrides'].trigger()
         self.assertTrue(panel.preset_note.isHidden())

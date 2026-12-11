@@ -35,7 +35,10 @@ and this catalog:
 
 For a scaffold, run the following from the Manager environment. The command
 creates a descriptor exclusively, then you must fill in `commands.source`
-with public inputs before preparing a plan.
+with public inputs before preparing a plan. The scaffold declares
+`"results": "tmp/build-manager/runs"`, the
+[checkout folder layout](#checkout-folder-layout); add `/tmp/` to the project's
+`.gitignore`.
 
 ```sh
 build-manager init-project /path/to/project --name Widget --project-id org.example.widget --command npm run build
@@ -65,8 +68,12 @@ working-tree edits do not change the copy. Command changes enter source identity
 Preparation stores fresh copies under the project's results directory. The
 project can declare automatic retention for generated working directories.
 Use custom adapters for production snapshot and release policy.
-Historical revisions, focused patterns, suite selections, delivery and journeys
-are intentionally rejected rather than silently ignored.
+Historical revisions and focused patterns are intentionally rejected rather than
+silently ignored. Deliver through a declared
+[delivery journey](#command-delivery-journeys). To run `build-tests.json`
+suites with results, suite selection and gates in front of chosen operations,
+declare a [Manager test route](test-manifests.md#manager-test-route) with the
+project's interpreters, such as `{project}/.venv/bin/python`.
 
 ### Command settings
 
@@ -90,7 +97,21 @@ Object fields are `value` (text, whole number or true/false), `label`,
 `description`, `read_only`, `choices` and `kind` (`text`, `multiline`,
 `reference` or `directory`, for text values). Prefixes such as `firebase`,
 `testflight`, `google_play` and `github` place fields on that provider's
-Delivery page, and `auth` fields go under Account references. A `reference`
+Delivery page, including run fields: a preset or run overrides them in Choose work.
+`auth` account choices go on their provider's page, first (`ACCOUNT_CHOICES` in
+`settings_ui.py`); other `auth` fields go under Account references. Fields
+`firebase.group` and `testflight.external_group` (or a field declaring
+`"shared": "accounts:<provider>:groups"`) are dropdowns of the account's
+tester groups. Choosing an account can also fill companion fields from it
+(`SHARED_COMPANIONS`): `auth.github_kind` follows the GitHub account chosen in
+`auth.github_reference` and is not shown. A field may also declare `"page": ["Environments & tools", "Windows"]` (an
+intent and a page name), `"group"` (a sub-heading shared by consecutive fields)
+and a numeric `"order"`; pages with ordered fields follow their earliest field.
+`"placeholder"` says what a blank value means, such as "Automatic". A row with
+`"display": "run"` is a per-run preview: it is left out of Project settings and
+shown beside Choose work's build number override; `"display": "hidden"` omits a
+row another one already explains. A field with `"section": "Legacy"` goes under Advanced → Legacy,
+for compatibility fields that live pages should not show. A `reference`
 shows whether its file exists. Defaults never hold secrets: point at a
 protected file instead.
 
@@ -100,6 +121,52 @@ override. Each prepared step receives the effective values as a JSON object in
 `BUILD_MANAGER_SETTINGS`, and the plan records their hash. Scripts that also run
 outside the manager can read the same defaults from `build-project.json` and the
 overrides from that profile.
+
+### Command delivery journeys
+
+Add a top-level `journey` to deliver what declared operations build. Each
+destination names a Manager `provider`, the `build` operation and the
+`artifact` it delivers; the project keeps its build commands, signing and
+destination settings:
+
+```json
+{
+  "journey": {
+    "provider_interpreter": "{project}/.venv/bin/python",
+    "destinations": {
+      "ios-devices": {"provider": "ios-device", "build": "Build iOS Development App", "artifact": "app-device.zip"},
+      "android-devices": {"provider": "android-device", "build": "Build Firebase APK", "artifact": "app.apk"},
+      "firebase": {"provider": "firebase", "build": "Build Firebase APK", "artifact": "app.apk"},
+      "google-play": {"provider": "google-play", "build": "Build Google Play Bundle", "artifact": "app.aab"},
+      "testflight": {"provider": "testflight", "build": "Build TestFlight IPA", "artifact": "app.ipa"}
+    }
+  }
+}
+```
+
+A journey needs a [test route](test-manifests.md#manager-test-route): it becomes
+the `host` platform, and Firebase, Google Play and TestFlight require it. Device
+destinations may run without tests. The Manager derives the run fields: device
+pickers (`devices.ios`, `devices.android`) filled from the shared device catalog,
+and per-run tester notes (`firebase.release_notes`, `google_play.release_notes`,
+`testflight.what_to_test`). One plan captures the source once, runs the test
+gates, runs each selected build operation once and then the provider steps:
+
+| Provider | Step | Project settings it reads |
+| --- | --- | --- |
+| `ios-device` | `build_manager.device_install`: checks the profile covers the device, installs, reads the app back | `testflight.bundle_id` (or `bundle_id` on the destination) |
+| `android-device` | `build_manager.device_install`: USB or paired wireless debugging, `adb install -r` | `firebase.package_name` or `google_play.package_name` |
+| `firebase` | pinned CLI from `build_manager.firebase_tools`, then `build_manager.firebase distribute` | `firebase.app_id`, `firebase.group`, `firebase.project_id` |
+| `google-play` | `build_manager.google_play upload` | `google_play.package_name`, `google_play.track`, `auth.google_play_reference` |
+| `testflight` | `build_manager.testflight deliver`: upload, wait for processing, notes, external group | `testflight.app_id`, `testflight.bundle_id`, `testflight.group_id`, `auth.testflight_reference` |
+
+Uploads run with `provider_interpreter` and the Manager source on `PYTHONPATH`;
+that environment needs `cryptography` for App Store Connect and Google Play.
+Build steps receive `BUILD_MANAGER_IOS_DEVICES` or `BUILD_MANAGER_ANDROID_DEVICES`,
+a JSON list of the selected recipients, so signing can cover each of them. Every
+install and upload records an attempt first; an interrupted one must be
+reconciled, never repeated. Builds own version numbers: TestFlight refuses a
+build number App Store Connect already has.
 
 ### Command scratch retention
 
@@ -132,8 +199,8 @@ each required package or test report in the step's `artifacts`. Project code
 that writes from outside its command must coordinate through the workspace or
 generated directory retention lease.
 
-After reviewing the descriptor, refresh its registration with `inspect` and
-`trust`, then prepare a fresh plan. CLI `start`, `run` and `resume` invoke
+After changing the descriptor, reopen the project and prepare a fresh plan.
+Storage actions do not require `trust` again. CLI `start`, `run` and `resume` invoke
 `run_storage_maintenance` after executor leases are released. An explicit
 `--output` can be elsewhere in the same checkout. Manager records that exact
 run path and directory identity in a private receipt beside the workspace.
@@ -279,7 +346,10 @@ run directories in the optional `legacy_results` list to include their existing
 records in History and storage review. The Manager leaves saved plans, artifacts
 and hold owner paths at their original locations. Use an absolute path from
 History with `storage --retire-workflow` when multiple roots contain the same run
-name. A unique run name still works.
+name. A unique run name still works. For command projects, storage review also
+lists `prepared-*` workspaces in earlier result roots, named with the root's
+checkout-relative path, so they can be removed after a move. Automatic
+maintenance after a run only trims workspaces in the current `results` root.
 
 Changing the descriptor changes its digest. Exact-path review and continuation
 can still use the original plan and artifacts. Automatic adapter storage
@@ -288,10 +358,10 @@ failure if the current descriptor differs. Refreshing registration preserves
 that check.
 
 To preserve eligibility for saved-plan maintenance across a writer change,
-select the `tmp` results layout in the reviewed checkout's private registration.
+select the `tmp` results layout in the checkout's private registration.
 Manager keeps the raw descriptor digest as the adapter identity and includes the
-descriptor root and `tmp/test-results/build-manager/` in History and storage
-review. Cleanup still observes active locks, `.keep` pins and workflow holds.
+descriptor root, `tmp/build-manager/runs/` and the earlier
+`tmp/test-results/build-manager/` in History and storage review. Cleanup still observes active locks, `.keep` pins and workflow holds.
 Retirement uses the selected run's original hold owner.
 
 Once a registration has opted in, API-1 plan preparation requests include
@@ -309,6 +379,26 @@ interpreter, when available. A policy that acts on the completed run must
 recheck the saved result under the run and workspace locks. The original
 `storage_maintenance` request remains unchanged. See the [CLI layout commands](../user/cli.md#maintain-a-checkout-and-its-results).
 
+## Checkout folder layout
+
+Projects keep generated files under one ignored `tmp/` folder with a fixed map,
+so a person browsing the checkout can tell what each folder holds and cleanup
+works on whole folders:
+
+| Folder | Owner | Contents and cleanup |
+| --- | --- | --- |
+| `tmp/build-manager/runs/` | Manager | One folder per run, `<UTC date>-<time>-<operation>-<id>`, holding `plan.json`, `result.json`, logs, evidence and declared artifacts. Command projects' `prepared-*` source captures also live here. Clean through storage review, which keeps `.keep` pins, holds and active runs. |
+| `tmp/build/` | Adapter | Build trees, device workspaces and caches. Rebuildable; adapters describe them as caches or outputs. |
+| `tmp/evidence/<id>/` | People and agents | Evidence from checks run outside a Manager run folder, including adapter device captures. Declare it in `test_evidence`. |
+| `tmp/scratch/` | People and agents | Throwaway scripts, notes and logs. Delete freely. |
+
+Declare `"results": "tmp/build-manager/runs"` and list earlier result folders in
+`legacy_results` so History keeps them. The Manager writes
+`tmp/build-manager/README.md` with this map when it first creates a run there.
+The GUI stages a plan as a hidden `.<run>.plan.json` beside the run and removes
+it once the run has saved its own `plan.json`; cancellation markers are hidden
+the same way. Keep `/tmp/` in the project's `.gitignore`.
+
 ## Validation and compatibility
 
 Run `test_command_project.py`, `test_adapter_sdk.py`, `test_guest_workload.py`, the
@@ -320,7 +410,7 @@ Do not update a dependency pin to an uncommitted or unavailable revision.
 Portable guest tests inject staging, setup, execution, retrieval and cleanup
 failures. They do not certify native VM bootstrap, OS tools or platform acceptance.
 Native checks require explicitly authorized dedicated guests; held VMs and personal
-devices remain excluded. Keep new checkout-local logs under ignored `tmp/test-results/<run-id>/`.
+devices remain excluded. Keep new checkout-local logs under ignored `tmp/evidence/<run-id>/`.
 
 [Developer guide](development.md)
 

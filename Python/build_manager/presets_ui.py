@@ -146,7 +146,8 @@ class PresetController(QObject):
         configuration.preset_work_type.setVisible(selected and not self.goal_open)
         self.work_type.setVisible(not selected or self.goal_open)
         self.work_type.setEnabled(self.editable and (not selected or self.goal_open))
-        configuration.override_goal.setVisible(selected and not self.goal_open and not error)
+        # The work type follows the tabs; a preset is changed by editing them.
+        configuration.override_goal.setVisible(False)
         configuration.override_goal.setEnabled(self.editable)
         configuration.preset_note.setVisible(overridden)
         changed_elsewhere = private and self.saved_version != self.presets.get(name)
@@ -167,6 +168,8 @@ class PresetController(QObject):
             save and private and overridden and not changed_elsewhere)
         self.actions['Save as new preset…'].setEnabled(save)
         self.actions['Delete preset'].setEnabled(can_write and private and not changed_elsewhere)
+        if callable(getattr(self.panel, 'preset_title_changed', None)):
+            self.panel.preset_title_changed()
 
     def set_busy(self, busy):
         self.editable = not busy or bool(self.panel.preparing and not self.panel.preparing_verification
@@ -209,8 +212,8 @@ class PresetController(QObject):
         if not accepted:
             return
         name = name.strip()
-        if not name or len(name) > 100:
-            raise ValueError('Enter a preset name of 1–100 characters.')
+        from .registry import validate_preset_name
+        validate_preset_name(name)
         self.write(lambda: self.save(origin, name, choices, choices, replace=False))
 
     def save_changes(self):
@@ -232,6 +235,8 @@ class PresetController(QObject):
 
         def update(data):
             presets = data['projects'][self.key].setdefault('presets', {})
+            from .registry import validate_preset_name
+            validate_preset_name(name)
             if not replace and name in presets:
                 raise ValueError('A private preset with that name already exists. Choose a new name.')
             if replace and presets.get(name) != expected:

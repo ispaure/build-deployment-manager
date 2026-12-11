@@ -70,6 +70,7 @@ class ActionHierarchyTests(unittest.TestCase):
         factory.start()
         self.addCleanup(factory.stop)
         window = ManagerWindow(Registry())
+        window.show_runs()  # these tests measure the in-window run tab
         self.addCleanup(window.close)
         return window
 
@@ -156,19 +157,21 @@ class ActionHierarchyTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(panel.saved_presets.currentText(), 'Custom run')
         self.assertIs(panel.saved_presets, panel.preset)
-        for control in (panel.goal, panel.saved_presets, panel.preset_menu):
+        # The work type follows the tabs, so the dropdown is not shown.
+        self.assertFalse(panel.goal.isVisible())
+        for control in (panel.saved_presets, panel.preset_menu):
             self.assertTrue(control.isVisible())
             self.assertTrue(window.rect().contains(control.rect().translated(control.mapTo(window, QPoint()))))
         panel.saved_presets.setCurrentText('Project checks')
         self.app.processEvents()
-        override = panel.configuration.override_goal
+        # A preset's run is changed on its tabs, not through a work type override.
         self.assertFalse(panel.goal.isVisible())
-        self.assertTrue(override.isVisible())
-        self.assertTrue(window.rect().contains(override.rect().translated(override.mapTo(window, QPoint()))))
-        override.click()
+        self.assertFalse(panel.configuration.override_goal.isVisible())
+        panel.configuration.config_tabs.setCurrentWidget(panel.configuration.config_pages['platforms'])
         self.app.processEvents()
-        self.assertTrue(panel.goal.isVisible())
-        self.assertTrue(window.rect().contains(panel.goal.rect().translated(panel.goal.mapTo(window, QPoint()))))
+        kind = panel.configuration.run_kind_buttons['validate']
+        self.assertTrue(kind.isVisible())
+        self.assertTrue(window.rect().contains(kind.rect().translated(kind.mapTo(window, QPoint()))))
 
     def test_failure_without_case_reports_opens_failed_step_directly(self):
         view = self.view()
@@ -212,7 +215,7 @@ class ActionHierarchyTests(unittest.TestCase):
             self.assertIn('failed step', panel.run_view.attention_title.text())
             self.assertIn('waiting for approval', panel.run_view.attention_title.text())
             self.assertEqual(panel.continue_run.property('actionRole'), 'primary')
-            self.assertEqual(panel.run_problems.property('actionRole'), 'secondary')
+            self.assertEqual(panel.run_problems.property('actionRole'), 'quiet')
             panel.run_view.attention_review.click()
             resume.assert_called_once_with(panel.result)
 

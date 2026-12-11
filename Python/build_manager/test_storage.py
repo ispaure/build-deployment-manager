@@ -5,6 +5,7 @@
 from contextlib import ExitStack
 from pathlib import Path, PureWindowsPath
 import os
+import re
 import stat
 import time
 
@@ -17,7 +18,27 @@ BULKY_SUFFIXES = {'.apk', '.aab', '.ipa', '.log', '.jsonl', '.stderr',
 LOOSE_SUFFIXES = {'.log', '.jsonl', '.stderr', '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov'}
 MIN_LOOSE_AGE = 24 * 60 * 60
 DEFAULT_RESULTS = 'test-results/build-manager'
-TMP_RESULTS = 'tmp/test-results/build-manager'
+MANAGER_ROOT = 'tmp/build-manager'
+RUNS = MANAGER_ROOT + '/runs'
+TMP_RESULTS = RUNS
+# Registrations that chose the tmp layout before tmp/build-manager/ wrote here.
+LEGACY_TMP_RESULTS = 'tmp/test-results/build-manager'
+RUN_SLUG = re.compile(r'[^a-z0-9]+')
+README = '''# Checkout scratch space
+
+Everything under `tmp/` is ignored by Git and can be rebuilt or deleted.
+
+| Folder | Owner | Contents |
+| --- | --- | --- |
+| `tmp/build-manager/runs/` | Build Deployment Manager | One folder per run, named `<UTC date>-<time>-<operation>-<id>`: `plan.json`, `result.json`, step logs, evidence and declared artifacts. `prepared-*` folders are source captures for command projects. |
+| `tmp/build/` | Project adapter | Build trees, device workspaces and caches. Rebuilt on demand. |
+| `tmp/evidence/<id>/` | People and agents | Test evidence collected outside a Manager run folder. |
+| `tmp/scratch/` | People and agents | Throwaway scripts, notes and logs. |
+
+Use the Manager's storage overview to clean runs: it keeps pinned (`.keep`), held
+and running work. Older folders such as `tmp/test-results/` stay readable as
+history until you remove them.
+'''
 
 
 def evidence_root(project, value):
@@ -35,12 +56,39 @@ def layout_roots(root, descriptor, layout):
     original = evidence_root(root, descriptor.get('results', DEFAULT_RESULTS))
     if layout is None:
         return (original,)
-    temporary = root / TMP_RESULTS
+    temporary, legacy = root / TMP_RESULTS, root / LEGACY_TMP_RESULTS
     if layout == 'tmp':
-        return temporary, original
-    if layout == 'descriptor':
-        return original, temporary
-    raise ValueError('Unknown registered results layout.')
+        ordered = (temporary, original, legacy)
+    elif layout == 'descriptor':
+        ordered = (original, temporary, legacy)
+    else:
+        raise ValueError('Unknown registered results layout.')
+    return tuple(dict.fromkeys(ordered))
+
+
+def run_name(operation='', *, now=None):
+    """Sortable run folder name: UTC timestamp, operation and a short unique suffix."""
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    stamp = (now or datetime.now(timezone.utc)).strftime('%Y%m%d-%H%M%S')
+    slug = RUN_SLUG.sub('-', str(operation or '').lower()).strip('-')[:32].strip('-')
+    return '-'.join(part for part in (stamp, slug, uuid4().hex[:8]) if part)
+
+
+def prepare_writer(root, directory):
+    """Validate and create a run writer; describe the Manager folder on first use."""
+    root, directory = Path(root), Path(directory)
+    checked_writer(root, directory)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    manager = root / MANAGER_ROOT
+    if directory.is_relative_to(manager):
+        readme = manager / 'README.md'
+        if not readme.exists() and not linked(readme):
+            try:
+                readme.write_text(README, encoding='utf-8')
+            except OSError:
+                pass  # The map is a convenience; never block a run on it.
+    return checked_writer(root, directory)
 
 
 def checked_writer(root, directory):
@@ -57,7 +105,7 @@ def check_storage_registration(project):
     if hasattr(project, 'registry'):
         original = getattr(project, 'row', {})
         layout = original.get('results_layout')
-        row, descriptor = project.registry.resolve(project.key, trusted=True, reviewed=layout is not None)
+        row, descriptor = project.registry.resolve(project.key, trusted=True, storage=layout is not None)
         if (row['root'] != str(project.root) or descriptor != project.descriptor
                 or row.get('results_layout') != layout
                 or layout is not None and row['descriptor'] != original['descriptor']):

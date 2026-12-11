@@ -22,7 +22,7 @@ step to the prerequisite that failed.
 | --- | --- |
 | **Awaiting review** | Choose **Review and continue delivery…** or **Review and start GitHub checks…**, as offered. Verify the exact package, source and recipient, then approve only the intended pending actions. Declining leaves the run available. |
 | **Waiting to reconnect** | Reconnect the selected device or cancel. Where declared, the pre-install check retries availability and releases its worker between attempts. Other eligible branches can continue. |
-| **Failed check** | Use **View failing test** or **View logs**. Use **Retry unfinished steps…** if the retained source and settings still apply. Prepare a new plan if the fix changes the source or choices. |
+| **Failed check** | Use **View failing test** or the **Logs** evidence view. Use **Retry unfinished steps…** if the retained source and settings still apply. Prepare a new plan if the fix changes the source or choices. |
 | **Cancelled or interrupted** | Inspect the saved steps and receipts after cleanup. Some work may have completed, and an interrupted external action may be uncertain. |
 | **Unknown outcome** | Check the provider or device for a receipt or actual result. Use **Continue independent steps…** if other work is eligible. The uncertain action and its consumers stay frozen until reconciled. |
 | **Missing or changed artifact** | Restore the exact verified artifact if possible. Otherwise prepare a new run. |
@@ -36,7 +36,7 @@ If the project supports **Retry device install…**, review a separate attempt f
 the same app and recipient after checking the original outcome. For supported
 Android retries, enter the current Wireless debugging IP and port, or leave the
 field blank to reuse the existing connection. The original record stays in
-history. For new recipients, use **Prepare delivery from saved run…** where
+history. For new recipients, use **More → Prepare delivery from saved run…** where
 offered. It prepares a new plan from eligible retained inputs. Review the
 captured source and the new recipients before starting.
 
@@ -54,13 +54,15 @@ identities still match. A resume after an engine or dependency change requires
 
 ## Diagnose and share a failure
 
-1. In **Summary**, open **View failing test**, **View logs** or **View blocking step**. Use the failing test or step and its outcome first, then the relevant log tail.
+1. In **Summary**, open **View failing test** or **View blocking step**, or switch to **Logs**. Use the failing test or step and its outcome first, then the relevant log tail.
 2. Select **Copy diagnostics…** beside the problem. Review the preview and turn off **Include log or traceback excerpt** if the excerpt is unnecessary.
 3. Select **Copy** and share the text manually. Review it for sensitive information before sharing.
 
-If a later launch offers **Inspect diagnostics…**, that report describes the
-Manager application. Check **Project History** separately for the workload
-outcome. A preparation failure keeps your choices and may offer diagnostics
+**Manager settings → Manager diagnostics…** lists reports from earlier Manager
+sessions. A session that stopped with an error also shows a notice above the run
+tabs; one that was force-quit or cut off by a restart is only listed. These
+reports describe the Manager application. Check **Project History** for the
+workload outcome, and dismiss reports you no longer need. A preparation failure keeps your choices and may offer diagnostics
 before any run exists.
 
 ## Manage build storage
@@ -74,6 +76,13 @@ The next build may take longer while caches rebuild.
 | **Builds and files** | Select entries and choose **Review cleanup…**. Removing snapshots, workspaces or packages can prevent retry or reuse. |
 | **Saved runs and test results** | **Remove bulky files…** clears logs, screenshots, recordings and copied files while keeping structured run records, reports and receipts. It removes an unstructured evidence folder whole. **Delete entire runs…** also deletes those history records. |
 | **Advanced** | **Retire selected workflows…** releases those runs' holds and disables continuation while keeping the original evidence. Where offered, adoption enrolls an explicitly disposable location into project cleanup policy. |
+
+Inside a checkout, runs are in `tmp/build-manager/runs/`, one folder per run
+named by UTC time, operation and a short ID. `tmp/build-manager/README.md`
+explains the other `tmp/` folders: `tmp/build/` for build trees and caches,
+`tmp/evidence/` for checks run outside the Manager and `tmp/scratch/` for
+throwaway files. Runs in older folders such as `tmp/test-results/` stay in
+History and in this review.
 
 Read the preview for paths, effects and exclusions before confirming. The
 Manager rechecks protection and identity after confirmation. Active leases,

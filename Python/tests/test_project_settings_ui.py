@@ -144,10 +144,16 @@ class ProjectSettingsTests(unittest.TestCase):
 
     def test_first_use_help_and_field_reset_across_reopens(self):
         dialog = self.open_settings()
-        self.assertEqual(dialog.sidebar.topLevelItem(0).text(0), 'Run defaults')
+        # Per-run defaults of a service sit on its Delivery page; no empty Run defaults page.
+        tops = [dialog.sidebar.topLevelItem(i).text(0) for i in range(dialog.sidebar.topLevelItemCount())]
+        self.assertEqual(tops[0], 'Environments & tools')
+        self.assertNotIn('Run defaults', tops)
+        self.assertEqual(dialog.field_rows['firebase.group'][0], ('Delivery', 'Firebase'))
+        # A heading without fields of its own opens its first page; there are no jump buttons.
         dialog.sidebar.setCurrentItem(dialog.sections[('Delivery',)][0])
-        self.click_button(dialog, 'TestFlight')
         self.assertEqual(dialog.sidebar.currentItem().text(0), 'TestFlight')
+        self.assertFalse([button for button in dialog.findChildren(QPushButton)
+                          if button.text().startswith('Open ') or button.text() == 'TestFlight'])
         self.assertTrue(dialog.controls['testflight.app_id'].isReadOnly())
         help_button = next(button for button in dialog.findChildren(QPushButton)
                            if button.accessibleName() == 'Help for App Store Connect Apple ID')
@@ -181,7 +187,7 @@ class ProjectSettingsTests(unittest.TestCase):
         self.assertIn('numeric Apple ID', snapshots[0])
         self.assertEqual(snapshots[1], ('delivery-setup.md', 'testflight'))
 
-        self.click_button(dialog, 'Open TestFlight run defaults')
+        dialog.open_section(('Delivery', 'TestFlight'))
         group = 'testflight.external_group'
         dialog.controls[group].setText('Disposable Apple group')
         dialog.save()
@@ -212,7 +218,7 @@ class ProjectSettingsTests(unittest.TestCase):
         dialog.controls['tools.blender'].setText('Disposable Blender path')
         for name in PROTECTED:
             self.assertNotIn(name, dialog.reset_buttons)
-        reset = dialog.page_resets[('Run defaults',)]
+        reset = dialog.page_resets[('Delivery', 'Firebase')]
         dialog.search.setText('group')
         self.assertFalse(reset.isEnabled())
         dialog.search.clear()
@@ -225,8 +231,10 @@ class ProjectSettingsTests(unittest.TestCase):
         self.assertIn('Source: environment', dialog.origin_labels['firebase.group'].text())
         dialog.save()
         self.wait(dialog)
+        # Only the Firebase page reset; the TestFlight group on its own page stays saved.
         self.assertEqual(load_profile(self.profile), {
-            'tools.blender': 'Disposable Blender path', 'signing.app_profile': self.initial['signing.app_profile']})
+            'tools.blender': 'Disposable Blender path', 'signing.app_profile': self.initial['signing.app_profile'],
+            'testflight.external_group': self.initial['testflight.external_group']})
         self.assertEqual(self.store.path.read_bytes(), self.account_before)
         self.assertEqual(self.project.registry.read()['projects'][self.key]['presets'],
                          {'Existing preset': self.preset})
@@ -258,14 +266,14 @@ class ProjectSettingsTests(unittest.TestCase):
     def test_shared_sections_show_unsupported_providers_without_editable_fields(self):
         supported = self.open_settings()
         self.assertEqual(supported.sections[('Delivery', 'TestFlight')][0].text(0), 'TestFlight')
-        top_level = [supported.sidebar.topLevelItem(i).text(0) for i in range(5)]
+        top_level = [supported.sidebar.topLevelItem(i).text(0) for i in range(supported.sidebar.topLevelItemCount())]
 
         settings = {'retail.path': dict(value='Private retail data'), 'ios.team': dict(value='Development team')}
         self.project = SimpleNamespace(settings_view=lambda: settings,
                                        journey_capability={'destinations': {'ios-device': {}}})
         limited = self.open_settings()
         self.assertEqual(limited.sidebar.topLevelItemCount(), len(top_level))
-        self.assertEqual([limited.sidebar.topLevelItem(i).text(0) for i in range(5)], top_level)
+        self.assertEqual([limited.sidebar.topLevelItem(i).text(0) for i in range(len(top_level))], top_level)
         page = ('Delivery', 'TestFlight')
         for provider in ('TestFlight', 'Firebase', 'GitHub', 'App Store', 'Google Play'):
             item, _ = limited.sections[('Delivery', provider)]

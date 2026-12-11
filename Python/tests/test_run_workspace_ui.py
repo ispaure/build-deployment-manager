@@ -24,6 +24,7 @@ class RunWorkspaceTests(unittest.TestCase):
     def test_last_attached_run_cannot_detach_and_tabs_keep_independent_state(self):
         window, first = self.window, self.panel
         window.show()
+        window.show_runs()
         self.pump()
         workspace = window.run_workspace
         dock = workspace.docks[0]
@@ -77,6 +78,99 @@ class RunWorkspaceTests(unittest.TestCase):
         self.assertEqual(window.panel.stages.currentIndex(), 2)
         self.assertEqual(window.panel.stage_tabs.currentIndex(), 2)
         self.assertEqual(window.panel.run_view.outcome, 'passed')
+
+    def test_home_lists_projects_and_opens_runs_and_saved_runs_in_tabs(self):
+        window, first = self.window, self.panel
+        window.show_home()
+        window.show()
+        self.pump()
+        self.assertEqual(window.pages.currentWidget(), window.home)
+        key = first.project_key
+        self.assertEqual(window.home.key(), key)
+        self.assertFalse(first.past_runs.isVisibleTo(first))
+        self.assertTrue(window.runs_button.isHidden())
+        self.assertEqual(window.home.new_run_menu.actions()[0].text(), 'Custom run')
+        self.assertEqual((window.home.space_button.text(), window.home.cleanup_button.text()),
+                         ('Disk space…', 'Clean up…'))
+        self.assertTrue(window.home.open_saved_button.isHidden())
+        # New run opens in a window of its own without a tab header; asking again raises it.
+        run = window.open_new_run(key)
+        self.assertIsNot(run, first)
+        self.assertIsNot(run.window(), window)
+        self.assertEqual(len(window.run_workspace.detached_windows), 1)
+        # The window works on this project only, titled by project and preset.
+        self.assertTrue(run.project_bar.isHidden())
+        name = window.registry.read()['projects'][key]['name']
+        self.assertEqual(run.window().windowTitle(), f'{name} (Custom run)')
+        self.assertEqual([action.text() for action in window.home.more_button.menu().actions() if action.text()],
+                         ['Locate moved checkout…', 'Remove from this list…'])
+        self.assertIs(window.open_new_run(key), run)
+        self.assertEqual(len(window.run_workspace.detached_windows), 1)
+        self.assertEqual(window.pages.currentWidget(), window.home)
+        window.update_home()
+        # Only runs in their own windows count as open; the hidden tab does not.
+        self.assertEqual([entry[1] for entry in window.home.running[key]], ['Not started'])
+        # A saved run opens in another window without touching the new run.
+        plan = integrated(self.root)
+        directory = self.root / 'retained-home'
+        directory.mkdir()
+        plan.save(directory / 'plan.json')
+        result = directory / 'result.json'
+        result.write_text(json.dumps(dict(schema=1, status='passed', phases=[], plan_identity=plan.identity)))
+        run.revision.setText('keep-this-draft')
+        saved = window.open_saved_run(key, str(result))
+        self.assertNotIn(saved, (first, run))
+        self.assertEqual(len(window.run_workspace.detached_windows), 2)
+        self.assertIs(window.open_saved_run(key, str(result)), saved)
+        self.assertEqual(run.revision.text(), 'keep-this-draft')
+        deadline = time.monotonic() + 5
+        while saved.retained_job is not None:
+            self.app.processEvents()
+            time.sleep(.002)
+            self.assertLess(time.monotonic(), deadline)
+        self.assertEqual(saved.result, result)
+        window.update_home()
+        self.assertIn('Viewing results', [entry[1] for entry in window.home.running[key]])
+        # The search narrows the project list.
+        window.home.search.setText('no such project')
+        self.assertTrue(all(window.home.projects.item(i).isHidden() for i in range(window.home.projects.count())))
+        window.home.search.clear()
+
+    def test_saved_run_in_progress_elsewhere_updates_live_and_reloads_when_finished(self):
+        window, first = self.window, self.panel
+        key = first.project_key
+        plan = integrated(self.root)
+        directory = self.root / 'running-elsewhere'
+        directory.mkdir()
+        plan.save(directory / 'plan.json')
+        result = directory / 'result.json'
+        phase = plan.phases[0].id
+        def write(status, phases):
+            result.write_text(json.dumps(dict(schema=1, status=status, phases=phases, plan_identity=plan.identity)))
+        write('running', [])
+        saved = window.open_saved_run(key, str(result))
+        def settle():
+            deadline = time.monotonic() + 5
+            while saved.retained_job is not None:
+                self.app.processEvents()
+                time.sleep(.002)
+                self.assertLess(time.monotonic(), deadline)
+        settle()
+        self.assertTrue(saved.follow_timer.isActive())
+        self.assertIn('Live', saved.run_view.saved_context.text())
+        # The other process saves progress: the step appears without a full reload.
+        write('running', [dict(id=phase, required=True, status='running')])
+        saved.followed['mtime'] = -1
+        saved.refresh_followed_run()
+        self.assertEqual(saved.run_view.facts[phase]['status'], 'running')
+        # It finishes: the record is read again in full and following stops.
+        write('passed', [dict(id=phase, required=True, status='passed', seconds=1.0)])
+        saved.followed['mtime'] = -1
+        saved.refresh_followed_run()
+        settle()
+        self.assertFalse(saved.follow_timer.isActive())
+        self.assertEqual(saved.run_view.outcome, 'passed')
+        self.assertNotIn('Live', saved.run_view.saved_context.text())
 
     def test_background_busy_tab_does_not_block_other_tabs_project_choices_or_close_safety(self):
         window, first = self.window, self.panel
@@ -164,7 +258,7 @@ class RunWorkspaceTests(unittest.TestCase):
         second = workspace.request_new_view()
         second_dock = next(dock for dock in workspace.docks if dock.widget() is second)
         for panel in (first, second):
-            for control in (panel.projects, panel.project_settings, panel.more, panel.help_button):
+            for control in (panel.projects, panel.project_settings, panel.more):
                 self.assertTrue(panel.isAncestorOf(control))
         second.projects.setCurrentIndex(second.projects.findData('two'))
         changed = second_dock.widget()
@@ -192,7 +286,7 @@ class RunWorkspaceTests(unittest.TestCase):
             first_settings.assert_called_once()
             other_settings.assert_not_called()
         with patch.object(first, 'request_connection_check_plan') as first_verify, patch.object(changed, 'request_connection_check_plan') as other_verify:
-            first.menu_actions['Check connections and settings…'].trigger()
+            window.project_settings_actions(first)['Test connections…'][0]()
             first_verify.assert_called_once()
             other_verify.assert_not_called()
 
@@ -214,9 +308,57 @@ class RunWorkspaceTests(unittest.TestCase):
         self.assertIs(dock.workspace, detached.workspace)
         self.assertEqual(dock.widget().project_key, 'one')
         self.assertEqual(third.project_key, 'two')
-        self.assertTrue(detached.isAncestorOf(dock.widget().help_button))
+        self.assertTrue(detached.isAncestorOf(dock.widget().more))
         self.pump()
         self.assertIsNot(first, dock.widget())
+
+    def test_closing_run_windows_keeps_running_work_and_asks_before_discarding_a_draft(self):
+        window = self.window
+        window.show_home(); window.show(); self.pump()
+        key = window.home.key()
+        # An untouched draft closes without asking.
+        run = window.open_new_run(key); self.pump()
+        with patch.object(QMessageBox, 'exec') as ask:
+            run.window().close(); self.pump()
+        ask.assert_not_called()
+        self.assertEqual(window.run_workspace.detached_windows, [])
+        # A draft with choices asks; Keep editing leaves it open.
+        run = window.open_new_run(key); self.pump()
+        next(iter(run.configuration.platform_checks.values())).setChecked(True)
+        run_window = run.window()
+        with patch.object(QMessageBox, 'exec'), patch.object(QMessageBox, 'clickedButton', return_value=None):
+            run_window.close(); self.pump()
+        self.assertTrue(run_window.isVisible())
+        self.assertTrue(window.draft_changed(run))
+        # A running run keeps going: the window hides and stays under Open runs.
+        run.set_busy(True)
+        self.addCleanup(lambda: run.set_busy(False) if run.is_busy else None)
+        with patch.object(QMessageBox, 'exec') as ask:
+            run_window.close(); self.pump()
+        ask.assert_not_called()
+        self.assertFalse(run_window.isVisible())
+        self.assertIn(run_window, window.run_workspace.detached_windows)
+        self.assertEqual(window.run_state(run), 'Running')
+        self.assertIn(key, window.home.running)
+        window.show_run_view(run); self.pump()
+        self.assertTrue(run_window.isVisible())
+        # Once a hidden run ends, its window closes; the run is in history.
+        run_window.close(); self.pump()
+        run.set_busy(False); self.pump()
+        self.assertNotIn(run_window, window.run_workspace.detached_windows)
+
+    def test_quitting_can_leave_runs_going_on_their_own(self):
+        window, run = self.window, self.panel
+        run.set_busy(True)
+        self.addCleanup(lambda: run.set_busy(False) if run.is_busy else None)
+        keep = lambda box: next(button for button in box.buttons() if button.text() == 'Quit and keep running')
+        with patch.object(type(window), 'run_can_outlive', staticmethod(lambda panel: True)), \
+                patch.object(QMessageBox, 'exec'), patch.object(QMessageBox, 'clickedButton', keep), \
+                patch.object(run, 'cancel_operation') as cancel:
+            window.close(); self.pump()
+        cancel.assert_not_called()
+        self.assertTrue(run.released_run)
+        self.assertFalse(run.is_busy)
 
     def test_busy_project_is_locked_while_an_idle_tab_can_change_project(self):
         window, first = self.window, self.panel

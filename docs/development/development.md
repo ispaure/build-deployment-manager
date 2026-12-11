@@ -66,7 +66,7 @@ To exercise registration, preparation and JUnit end to end, follow
 
 - Update the [user guide](../user/user.md) for changes to UI actions, prerequisites or recovery decisions. Include the visible label and the outcome the reader should expect.
 - Update the owning developer reference when a field, invariant, compatibility rule or test requirement changes. Link to that reference from other guides.
-- Begin pages with an H1 and link new pages from the folder landing. Keep raw logs, screenshots and per-attempt output under ignored `tmp/test-results/<run-id>/`. Document the verified scope and where to find the evidence.
+- Begin pages with an H1 and link new pages from the folder landing. Keep raw logs, screenshots and per-attempt output under ignored `tmp/evidence/<run-id>/`. Document the verified scope and where to find the evidence.
 - Organize around reader tasks and keep reference facts in one place. [Diátaxis](https://diataxis.fr/start-here/), [Google's procedure guide](https://developers.google.com/style/procedures), [Google's documentation maintenance guidance](https://google.github.io/styleguide/docguide/best_practices.html)
 
 [Documentation home](../docs.md)

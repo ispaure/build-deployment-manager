@@ -86,7 +86,8 @@ def recent_runs(directory, limit=100, cancelled=lambda: False, *, extra_director
             rows.append(dict(path=str(path), started_at=str(report.get('started_at', '')),
                              operation=str(report.get('operation', '')), status=report['status'],
                              seconds=report.get('seconds'), retired=bool(report.get('retirement')),
-                             holds=len(report.get('holds', []))))
+                             holds=len(report.get('holds', [])),
+                             preset=report['preset'] if isinstance(report.get('preset'), str) else ''))
         except (OSError, ValueError):
             rows.append(dict(path=str(path), status='unreadable', operation=path.parent.name))
     return rows

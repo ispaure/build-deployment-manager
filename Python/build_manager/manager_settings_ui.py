@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .settings import SettingsStore, reference_status
+from .settings import SettingsStore
 from .shared_resources import MACHINE_KINDS, PROVIDER_LABELS
 from .ui_components import style_dialog_buttons, style_utilities
 
@@ -33,7 +33,10 @@ def _fill(table, rows):
         row = table.rowCount()
         table.insertRow(row)
         for column, text in enumerate(cells):
+            # (shown, full) pairs show a short form and keep the whole value as a tooltip.
+            text, full = text if isinstance(text, tuple) else (text, text)
             item = QTableWidgetItem(text)
+            item.setToolTip(full)
             item.setData(Qt.ItemDataRole.UserRole, key)
             table.setItem(row, column, item)
 
@@ -73,6 +76,8 @@ class _Page(QWidget):
             action()
         except (OSError, ValueError, RuntimeError) as error:
             self.status.setText(str(error))
+            from .ui_components import error_details, show_error
+            show_error(self, 'Setting not saved', str(error), error_details(error))
             return False
         self.refresh()
         return True
@@ -81,18 +86,107 @@ class _Page(QWidget):
         pass
 
 
+# Services in the order people set them up; the list always shows every one.
+SERVICE_ORDER = ('testflight', 'firebase', 'google-play', 'github')
+LOGIN_METHODS = {'protected-file': 'Credential file', 'firebase-cli': 'Firebase CLI login',
+                 'credential-helper': 'Git credential helper', 'environment-name': 'Environment variable'}
+
+
+def account_summary(row):
+    """Readable (label, value, tooltip) facts and an overall (state, text) for one account."""
+    facts = [('Login method', LOGIN_METHODS.get(row.get('kind'), row.get('kind', '')), '')]
+    reference = row.get('reference', '')
+    problems = []
+    if row.get('kind') == 'protected-file':
+        found = Path(reference).expanduser().is_file() if reference else False
+        facts.append(('Credential file', Path(reference).name if reference else 'Not chosen', reference))
+        if not found:
+            problems.append('credential file missing')
+        if row.get('key'):
+            facts.append(('API key file', Path(row['key']).name, row['key']))
+            if not Path(row['key']).expanduser().is_file():
+                problems.append('API key file missing')
+    elif row.get('kind') == 'environment-name':
+        facts.append(('Variable', reference, ''))
+    elif row.get('kind') == 'credential-helper' and reference not in ('', 'credential-helper'):
+        facts.append(('Login', reference, ''))
+    if row.get('project_id'):
+        facts.append(('Firebase project', row['project_id'], ''))
+    if row.get('provider') in ('firebase', 'testflight'):
+        facts.append(('Tester groups', ', '.join(row.get('groups', [])) or 'None listed', ''))
+    if problems:
+        return facts, ('problem', problems[0][:1].upper() + problems[0][1:])
+    if row.get('kind') == 'protected-file':
+        return facts, ('ready', 'Files found · access is checked when a project uses it')
+    return facts, ('ready', 'Login checked when a project uses it')
+
+
 class AccountsPage(_Page):
-    intro = ('Accounts are shared by every project: an App Store Connect API key, a Firebase login, '
-             'a Google Play service account or a GitHub login. Project settings pick one from a list; '
-             'destinations such as app IDs and groups stay in each project.')
-    headers = ('Name', 'Service', 'Reference', 'Status')
+    """Accounts grouped by service, with the selected one described beside the list.
+
+    A table put every attribute in a column; most apply to one service only.
+    """
+    intro = ('Accounts are shared by every project. Each project picks which account a service uses; '
+             'app IDs stay in the project.')
+    headers = ('Name',)
 
     def __init__(self, store, parent=None):
         super().__init__(store, parent)
-        self.button('Add…', self.add)
-        self.button('Edit…', self.edit)
-        self.button('Remove', self.remove)
+        from PySide6.QtWidgets import QSplitter, QTreeWidget, QFrame
+        self.table.hide()
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setRootIsDecorated(False)
+        self.tree.setIndentation(12)
+        self.tree.setAccessibleName('Accounts by service')
+        self.tree.setStyleSheet('QTreeWidget::item { padding: 4px 2px; }')
+        self.tree.currentItemChanged.connect(lambda *_: self.show_selected())
+        self.tree.itemDoubleClicked.connect(lambda item, _column: self.activate(item))
+        self.details = QFrame()
+        self.details.setObjectName('accountDetails')
+        self.details.setStyleSheet('#accountDetails { background: palette(base); border: 1px solid palette(mid); '
+                                   'border-radius: 8px; }')
+        details = QVBoxLayout(self.details)
+        details.setContentsMargins(16, 14, 16, 14)
+        self.title = QLabel()
+        self.title.setStyleSheet('font-size: 15px; font-weight: 600;')
+        self.service = QLabel()
+        self.service.setStyleSheet('color: palette(placeholder-text);')
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        self.facts = QFormLayout()
+        self.facts.setHorizontalSpacing(16)
+        self.facts.setVerticalSpacing(8)
+        self.empty = QLabel()
+        self.empty.setWordWrap(True)
+        self.empty.setStyleSheet('color: palette(placeholder-text); font-style: italic;')
+        actions = QHBoxLayout()
+        self.edit_button = QPushButton('Edit…')
+        self.edit_button.clicked.connect(self.edit)
+        self.remove_button = QPushButton('Remove')
+        self.remove_button.clicked.connect(self.remove)
+        self.add_here = QPushButton()
+        self.add_here.clicked.connect(lambda: self.add(self.selected_service()))
+        for button in (self.add_here, self.edit_button, self.remove_button):
+            actions.addWidget(button)
+        actions.addStretch()
+        for widget in (self.title, self.service, self.state):
+            details.addWidget(widget)
+        details.addSpacing(6)
+        details.addLayout(self.facts)
+        details.addWidget(self.empty)
+        details.addStretch()
+        details.addLayout(actions)
+        splitter = QSplitter()
+        splitter.addWidget(self.tree)
+        splitter.addWidget(self.details)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([260, 520])
+        splitter.setChildrenCollapsible(False)
+        self.layout().insertWidget(self.layout().indexOf(self.table), splitter, 1)
+        self.button('Add account…', lambda: self.add(None))
         self.buttons.addStretch()
+        self.accounts = {}
         self.refresh()
 
     def refresh(self):
@@ -100,38 +194,139 @@ class AccountsPage(_Page):
             accounts = self.store.read()['accounts']
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
+            from .ui_components import error_details, show_error
+            show_error(self, 'Manager settings could not be read', str(error), error_details(error))
             return
-        rows = []
-        for name, row in sorted(accounts.items(), key=lambda item: item[0].casefold()):
-            reference = row.get('reference', '')
-            if row.get('kind') == 'protected-file':
-                status = reference_status(reference)
-                if row.get('key'):
-                    status += '; API key ' + reference_status(row['key'])
-            else:
-                status = 'login method; verified by each project'
-            if row.get('project_id'):
-                reference = row['project_id'] + ' · ' + reference
-            rows.append((name, (name, PROVIDER_LABELS.get(row['provider'], row['provider']), reference, status)))
-        _fill(self.table, rows)
+        from PySide6.QtWidgets import QTreeWidgetItem
+        from PySide6.QtGui import QFont
+        previous = self.selected_key()
+        self.accounts = accounts
+        self.tree.clear()
+        current = None
+        services = list(SERVICE_ORDER) + sorted({row['provider'] for row in accounts.values()} - set(SERVICE_ORDER))
+        for service in services:
+            heading = QTreeWidgetItem([PROVIDER_LABELS.get(service, service)])
+            font = QFont(heading.font(0)); font.setBold(True); heading.setFont(0, font)
+            heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.tree.addTopLevelItem(heading)
+            names = sorted((name for name, row in accounts.items() if row.get('provider') == service), key=str.casefold)
+            for name in names:
+                _facts, (state, text) = account_summary(accounts[name])
+                item = QTreeWidgetItem([('⚠︎  ' if state == 'problem' else '') + name])
+                item.setData(0, Qt.ItemDataRole.UserRole, ('account', name))
+                item.setToolTip(0, text)
+                heading.addChild(item)
+                if current is None:
+                    current = item
+            if not names:
+                item = QTreeWidgetItem(['Add ' + PROVIDER_LABELS.get(service, service) + ' account…'])
+                item.setData(0, Qt.ItemDataRole.UserRole, ('service', service))
+                item.setForeground(0, self.palette().placeholderText())
+                heading.addChild(item)
+        self.tree.expandAll()
+        if previous:
+            current = next((item for item in self.items() if item.data(0, Qt.ItemDataRole.UserRole) == ('account', previous)), current)
+        if current is None:
+            current = next(iter(self.items()), None)
+        if current is not None:
+            self.tree.setCurrentItem(current)
+        self.show_selected()
 
-    def add(self):
-        from .accounts_ui import AccountsDialog
-        if AccountsDialog(self.store, None, self).exec():
-            self.refresh()
+    def items(self):
+        for index in range(self.tree.topLevelItemCount()):
+            heading = self.tree.topLevelItem(index)
+            for child in range(heading.childCount()):
+                yield heading.child(child)
 
-    def edit(self):
-        key = _selected(self.table)
+    def selection(self):
+        item = self.tree.currentItem()
+        return item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def selected_key(self):
+        selected = self.selection()
+        return selected[1] if selected and selected[0] == 'account' else None
+
+    def selected_service(self):
+        selected = self.selection()
+        if selected and selected[0] == 'service':
+            return selected[1]
+        key = self.selected_key()
+        return self.accounts.get(key, {}).get('provider') if key else None
+
+    def show_selected(self):
+        while self.facts.rowCount():
+            self.facts.removeRow(0)
+        key, service = self.selected_key(), self.selected_service()
+        self.edit_button.setVisible(bool(key))
+        self.remove_button.setVisible(bool(key))
+        self.add_here.setVisible(not key and bool(service))
+        self.empty.setVisible(not key)
+        self.state.setVisible(bool(key))
         if not key:
-            return self.add()
+            label = PROVIDER_LABELS.get(service, service or '')
+            self.title.setText(label or 'Accounts')
+            self.service.setText('No account yet' if service else '')
+            self.add_here.setText('Add ' + label + ' account…')
+            self.empty.setText({
+                'testflight': 'An App Store Connect API key lets projects upload iOS builds to TestFlight.',
+                'firebase': 'A Firebase CLI login and project let projects send Android builds to testers.',
+                'google-play': 'A Google Play service account lets projects release to Play testing tracks.',
+                'github': 'A GitHub login lets projects create releases and run hosted workflows.',
+            }.get(service, 'Choose a service on the left.'))
+            return
+        row = self.accounts[key]
+        facts, (state, text) = account_summary(row)
+        self.title.setText(key)
+        self.service.setText(PROVIDER_LABELS.get(row.get('provider'), row.get('provider', '')))
+        colour = '#b3261e' if state == 'problem' else '#2e7d32'
+        self.state.setText(('⚠︎ ' if state == 'problem' else '● ') + text)
+        self.state.setStyleSheet(f'color: {colour};')
+        for label, value, tooltip in facts:
+            shown = QLabel(value)
+            shown.setWordWrap(True)
+            shown.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            shown.setToolTip(tooltip)
+            if value in ('None listed', 'Not chosen'):
+                shown.setStyleSheet('color: palette(placeholder-text); font-style: italic;')
+            name = QLabel(label)
+            name.setStyleSheet('color: palette(placeholder-text);')
+            self.facts.addRow(name, shown)
+
+    def activate(self, item):
+        kind, value = item.data(0, Qt.ItemDataRole.UserRole) or (None, None)
+        if kind == 'account':
+            self.edit()
+        elif kind == 'service':
+            self.add(value)
+
+    def add(self, service=None):
         from .accounts_ui import AccountsDialog
-        dialog = AccountsDialog(self.store, None, self)
-        dialog.select(key)
+        dialog = AccountsDialog(self.store, None, self, providers=(service,) if service else None)
+        dialog.setWindowTitle('Add ' + PROVIDER_LABELS.get(service, '') + ' account' if service else 'Add account')
+        self.focus_dialog(dialog, single_service=bool(service))
         if dialog.exec():
             self.refresh()
 
+    def edit(self):
+        key = self.selected_key()
+        if not key:
+            return self.add(self.selected_service())
+        from .accounts_ui import AccountsDialog
+        dialog = AccountsDialog(self.store, None, self, providers=(self.accounts[key]['provider'],))
+        dialog.setWindowTitle('Edit ' + key)
+        dialog.select(key)
+        self.focus_dialog(dialog, single_service=True)
+        if dialog.exec():
+            self.refresh()
+
+    @staticmethod
+    def focus_dialog(dialog, *, single_service):
+        # The page already chose the account and service; the dialog edits just that one.
+        dialog.form.setRowVisible(dialog.accounts, False)
+        dialog.form.setRowVisible(dialog.provider, not single_service)
+
     def remove(self):
-        key = _selected(self.table)
+        key = self.selected_key()
         if key and QMessageBox.question(self, 'Remove account?',
                 f'Remove “{key}” from the Manager? Its credential files are kept; '
                 'projects that use it keep their current values.') == QMessageBox.StandardButton.Yes:
@@ -217,6 +412,8 @@ class MachinesPage(_Page):
             machines = self.store.read()['machines']
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
+            from .ui_components import error_details, show_error
+            show_error(self, 'Manager settings could not be read', str(error), error_details(error))
             return
         _fill(self.table, [(name, (name, MACHINE_KINDS[row['kind']], row['uuid'], row.get('notes', '')))
                            for name, row in sorted(machines.items(), key=lambda item: item[0].casefold())])
@@ -287,6 +484,8 @@ class DevicesPage(_Page):
                     rows.append(((platform, key), (name, label, key)))
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
+            from .ui_components import error_details, show_error
+            show_error(self, 'Device list could not be read', str(error), error_details(error))
         _fill(self.table, sorted(rows, key=lambda row: row[1][0].casefold()))
 
     def add(self):

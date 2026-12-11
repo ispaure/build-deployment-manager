@@ -37,10 +37,6 @@ def capture_engine_source_identity():
                 commonUtils=checkout_identity(Path(commonUtils.__file__).resolve().parent))
 
 
-# Compatibility for adapters recording the manager source identity.
-runtime_identity = capture_engine_source_identity
-
-
 def engine_review_identity(previous, current):
     """Bind explicit continuation review to both exact engine identities."""
     import json

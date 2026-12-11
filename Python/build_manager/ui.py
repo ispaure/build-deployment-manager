@@ -15,11 +15,33 @@ from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QInputDialog,
     QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTreeWidget, QProgressBar,
     QTreeWidgetItem, QTabBar, QTabWidget, QStackedWidget, QSplitter, QSizePolicy, QFrame,
+    QMenu, QToolButton,
 )
 from .settings_ui import SettingsDialog
 from .approval_ui import EffectReviewDialog
 from .ui_components import style_button, style_dialog_buttons, ViewportStack, CurrentPageStack, HeadingLabel, WrappingLayout, install_font_refresh
 from .preparation_ui import PreparePlan, PreparationFailure, ReadRetainedRun
+
+
+class StatusLine(QLabel):
+    """Footer status that takes no space when it has nothing new to say."""
+
+    def __init__(self, parent=None):
+        super().__init__('', parent)
+        self.hide()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
+
+    def clear(self):
+        super().clear()
+        self.hide()
+
+    def set_quiet_text(self, text):
+        """Keep text for accessibility and tests when the page already shows it."""
+        super().setText(text)
+        self.hide()
 
 
 class ReadHistory(QRunnable):
@@ -108,6 +130,9 @@ class ManagerPanel(QWidget):
         self.stage_tabs.setExpanding(False)
         self.stage_tabs.setElideMode(Qt.TextElideMode.ElideNone)
         self.stage_tabs.setAccessibleName('Current run steps')
+        # The three run steps read as a stepper, not as another row of page tabs.
+        self.stage_tabs.setProperty('stageBar', True)
+        self.stage_tabs.setDrawBase(False)
         for title in ('Choose work', 'Review plan', 'Progress && results'):
             self.stage_tabs.addTab(title)
         self.stage_tabs.setTabEnabled(1, False)
@@ -115,11 +140,11 @@ class ManagerPanel(QWidget):
         navigation = QHBoxLayout()
         navigation.addWidget(self.stage_tabs)
         navigation.addStretch()
-        self.current_run = QPushButton('Current run', self)
+        self.current_run = style_button(QPushButton('Current run', self), 'quiet')
         self.current_run.clicked.connect(self.return_to_current_run)
         self.current_run.hide()
         navigation.addWidget(self.current_run)
-        self.past_runs = QPushButton('Project History', self)
+        self.past_runs = style_button(QPushButton('Project History', self), 'quiet')
         self.past_runs.clicked.connect(lambda: self.stages.setCurrentIndex(3))
         navigation.addWidget(self.past_runs)
         layout.addLayout(navigation)
@@ -302,10 +327,26 @@ class ManagerPanel(QWidget):
         footer_layout.setContentsMargins(8, 8, 8, 4)
         self.footer_pages = CurrentPageStack()
         footer_layout.addWidget(self.footer_pages)
+        # Rare run actions live in one More menu. Their buttons keep their own
+        # enabled/hidden state (and click routes) inside a holder never shown.
+        self.run_overflow_holder = QWidget(self.action_footer)
+        self.run_overflow_holder.hide()
+        supported = not self.retained_delivery.isHidden()
+        QHBoxLayout(self.run_overflow_holder).addWidget(self.retained_delivery)
+        # Reparenting hides a widget; keep its own flag meaning "offered here".
+        self.retained_delivery.setVisible(supported)
+        self.more_run_actions = QToolButton()
+        self.more_run_actions.setText('More')
+        self.more_run_actions.setAccessibleName('More actions for this run')
+        self.more_run_actions.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_run_menu = QMenu(self.more_run_actions)
+        self.more_run_menu.aboutToShow.connect(self.fill_run_overflow)
+        self.more_run_actions.setMenu(self.more_run_menu)
         for left, right in (
                 ((), (self.prepare,)),
                 ((self.back,), (self.start,)),
-                ((self.cancel,), (self.open_results, self.run_problems, self.retained_delivery, self.retry_device, self.continue_run)),
+                ((self.cancel,), (self.open_results, self.run_problems, self.retry_device, self.continue_run,
+                                  self.more_run_actions)),
                 ((self.refresh_history_button, self.resume), (self.view_history_button,))):
             page = QWidget()
             actions = WrappingLayout(page)
@@ -316,10 +357,17 @@ class ManagerPanel(QWidget):
             if self.start in right:
                 actions.addWidget(self.review_help, 1)
             for button in right:
-                actions.addWidget(style_button(button))
+                if button is self.more_run_actions:
+                    actions.addWidget(button)
+                    continue
+                # Run results keep one filled action (update_run_actions); the
+                # rest of that footer reads as quiet commands beside it.
+                actions.addWidget(style_button(button, 'quiet' if button is self.retry_device else 'secondary'))
             self.footer_pages.addWidget(page)
         for button in (self.prepare, self.start, self.view_history_button):
             style_button(button, 'primary')
+        for button in (self.refresh_history_button, self.resume):
+            style_button(button, 'quiet')
         self.history_results = Queue()
         self.history_job = None
         self.closing = False
@@ -332,7 +380,7 @@ class ManagerPanel(QWidget):
         self.retained_timer = QTimer(self)
         self.retained_timer.setInterval(25)
         self.retained_timer.timeout.connect(self.retained_loaded)
-        self.status = QLabel('')
+        self.status = StatusLine()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         settings_actions = QHBoxLayout()
@@ -666,8 +714,27 @@ class ManagerPanel(QWidget):
         unknown = self.run_view.outcome == 'unknown' or any(row.get('status') == 'unknown' for row in self.run_view.facts.values())
         primary = self.run_problems if unknown else self.continue_run if approval else self.run_problems if problems else (
             self.continue_run if review else self.open_results)
+        # One filled next step; the other run actions stay reachable as quiet commands.
         for button in (self.open_results, self.run_problems, self.continue_run):
-            style_button(button, 'primary' if button is primary else 'secondary')
+            style_button(button, 'primary' if button is primary else 'quiet')
+        # The results folder is a footer button only when it is the next step.
+        self.open_results.setVisible(primary is self.open_results)
+        self.more_run_actions.setVisible(bool(self.run_overflow_entries()))
+
+    def run_overflow_entries(self):
+        entries = []
+        if self.open_results.isHidden():
+            entries.append(self.open_results)
+        if not self.retained_delivery.isHidden():
+            entries.append(self.retained_delivery)
+        return entries
+
+    def fill_run_overflow(self):
+        self.more_run_menu.clear()
+        for button in self.run_overflow_entries():
+            action = self.more_run_menu.addAction(button.text(), button.click)
+            action.setEnabled(button.isEnabled())
+            action.setToolTip(button.toolTip())
 
     def edit_app_settings(self):
         from .application_settings_ui import ApplicationSettingsDialog
@@ -675,13 +742,14 @@ class ManagerPanel(QWidget):
 
     def edit_settings(self):
         try:
-            dialog = SettingsDialog(self.project, self)
+            actions = getattr(self, 'settings_actions', None)
+            dialog = SettingsDialog(self.project, self, actions=actions() if actions else None)
             if dialog.exec():
                 self.invalidate(persist=False)
                 self.settings_saved.emit()
                 self.preparation_message('Project settings saved. Review a fresh plan to use these values.')
         except Exception as error:
-            self.status.setText('Could not open Settings: ' + self.redact(str(error)))
+            self.report_error('Settings could not open', 'Could not open Settings: ' + str(error), error)
 
     def open_storage_dialog(self):
         from .storage_ui import StorageDialog
@@ -773,10 +841,22 @@ class ManagerPanel(QWidget):
         QThreadPool.globalInstance().start(job)
         self.preparation_timer.start()
 
+    def report_error(self, title, summary, error=None, *, details='', action=None):
+        """Operational failures (not test results) open a popup with the traceback.
+
+        The footer status keeps the one-line summary for later reference.
+        """
+        from .ui_components import error_details, show_error
+        summary = self.redact(summary)
+        self.status.setText(summary)
+        if error is not None and not details:
+            details = error_details(error)
+        return show_error(self.window() or self, title, summary, self.redact(details) if details else '', action=action)
+
     def preparation_message(self, text, *, details=''):
+        # The traceback opens in a popup (report_error); the page keeps one line.
         self.preparation_error.setPlainText(details)
-        self.preparation_error_section.setVisible(bool(details))
-        self.preparation_error_section.toggle.setChecked(bool(details))
+        self.preparation_error_section.hide()
         self.plan_feedback.show()
         self.status.setText(text)
         self.plan_feedback.setText(text)
@@ -805,11 +885,14 @@ class ManagerPanel(QWidget):
             error = result.error
             self.finish_preparation('failed')
             message = str(error).strip().splitlines()
-            self.preparation_message('Could not prepare the plan. ' + self.redact(message[-1] if message else 'Unknown error'),
-                details=self.redact(getattr(error, 'details', str(error))))
+            summary = 'Could not prepare the plan. ' + self.redact(message[-1] if message else 'Unknown error')
+            details = self.redact(getattr(error, 'details', str(error)))
+            self.preparation_message(summary, details=details)
             self.preparation_diagnostic = dict(job.diagnostic_context, error=str(error),
                 traceback=getattr(error, 'details', str(error)), evidence_status='Preparation failed; no run started.')
             self.copy_preparation_diagnostics.show()
+            self.report_error('Plan preparation failed', summary, details=details,
+                              action=('Copy diagnostics…', self.preview_preparation_diagnostics))
             if 'committed' in error.lower() and ('source' in error.lower() or 'revision' in error.lower()):
                 self.configuration.show_source_blocker()
                 self.configuration.open_section('source')
@@ -901,12 +984,18 @@ class ManagerPanel(QWidget):
         try:
             writer = (self.project.checked_results_directory() if hasattr(self.project, 'checked_results_directory')
                       else self.project.results_directory)
-            run = writer / uuid4().hex
-            path = run.with_suffix('.plan.json')
-            run.parent.mkdir(parents=True, exist_ok=True)
+            from .test_storage import prepare_writer, run_name
+            if hasattr(self.project, 'checked_results_directory'):
+                writer = prepare_writer(self.project.root, writer)
+            else:
+                writer.mkdir(parents=True, exist_ok=True)
+            run = writer / run_name(self.plan.operation)
+            # The run saves its own plan.json; this hidden copy only starts it.
+            path = writer / ('.' + run.name + '.plan.json')
             self.plan.save(path)
+            self.staged_plan = path
         except (OSError, ValueError) as error:
-            self.status.setText('Cannot start this plan: ' + self.redact(str(error)))
+            self.report_error('Run could not start', 'Cannot start this plan: ' + str(error), error)
             return
         self.resumable = False
         self.result = run / 'result.json'
@@ -920,7 +1009,7 @@ class ManagerPanel(QWidget):
         self.stages.setCurrentIndex(2)
         self.set_busy(True)
         self.status.setText('Queued…')
-        self.session.launch(self.project.interpreter, path, run, confirmed=confirmed)
+        self.session.launch(self.project.interpreter, path, run, confirmed=confirmed, preset=self.preset_label())
 
     def retry_device_install(self, step=None):
         from .device_retry import RETRY_CONNECTION, candidates, prepare
@@ -957,7 +1046,7 @@ class ManagerPanel(QWidget):
                 lambda cancelled, progress: prepare(directory, step, authorized=True, connection=connection),
                 verification=True, device_retry=True)
         except (OSError, ValueError, RuntimeError, KeyError) as error:
-            self.status.setText(self.redact(str(error)))
+            self.report_error('Retry could not start', str(error), error)
 
     def request_retained_delivery(self):
         from .retained_delivery import prepare
@@ -1010,7 +1099,7 @@ class ManagerPanel(QWidget):
             self.status.setText('Review cancelled or selection changed; inspect the intended run again.')
             return
         if error is not None:
-            self.status.setText(self.redact(error))
+            self.report_error('Saved run could not be reviewed', str(error), details=getattr(error, 'details', ''))
             return
         result, plan, previous, steps = (continuation.path, continuation.plan,
                                          continuation.report, continuation.steps)
@@ -1070,7 +1159,7 @@ class ManagerPanel(QWidget):
                                 resume=True, confirmed=confirmed, approvals=approvals,
                                 engine_review=engine_change['identity'] if engine_change else None, **retry_options)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
-            self.status.setText(self.redact(str(error)))
+            self.report_error('Run could not continue', str(error), error)
 
     def confirm_continuation(self, plan, previous, steps):
         from .run_ui import plan_overview
@@ -1475,7 +1564,8 @@ class ManagerPanel(QWidget):
             self.idle.emit()
             return
         if error is not None:
-            self.status.setText('Cannot read retained run: ' + self.redact(error))
+            self.report_error('Saved run could not be read', 'Cannot read retained run: ' + str(error).strip().splitlines()[-1]
+                              if str(error).strip() else 'Cannot read retained run.', details=getattr(error, 'details', str(error)))
             return
         try:
             path = job.path
@@ -1488,8 +1578,9 @@ class ManagerPanel(QWidget):
             self.diagnostic_report = self.redacted_data(report)
             self.run_view.set_report(self.diagnostic_report)
             self.run_view.complete(report)
+            from .workflow_presentation import readable_time
             self.run_view.saved_context.setText('Saved run · ' + path.parent.name +
-                (' · ' + str(report['started_at']) if report.get('started_at') else ''))
+                (' · ' + readable_time(report['started_at']) if report.get('started_at') else ''))
             self.run_view.saved_context.setToolTip('Original engine identity:\n' +
                 self.redact(json.dumps(report.get('engine', {}), indent=2)))
             self.run_view.saved_context.show()
@@ -1501,9 +1592,88 @@ class ManagerPanel(QWidget):
             self.update_run_actions()
             self.open_results.setEnabled(True)
             self.stages.setCurrentIndex(2)
-            self.status.setText(f'Viewing retained run: {report["status"]}. Resume separately to continue work.')
+            # The header already says this is a saved run and shows its outcome.
+            self.status.set_quiet_text(f'Viewing retained run: {report["status"]}. Resume separately to continue work.')
+            self.follow_saved_run(path, report)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            self.status.setText('Cannot read retained run: ' + self.redact(str(error)))
+            self.report_error('Saved run could not be read', 'Cannot read retained run: ' + str(error), error)
+
+    def preset_label(self):
+        """The saved or suggested preset these choices came from, when unchanged enough to name."""
+        controller = getattr(self, 'preset_controller', None)
+        kind, name = getattr(controller, 'active_choice', (None, None)) if controller else (None, None)
+        return name if kind in ('private', 'suggestion') and isinstance(name, str) else None
+
+    def follow_saved_run(self, path, report):
+        """Keep a run that another process (the CLI, another window) is executing up to date.
+
+        Read-only: the result file is re-read when it changes; no lock is taken and nothing
+        is written, so the owning process is never delayed or blocked."""
+        timer = getattr(self, 'follow_timer', None)
+        if report.get('status') not in {'running', 'queued'}:
+            if timer is not None:
+                timer.stop()
+            return
+        if timer is None:
+            timer = self.follow_timer = QTimer(self)
+            timer.setInterval(2000)
+            timer.timeout.connect(self.refresh_followed_run)
+        self.followed = dict(path=path, mtime=self.result_mtime(path), statuses={
+            row.get('id'): (row.get('status'), row.get('seconds')) for row in report.get('phases', [])})
+        self.show_follow_state()
+        timer.start()
+
+    @staticmethod
+    def result_mtime(path):
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return None
+
+    def show_follow_state(self):
+        import time
+        from .event_stream import CHECKPOINT_SECONDS
+        mtime = self.followed.get('mtime')
+        quiet = time.time() - mtime if mtime else None
+        text = '● Live · running in another process; updates as it saves progress'
+        if quiet is not None and quiet > 3 * CHECKPOINT_SECONDS:
+            text = f'No progress saved for {int(quiet // 60)} min; the process may have stopped. Check it before acting.'
+        self.run_view.saved_context.setText(self.run_view.saved_context.text().split('  ·  ●')[0].split('  ·  No progress')[0]
+                                            + '  ·  ' + text)
+
+    def refresh_followed_run(self):
+        if self.closing or not getattr(self, 'followed', None) or self.result != self.followed['path']:
+            self.follow_timer.stop()
+            return
+        path = self.followed['path']
+        mtime = self.result_mtime(path)
+        if mtime == self.followed['mtime']:
+            self.show_follow_state()
+            return
+        self.followed['mtime'] = mtime
+        from .history import read_report
+        try:
+            report = read_report(path)
+        except (OSError, ValueError):
+            return  # A save in progress; the next tick reads it again.
+        if report.get('status') not in {'running', 'queued'}:
+            # Finished: read it once more in full for the final presentation.
+            self.follow_timer.stop()
+            item = QTreeWidgetItem()
+            item.setData(0, Qt.ItemDataRole.UserRole, str(path))
+            self.open_history(item, in_tab=True)
+            return
+        statuses = self.followed['statuses']
+        for row in report.get('phases', []):
+            key = (row.get('status'), row.get('seconds'))
+            if isinstance(row, dict) and 'id' in row and statuses.get(row['id']) != key:
+                statuses[row['id']] = key
+                try:
+                    self.run_view.update_phase(row, refresh=False)
+                except (KeyError, TypeError, ValueError):
+                    continue
+        self.run_view.flush_updates()
+        self.show_follow_state()
 
     def read_phase_log(self, key):
         if not self.result:
@@ -1632,7 +1802,9 @@ class ManagerPanel(QWidget):
         if self.process.state() == QProcess.ProcessState.NotRunning:
             self.set_busy(False)
             self.run_view.unverified('The operation process could not start.')
-            self.status.setText('Operation could not start: ' + self.process.errorString())
+            self.report_error('Run could not start', 'Operation could not start: ' + self.process.errorString(),
+                              details=f'Interpreter: {self.process.program()}\nArguments: {" ".join(self.process.arguments())}\n'
+                                      f'Qt process error: {self.process.error().name}')
 
     def show_results(self):
         if self.result and self.result.parent.is_dir():
@@ -1643,6 +1815,12 @@ class ManagerPanel(QWidget):
         if '\n' in self.session.buffer:
             QTimer.singleShot(0, lambda: self.finished(code, exit_status))
             return
+        staged, self.staged_plan = getattr(self, 'staged_plan', None), None
+        if staged is not None and self.result is not None and (self.result.parent / 'plan.json').is_file():
+            try:
+                staged.unlink()
+            except OSError:
+                pass
         self.live_update_timer.stop()
         self.flush_live_updates()
         self.read_errors()
@@ -1680,6 +1858,10 @@ class ManagerPanel(QWidget):
             status = 'failed'
             self.run_view.unverified(self.redact(str(error)))
             self.run_view.append_output(None, 'Result/evidence could not be verified: ' + self.redact(str(error)))
+            from .ui_components import error_details, show_error
+            show_error(self.window() or self, 'Result could not be verified',
+                       'The run ended, but its result or evidence could not be verified: ' + self.redact(str(error)),
+                       self.redact(error_details(error)))
         self.open_results.setEnabled(bool(self.result and self.result.parent.is_dir()))
         self.resumable = status in {'awaiting_review', 'failed', 'cancelled', 'unknown'} and bool(self.result and self.result.is_file())
         self.continue_run.setEnabled(self.resumable)

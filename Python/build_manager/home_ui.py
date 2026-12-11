@@ -1,0 +1,525 @@
+"""Home: every registered project, what is running and each project's saved runs."""
+from datetime import datetime, timezone
+from queue import Empty, Queue
+from threading import Event
+
+from PySide6.QtCore import QRunnable, QThreadPool, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+                               QSplitter, QToolButton, QVBoxLayout, QWidget)
+
+from .history_ui import RunHistoryView
+from .ui_components import HeadingLabel, style_button
+
+OUTCOMES = {'passed': 'Completed', 'awaiting_review': 'Needs approval', 'unknown': 'Unknown outcome',
+            'failed': 'Failed', 'cancelled': 'Cancelled', 'running': 'Running', 'queued': 'Queued',
+            'unreadable': 'Unreadable record'}
+
+
+def ago(started, now=None):
+    """A short relative time such as "3 h ago"; blank when the record has no readable time."""
+    try:
+        moment = datetime.fromisoformat(started)
+    except (TypeError, ValueError):
+        return ''
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    seconds = max(0, ((now or datetime.now(timezone.utc)) - moment).total_seconds())
+    for size, unit in ((86400 * 7, 'wk'), (86400, 'd'), (3600, 'h'), (60, 'min')):
+        if seconds >= size:
+            return f'{int(seconds // size)} {unit} ago'
+    return 'just now'
+
+
+# Status colours: running blue, success green, needs attention amber, failure red, none grey.
+DOT_COLOURS = {'running': '#2f7fd8', 'passed': '#2e9d55', 'awaiting_review': '#d49a1a', 'cancelled': '#d49a1a',
+               'failed': '#d0453b', 'unknown': '#d0453b', 'unreadable': '#d0453b', None: '#9a9a9a'}
+# Chip tones from ui_components.status_colors, which has a light and a dark set.
+CHIP_TONES = {'passed': 'passed', 'running': 'running', 'queued': 'running', 'awaiting_review': 'awaiting_review',
+              'cancelled': 'awaiting_review', 'failed': 'failed', 'unknown': 'failed', 'unreadable': 'failed'}
+
+
+def dot(colour, size=12):
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor(colour))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(2, 2, size - 4, size - 4)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def success_rate(rows, days=30, now=None):
+    """(runs, completed) over the last `days` days, counting only records with a readable time."""
+    now = now or datetime.now(timezone.utc)
+    recent = []
+    for row in rows or ():
+        try:
+            moment = datetime.fromisoformat(row.get('started_at', ''))
+        except (TypeError, ValueError):
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        if (now - moment).days < days:
+            recent.append(row)
+    return len(recent), sum(row['status'] == 'passed' for row in recent)
+
+
+def last_run_text(rows):
+    if rows is None:
+        return 'Reading saved runs…'
+    if not rows:
+        return 'No saved runs yet'
+    row = rows[0]
+    when = ago(row.get('started_at', ''))
+    operation = row.get('operation', '')
+    return ' · '.join(part for part in ('Last run: ' + OUTCOMES.get(row['status'], row['status']),
+                                        operation, when) if part)
+
+
+class ReadProjects(QRunnable):
+    """Reads saved runs for each project from disk only; no project adapter is invoked."""
+
+    def __init__(self, registry, keys, results):
+        super().__init__()
+        self.registry, self.keys, self.results = registry, keys, results
+        self.cancelled = Event()
+
+    def run(self):
+        from .bridge import ProjectBridge
+        from .history import recent_runs
+        from .test_storage import history_roots
+        for key in self.keys:
+            if self.cancelled.is_set():
+                return
+            try:
+                roots = history_roots(ProjectBridge(self.registry, key))
+                rows = recent_runs(roots[0], 100, self.cancelled.is_set, extra_directories=roots[1:]) if roots else []
+                self.results.put((key, rows, ''))
+            except Exception as error:  # a moved or broken checkout is shown, never raised
+                self.results.put((key, [], str(error)))
+
+
+class HomeView(QWidget):
+    """The window opens here: pick a project, start a run or open a saved one."""
+    new_run_requested = Signal(str)
+    preset_run_requested = Signal(str, str)
+    saved_run_requested = Signal(str, str)
+    open_run_requested = Signal(object)
+    settings_requested = Signal(str)
+    add_requested = Signal()
+    locate_requested = Signal(str)
+    cleanup_requested = Signal(str, str)
+    space_requested = Signal(str)
+    remove_requested = Signal(str)
+
+    def __init__(self, registry, parent=None):
+        super().__init__(parent)
+        self.registry = registry
+        self.history = {}
+        self.errors = {}
+        self.running = {}
+        self.job = None
+        self.results = Queue()
+        self.timer = QTimer(self)
+        self.timer.setInterval(100)
+        self.timer.timeout.connect(self.collect)
+        # While a project records a run in progress (from any process), read again regularly.
+        self.live_timer = QTimer(self)
+        self.live_timer.setSingleShot(True)
+        self.live_timer.setInterval(10000)
+        self.live_timer.timeout.connect(self.refresh)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 4, 0, 0)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        # Both panes draw their own borders: a narrow gutter with the grip is the divider.
+        splitter.setHandleWidth(5)
+        self.splitter = splitter
+        layout.addWidget(splitter, 1)
+
+        left = QWidget()
+        side = QVBoxLayout(left)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.addWidget(HeadingLabel('Projects', section=True))
+        search_row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('Find a project…')
+        self.search.setAccessibleName('Find a project')
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.apply_search)
+        search_row.addWidget(self.search, 1)
+        self.add_button = QToolButton()
+        self.add_button.setText('+')
+        self.add_button.setAccessibleName('Add project')
+        self.add_button.setToolTip('Add project… · register another project checkout')
+        self.add_button.clicked.connect(self.add_requested)
+        search_row.addWidget(self.add_button)
+        side.addLayout(search_row)
+        self.projects = QListWidget()
+        self.projects.setAccessibleName('Registered projects')
+        self.projects.setWordWrap(True)
+        self.projects.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.projects.setStyleSheet('QListWidget::item { padding: 6px 4px; }')
+        self.projects.currentItemChanged.connect(self.show_project)
+        self.projects.itemActivated.connect(lambda item: self.new_run_requested.emit(item.data(Qt.ItemDataRole.UserRole)))
+        side.addWidget(self.projects, 1)
+        splitter.addWidget(left)
+
+        self.details = QWidget()
+        body = QVBoxLayout(self.details)
+        body.setContentsMargins(0, 0, 0, 0)
+        heading = QHBoxLayout()
+        titles = QVBoxLayout()
+        self.title = HeadingLabel('')
+        self.path = QLabel()
+        self.path.setStyleSheet('color: palette(placeholder-text);')
+        self.path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        titles.addWidget(self.title)
+        titles.addWidget(self.path)
+        heading.addLayout(titles, 1)
+        self.settings_button = style_button(QPushButton('Project settings…'), 'quiet')
+        self.settings_button.clicked.connect(lambda: self.settings_requested.emit(self.key()))
+        self.locate_button = style_button(QPushButton('Locate checkout…'), 'quiet')
+        self.locate_button.clicked.connect(lambda: self.locate_requested.emit(self.key()))
+        self.new_run_button = style_button(QPushButton('New run…'), 'primary')
+        self.new_run_button.setToolTip('Start a custom run or one from a saved preset')
+        # Saved presets start a run in one click.
+        from PySide6.QtWidgets import QMenu
+        self.preset_button = QToolButton()
+        self.preset_button.setText('From preset')
+        self.preset_button.setAccessibleName('New run from a saved preset')
+        self.preset_button.setToolTip('Open a new run with one of this project’s saved presets')
+        self.preset_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.preset_menu = QMenu(self.preset_button)
+        self.preset_button.setMenu(self.preset_menu)
+        self.preset_button.hide()  # kept for callers; New run… offers the presets
+        self.new_run_menu = QMenu(self.new_run_button)
+        self.new_run_button.setMenu(self.new_run_menu)
+        # Registration actions for the project, not for any one run.
+        self.more_button = QToolButton()
+        self.more_button.setText('⋯')
+        self.more_button.setAccessibleName('More actions for this project')
+        self.more_button.setToolTip('Locate a moved checkout or remove the project from this list')
+        self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        more = QMenu(self.more_button)
+        more.addAction('Locate moved checkout…', lambda: self.locate_requested.emit(self.key()))
+        more.addSeparator()
+        more.addAction('Remove from this list…', lambda: self.remove_requested.emit(self.key()))
+        self.more_button.setMenu(more)
+        for button in (self.locate_button, self.more_button, self.settings_button, self.new_run_button):
+            heading.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
+        body.addLayout(heading)
+        self.problem = QLabel()
+        self.problem.setWordWrap(True)
+        self.problem.setStyleSheet('color: palette(link);')
+        body.addWidget(self.problem)
+
+
+        self.latest = QFrame()
+        self.latest.setObjectName('latestRun')
+        self.latest.setStyleSheet('QFrame#latestRun { border: 1px solid palette(mid); border-radius: 8px; '
+                                  'background: palette(base); }')
+        card = QHBoxLayout(self.latest)
+        card.setContentsMargins(14, 10, 14, 10)
+        self.chip = QLabel()
+        self.chip.setAccessibleName('Latest run outcome')
+        card.addWidget(self.chip, alignment=Qt.AlignmentFlag.AlignTop)
+        facts = QVBoxLayout()
+        self.latest_title = QLabel()
+        self.latest_title.setStyleSheet('font-weight: 600;')
+        self.latest_facts = QLabel()
+        self.latest_facts.setStyleSheet('color: palette(placeholder-text);')
+        facts.addWidget(self.latest_title)
+        facts.addWidget(self.latest_facts)
+        card.addLayout(facts, 1)
+        self.latest_open = QPushButton('Open')
+        self.latest_open.setAccessibleName('Open the latest run')
+        self.latest_open.clicked.connect(self.open_latest)
+        card.addWidget(self.latest_open, alignment=Qt.AlignmentFlag.AlignVCenter)
+        body.addSpacing(8)
+        body.addWidget(self.latest)
+
+        self.active_box = QFrame()
+        active = QVBoxLayout(self.active_box)
+        active.setContentsMargins(0, 8, 0, 0)
+        active.addWidget(HeadingLabel('Open runs', section=True))
+        self.active_list = QListWidget()
+        self.active_list.setAccessibleName('Open runs for this project')
+        self.active_list.setToolTip('Double-click to bring this run’s window to the front')
+        self.active_list.itemActivated.connect(lambda item: self.open_run_requested.emit(item.data(Qt.ItemDataRole.UserRole)))
+        active.addWidget(self.active_list)
+        body.addWidget(self.active_box)
+
+        history_row = QHBoxLayout()
+        history_row.setContentsMargins(0, 8, 0, 0)
+        history_row.addWidget(HeadingLabel('Run history', section=True), 1)
+        # Icon-only, like the Logistics folder refresh.
+        from PySide6.QtWidgets import QStyle
+        self.refresh_button = QToolButton()
+        self.refresh_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
+        self.refresh_button.setToolTip('Refresh run history')
+        self.refresh_button.setAccessibleName('Refresh run history')
+        self.refresh_button.setAutoRaise(True)
+        self.refresh_button.clicked.connect(self.refresh)
+        self.open_saved_button = QPushButton('Open selected run')
+        self.open_saved_button.setEnabled(False)
+        self.open_saved_button.clicked.connect(self.open_saved)
+        self.cleanup_button = style_button(QPushButton('Clean up…'), 'quiet')
+        self.cleanup_button.setToolTip('Review and remove saved runs, test results and builds for this project')
+        self.cleanup_button.clicked.connect(lambda: self.cleanup_requested.emit(self.key(), ''))
+        self.space_button = style_button(QPushButton('Disk space…'), 'quiet')
+        self.space_button.setToolTip('See what this project takes on disk: checkout, Git, saved runs, tmp and '
+                                     'simulators outside the checkout')
+        self.space_button.clicked.connect(lambda: self.space_requested.emit(self.key()))
+        history_row.addWidget(self.space_button)
+        history_row.addWidget(self.cleanup_button)
+        history_row.addWidget(self.refresh_button)
+        self.open_saved_button.hide()  # double-click opens a run
+        body.addLayout(history_row)
+        self.history_view = RunHistoryView()
+        self.history_view.tree.itemActivated.connect(self.open_saved)
+        self.history_view.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.history_view.tree.customContextMenuRequested.connect(self.run_menu)
+        self.history_view.tree.currentItemChanged.connect(
+            lambda item, *_: self.open_saved_button.setEnabled(item is not None))
+        body.addWidget(self.history_view, 1)
+
+        self.empty = QWidget()
+        empty = QVBoxLayout(self.empty)
+        empty.addStretch()
+        welcome = HeadingLabel('Add your first project', section=True)
+        welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty.addWidget(welcome)
+        note = QLabel('Register a project checkout to check, build and deliver it from here.')
+        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        note.setWordWrap(True)
+        empty.addWidget(note)
+        first = style_button(QPushButton('Add project…'), 'primary')
+        first.clicked.connect(self.add_requested)
+        empty.addWidget(first, alignment=Qt.AlignmentFlag.AlignCenter)
+        empty.addStretch()
+
+        right = QWidget()
+        stack = QVBoxLayout(right)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.addWidget(self.details)
+        stack.addWidget(self.empty)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([280, 900])
+        self.reload()
+
+    def apply_search(self, *_):
+        query = self.search.text().strip().casefold()
+        projects = self.registry.read()['projects']
+        for i in range(self.projects.count()):
+            item = self.projects.item(i)
+            row = projects.get(item.data(Qt.ItemDataRole.UserRole), {})
+            item.setHidden(bool(query) and query not in (row.get('name', '') + ' ' + row.get('root', '')).casefold())
+        current = self.projects.currentItem()
+        if current is not None and current.isHidden():
+            visible = next((self.projects.item(i) for i in range(self.projects.count())
+                            if not self.projects.item(i).isHidden()), None)
+            if visible is not None:
+                self.projects.setCurrentItem(visible)
+
+    def key(self):
+        item = self.projects.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else ''
+
+    def reload(self, selected=None):
+        """Rebuild the project list from the registry and re-read saved runs."""
+        data = self.registry.read()
+        selected = selected or self.key() or data.get('selected')
+        self.projects.blockSignals(True)
+        self.projects.clear()
+        for key, row in data['projects'].items():
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setToolTip(row['root'])
+            self.projects.addItem(item)
+            if key == selected:
+                self.projects.setCurrentItem(item)
+        if self.projects.currentItem() is None and self.projects.count():
+            self.projects.setCurrentRow(0)
+        self.projects.blockSignals(False)
+        self.apply_search()
+        self.update_items()
+        self.show_project()
+        self.refresh()
+
+    def refresh(self):
+        keys = [self.projects.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.projects.count())]
+        if self.job is not None:
+            self.job.cancelled.set()
+        self.history = {key: self.history.get(key) for key in keys}
+        if not keys:
+            return
+        self.results = Queue()
+        self.job = ReadProjects(self.registry, keys, self.results)
+        self.timer.start()
+        QThreadPool.globalInstance().start(self.job)
+
+    def collect(self):
+        changed = False
+        while True:
+            try:
+                key, rows, error = self.results.get_nowait()
+            except Empty:
+                break
+            self.history[key], changed = rows, True
+            if error:
+                self.errors[key] = error
+            else:
+                self.errors.pop(key, None)
+        if changed:
+            self.update_items()
+            self.show_project()
+        if all(value is not None for value in self.history.values()):
+            self.timer.stop()
+            if any(rows and rows[0].get('status') in {'running', 'queued'} for rows in self.history.values()):
+                self.live_timer.start()
+
+    def set_running(self, running):
+        """running: {project key: [(label, state, view), ...]} for the window's open run tabs."""
+        self.running = running
+        self.update_items()
+        self.show_project()
+
+    def update_items(self):
+        data = self.registry.read()['projects']
+        for i in range(self.projects.count()):
+            item = self.projects.item(i)
+            key = item.data(Qt.ItemDataRole.UserRole)
+            row = data.get(key, {})
+            busy = [entry for entry in self.running.get(key, []) if entry[1] == 'Running']
+            status = (f'● Running now ({len(busy)})' if len(busy) > 1 else '● Running now') if busy else \
+                ('⚠︎ ' + 'Checkout unavailable' if key in self.errors else last_run_text(self.history.get(key)))
+            item.setText(row.get('name', key) + '\n' + status)
+            rows = self.history.get(key)
+            state = 'running' if busy else 'failed' if key in self.errors else (rows[0]['status'] if rows else None)
+            item.setIcon(dot(DOT_COLOURS.get(state, DOT_COLOURS[None])))
+
+    def show_project(self, *_):
+        key = self.key()
+        has_project = bool(key)
+        self.details.setVisible(has_project)
+        self.empty.setVisible(not has_project)
+        if not has_project:
+            return
+        row = self.registry.read()['projects'].get(key, {})
+        self.title.setText(row.get('name', key))
+        self.path.setText(row.get('root', ''))
+        error = self.errors.get(key, '')
+        self.problem.setText(('This checkout could not be read: ' + error) if error else '')
+        self.problem.setVisible(bool(error))
+        self.locate_button.setVisible(bool(error))
+        self.active_list.clear()
+        for label, state, view in self.running.get(key, []):
+            item = QListWidgetItem(f'{label} · {state}')
+            item.setData(Qt.ItemDataRole.UserRole, view)
+            self.active_list.addItem(item)
+        self.active_box.setVisible(self.active_list.count() > 0)
+        rows_shown = min(self.active_list.count(), 4)
+        self.active_list.setFixedHeight(max(1, rows_shown) * max(self.active_list.sizeHintForRow(0), 20)
+                                        + 2 * self.active_list.frameWidth() + 4)
+        rows = self.history.get(key)
+        self.update_quick(row)
+        self.update_latest(rows)
+        shown_key, shown_rows = getattr(self, 'shown', (None, None))
+        if shown_key != key or shown_rows is not rows:
+            self.history_view.set_rows(rows or [])
+            self.shown = (key, rows)
+        self.history_view.hint.setText('Reading saved runs…' if rows is None else
+                                       'No saved runs yet. Start one with New run…' if not rows else
+                                       'Double-click a run to open its results in a window.')
+        self.open_saved_button.setEnabled(self.history_view.tree.currentItem() is not None)
+
+    def open_latest(self):
+        rows = self.history.get(self.key())
+        if rows:
+            self.saved_run_requested.emit(self.key(), rows[0]['path'])
+
+    def update_quick(self, row):
+        """New run…: a blank custom run, then the project's saved presets."""
+        self.new_run_menu.clear()
+        custom = self.new_run_menu.addAction('Custom run', lambda: self.new_run_requested.emit(self.key()))
+        custom.setToolTip('Start from the project defaults and choose everything yourself')
+        presets = list(row.get('presets', {}))
+        if presets:
+            self.new_run_menu.addSection('Saved presets')
+            for name in presets:
+                # "&&" shows a literal "&" from older names; new names cannot contain it.
+                self.new_run_menu.addAction(name.replace('&', '&&'),
+                                            lambda name=name: self.preset_run_requested.emit(self.key(), name))
+
+    def update_latest(self, rows):
+        if not rows:
+            self.latest.hide()
+            return
+        from .workflow_presentation import format_elapsed_time
+        row = rows[0]
+        state = row['status']
+        self.chip.setText(OUTCOMES.get(state, state))
+        self.chip.setProperty('outcome', state)
+        self.style_chip()
+        self.latest_title.setText('Latest run · ' + (row.get('operation') or 'Run'))
+        runs, completed = success_rate(rows)
+        parts = [ago(row.get('started_at', '')), format_elapsed_time(row.get('seconds')) if row.get('seconds') else '',
+                 f'{completed} of {runs} completed in the last 30 days' if runs else '']
+        self.latest_facts.setText(' · '.join(part for part in parts if part))
+        self.latest.show()
+
+    def style_chip(self):
+        """Tint the outcome chip with the semantic colours of the current light or dark theme."""
+        from .ui_components import status_colors
+        tone = CHIP_TONES.get(self.chip.property('outcome'), 'muted')
+        surface, text, border = status_colors(self, tone)
+        self.chip.setStyleSheet(f'border-radius: 9px; padding: 2px 10px; color: {text}; background: {surface}; '
+                                f'border: 1px solid {border}; font-weight: 600;')
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        from PySide6.QtCore import QEvent
+        # The chip's colours are fixed per theme; pick them again after a light/dark switch.
+        if event.type() == QEvent.Type.PaletteChange and self.chip.property('outcome') is not None:
+            self.style_chip()
+
+    def run_menu(self, point):
+        tree = self.history_view.tree
+        item = tree.itemAt(point)
+        if item is None:
+            return
+        tree.setCurrentItem(item)
+        from pathlib import Path
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtWidgets import QMenu
+        folder = Path(item.data(0, Qt.ItemDataRole.UserRole)).parent
+        menu = QMenu(tree)
+        menu.addAction('Open', self.open_saved)
+        menu.addAction('Show in Finder' if __import__('sys').platform == 'darwin' else 'Show folder',
+                       lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+        menu.addSeparator()
+        remove = menu.addAction('Clean up this run…', lambda: self.cleanup_requested.emit(self.key(), str(folder)))
+        remove.setToolTip('Opens storage cleanup with this run selected; pinned, held and active runs are kept')
+        running = item.data(0, Qt.ItemDataRole.UserRole + 1) in {'running', 'queued'}
+        remove.setEnabled(not running)
+        menu.exec(tree.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def open_saved(self, *_):
+        item = self.history_view.tree.currentItem()
+        if item is not None:
+            self.saved_run_requested.emit(self.key(), item.data(0, Qt.ItemDataRole.UserRole))
+
+    def stop(self):
+        if self.job is not None:
+            self.job.cancelled.set()
+        self.timer.stop()
+        self.live_timer.stop()

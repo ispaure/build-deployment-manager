@@ -3,8 +3,26 @@
 
 """Run summary presentation from explicit plan and RunState facts."""
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget
 from .ui_components import ActionStrip, style_button, HeadingLabel, WrappingLayout
+
+
+# Outcome badge: (label, colour). The colour tints the badge; text stays readable.
+BADGES = {
+    '': ('Running', '#245db5'), 'stopping': ('Stopping', '#727272'), 'passed': ('Passed', '#2e7d32'),
+    'failed': ('Failed', '#c62828'), 'error': ('Failed', '#c62828'), 'timeout': ('Timed out', '#c62828'),
+    'crashed': ('Crashed', '#c62828'), 'interrupted': ('Interrupted', '#c62828'),
+    'cancelled': ('Cancelled', '#727272'), 'awaiting_review': ('Needs approval', '#b37c12'),
+    'unknown': ('Check outcome', '#b37c12'),
+}
+
+
+def badge_style(color):
+    red, green, blue = (int(color[index:index + 2], 16) for index in (1, 3, 5))
+    return (f'QLabel {{ color: {color}; background: rgba({red}, {green}, {blue}, 34); '
+            f'border: 1px solid rgba({red}, {green}, {blue}, 110); '
+            'border-radius: 10px; padding: 2px 10px; font-weight: 600; }')
 
 
 class RunSummaryView(QWidget):
@@ -15,11 +33,19 @@ class RunSummaryView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
-        heading = HeadingLabel('Run progress & results')
-        layout.addWidget(heading)
+        # The stepper already names this stage; the header leads with the outcome.
+        self.heading = HeadingLabel('Run progress & results')
+        self.heading.hide()
+        status = QHBoxLayout()
+        status.setSpacing(10)
+        self.badge = QLabel()
+        self.badge.setAccessibleName('Run outcome')
+        self.badge.hide()
+        status.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.summary = QLabel('No run yet. Configure your goal and inspect the plan.')
         self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
+        status.addWidget(self.summary, 1)
+        layout.addLayout(status)
         self.workflow_action = QLabel('Tests and delivery progress will appear here.')
         self.workflow_action.setWordWrap(True)
         self.workflow_action.setTextFormat(Qt.TextFormat.PlainText)
@@ -60,8 +86,12 @@ class RunSummaryView(QWidget):
         for state, _ in display_states(plan, facts).values() if plan else ():
             visible_counts[state] = visible_counts.get(state, 0) + 1
         text = ' · '.join(f'{value} {key.replace("_", " ")}' for key, value in visible_counts.items()) or 'No steps'
-        prefix = ('Workflow: ' + outcome.replace('_', ' ') + ' · ') if outcome else ''
-        self.summary.setText(prefix + f'{done} / {total_steps} steps finished · ' + text + run_timing)
+        label, color = BADGES.get('stopping' if cancelling else outcome, (outcome.replace('_', ' ').capitalize(), '#727272'))
+        self.badge.setText(label)
+        self.badge.setStyleSheet(badge_style(color))
+        self.badge.setVisible(bool(plan))
+        self.summary.setText(f'{done} of {total_steps} steps finished · ' + text + run_timing)
+        self.summary.setAccessibleName(label + ' · ' + self.summary.text())
         activity_names = {'running': 'Running', 'queued': 'Queued',
             'waiting_resource': 'Waiting for capacity', 'retrying': 'Waiting to reconnect', 'awaiting_review': 'Needs approval'}
         for button in self.activity_buttons.values():
@@ -79,6 +109,7 @@ class RunSummaryView(QWidget):
         self.activity.setVisible(not outcome and any(visible_counts.get(state) for state in activity_names))
         if cancelling:
             self.summary.setText('Stopping… · ' + text + run_timing)
+            self.summary.setAccessibleName(self.summary.text())
         self.progress.setAccessibleDescription(self.summary.text())
         cases = [case for fact in facts.values() for case in fact.get('tests', ())]
         problems = sum(case['status'] in {'failed', 'error'} for case in cases)
@@ -144,6 +175,16 @@ class RunOutcomeView(QWidget):
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             label.setWordWrap(True)
             layout.addWidget(label)
+        # The failing test's full traceback, where the failure is first read.
+        self.traceback = QPlainTextEdit()
+        self.traceback.setReadOnly(True)
+        self.traceback.setAccessibleName('Failing test traceback')
+        self.traceback.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.traceback.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.traceback.setMinimumHeight(120)
+        self.traceback.setMaximumHeight(280)
+        self.traceback.hide()
+        layout.addWidget(self.traceback)
         actions = WrappingLayout()
         self.failed_case = self.add_action(actions, 'View failing test', self.failed_case_requested)
         self.copy = self.add_action(actions, 'Copy diagnostics…', self.diagnostics_requested)
@@ -154,19 +195,26 @@ class RunOutcomeView(QWidget):
 
     @staticmethod
     def add_action(layout, text, signal):
-        button = style_button(QPushButton(text))
+        button = style_button(QPushButton(text), 'quiet')
         button.clicked.connect(signal.emit)
         layout.addWidget(button)
         button.hide()
         return button
 
     def present(self, *, heading, message, guidance, problems, deliveries, case=False, logs=False,
-                blocker=False, files=False, diagnostics=False):
+                blocker=False, files=False, diagnostics=False, traceback=''):
+        from .workflow_presentation import shorten_snapshot_paths
+        traceback = shorten_snapshot_paths(traceback)
+        if traceback != self.traceback.toPlainText():
+            self.traceback.setPlainText(traceback)
+        self.traceback.setVisible(bool(traceback))
         for label, text in ((self.heading, heading), (self.message, message), (self.guidance, guidance),
                             (self.problems, problems), (self.deliveries, deliveries)):
             if text != label.text():
                 label.setText(text)
             label.setVisible(bool(text))
-        for button, visible in ((self.failed_case, case), (self.logs, logs), (self.blocker, blocker),
-                                (self.files, files), (self.copy, diagnostics)):
+        # Logs and deliveries are evidence segments right above this summary;
+        # repeating them as buttons only added noise. Their routes stay connected.
+        for button, visible in ((self.failed_case, case), (self.logs, False), (self.blocker, blocker),
+                                (self.files, False), (self.copy, diagnostics)):
             button.setVisible(visible)

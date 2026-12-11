@@ -5,7 +5,7 @@
 Complete [setup](setup.md) and use a trusted checkout with a configured local test
 backend. A focused check gives you a short path from selection to a saved result.
 
-1. In a run tab, select your checkout. To register a new one, use **More → Add project…**, inspect the checkout preview and add it.
+1. In a run tab, select your checkout. To register a new one, use **Add project…** above the run tabs, inspect the checkout preview and add it.
 2. In **Choose work**, select a check preset or choose **Custom run → Run checks**. Select the local platform. If the project offers a named suite for this operation, pick the smallest one that covers your change.
 3. Select **Next: review plan**. Confirm the checkout, source revision, host and ordered steps. The project may capture a source snapshot during this step.
 4. Select **Run reviewed plan**. In **Progress & results**, open **Summary** for the outcome and **Tests** for individual cases when the project provides a structured report. Use **Open results folder…** to find the saved evidence.

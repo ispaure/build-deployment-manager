@@ -14,8 +14,10 @@ def recipient_platforms_by_field(descriptor):
     for row in (descriptor.get('journey') or {}).get('destinations', {}).values():
         field = row.get('recipient_field')
         platforms = row.get('platforms', [])
-        if field and len(platforms) == 1 and platforms[0] in ('ios', 'android'):
-            fields.setdefault(field, set()).add(platforms[0])
+        # Command journeys validate on the host, so they name the device platform explicitly.
+        platform = row.get('device_platform') or (platforms[0] if len(platforms) == 1 else None)
+        if field and platform in ('ios', 'android'):
+            fields.setdefault(field, set()).add(platform)
     return {key: next(iter(platforms)) for key, platforms in fields.items() if len(platforms) == 1}
 
 

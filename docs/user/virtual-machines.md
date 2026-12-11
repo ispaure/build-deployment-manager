@@ -1,6 +1,6 @@
 # Dedicated Fedora and Windows test machines
 
-Use a macOS host with Parallels. Open **More → Test machines…** to see the
+Use a macOS host with Parallels. Open **Manager settings → Test machines…** to see the
 Manager's shared test machines; projects pick their Windows and Linux machine
 from this list in **Project settings…**. Add any Parallels VM there. To create
 or prepare the Manager's own dedicated guests, choose **Dedicated machines…**,

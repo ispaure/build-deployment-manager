@@ -46,15 +46,18 @@ class RunSession(QObject):
             self.clock.stop()
 
     def launch(self, interpreter, plan_path, output, *, resume=False, confirmed=False, approvals=(), engine_review=None,
-               retry_failed=True):
+               retry_failed=True, preset=None):
         if not resume and not retry_failed:
             raise ValueError('Preserving failed steps requires a retained run.')
         suffix = '.resume-' + uuid4().hex + '.cancel' if resume else '.cancel'
-        self.cancel_file = output.with_suffix(suffix)
+        # Hidden beside the run so cancelled runs do not leave visible siblings.
+        self.cancel_file = output.parent / ('.' + output.name + suffix)
         self.events = RunEventLineBuffer()
         self.failure = None
         self.stderr = ''
-        arguments = ['-m', 'build_manager', str(plan_path), '--output', str(output),
+        # The relay keeps the run going if this window or the Manager closes.
+        arguments = ['-m', 'build_manager.run_relay', '--',
+                     '-m', 'build_manager', str(plan_path), '--output', str(output),
                      '--cancel-file', str(self.cancel_file), '--event-format', 'compact']
         if resume:
             arguments.append('--resume')
@@ -62,6 +65,8 @@ class RunSession(QObject):
             arguments.append('--no-retry-failed')
         if confirmed:
             arguments.append('--confirm')
+        if preset and not resume:
+            arguments += ['--preset', preset]
         if engine_review is not None:
             arguments += ['--engine-review-identity', engine_review]
         for approval in approvals:

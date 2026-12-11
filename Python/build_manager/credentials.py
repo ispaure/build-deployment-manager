@@ -65,4 +65,3 @@ def validate_settings_changes(rows, values, checkout=None):
             resolve_external_credential_path(value, checkout)
 
 
-protected_reference = resolve_external_credential_path  # Compatibility for project adapters.

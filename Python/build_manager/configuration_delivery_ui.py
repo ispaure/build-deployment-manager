@@ -6,6 +6,21 @@ from PySide6.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QLabel, QVBoxLa
 from PySide6.QtCore import Qt
 
 
+def first_sentence(text):
+    """The opening sentence of a description; the rest belongs in a tooltip."""
+    text = ' '.join(text.split())
+    for index, character in enumerate(text):
+        if character in '.!?' and (index + 1 == len(text) or text[index + 1] == ' '):
+            return text[:index + 1]
+    return text
+
+
+def subdued(label):
+    """Commentary beside a choice: grey italics, quieter than the choice itself."""
+    label.setStyleSheet('color: palette(placeholder-text); font-style: italic;')
+    return label
+
+
 def delivery_tab_label(category):
     return {'Mobile tester platforms': 'Tester delivery', 'Mobile dev devices': 'Development devices',
             'Mobile stores': 'Stores', 'Source releases': 'Source releases'}.get(category, category)
@@ -35,6 +50,8 @@ class DeliveryOptionsView(QWidget):
         def category(name, platforms):
             if name not in self.delivery_categories:
                 group = QGroupBox(delivery_tab_label(name))
+                # Headings on the page background, not nested cards inside the page.
+                group.setFlat(True)
                 body = QVBoxLayout(group)
                 body.setSpacing(12)
                 layout.addWidget(group)
@@ -49,7 +66,8 @@ class DeliveryOptionsView(QWidget):
                     rows.setContentsMargins(0, 0, 0, 0)
                     rows.setSpacing(12)
                     heading = QLabel({'ios': 'iOS', 'android': 'Android'}.get(platform, platform))
-                    heading.setStyleSheet('font-weight: 600;')
+                    # Below the category heading: grouped, but quieter than it.
+                    heading.setStyleSheet('font-weight: 600; color: palette(placeholder-text);')
                     rows.addWidget(heading)
                     self.platform_headings[name, platform] = heading
                     body.addWidget(page)
@@ -73,10 +91,13 @@ class DeliveryOptionsView(QWidget):
             option_rows = QVBoxLayout(options)
             option_rows.setContentsMargins(24, 0, 0, 8)
             option_rows.setSpacing(8)
-            explanation = QLabel(row.get('description', '') +
-                (' Requires: ' + ', '.join(row['platforms']) if row['platforms'] else ''))
+            description = row.get('description', '')
+            requires = 'Requires: ' + ', '.join(row['platforms']) if row['platforms'] else ''
+            # The platform heading already says where it runs; one sentence is enough here.
+            explanation = subdued(QLabel(first_sentence(description)))
             explanation.setWordWrap(True)
             explanation.setTextFormat(Qt.TextFormat.PlainText)
+            explanation.setToolTip(' '.join(filter(None, (description, requires))))
             explanation.setVisible(bool(explanation.text().strip()))
             option_rows.addWidget(explanation)
             form = QFormLayout()
@@ -92,8 +113,22 @@ class DeliveryOptionsView(QWidget):
             self.destination_categories[name] = label
             self.destination_platforms[name] = row['platforms'][0] if len(row['platforms']) == 1 else ''
             self.delivery_widgets.append(group)
+        unavailable = []
         for row in capability.get('unavailable_destinations', []):
-            label = QLabel(row['label'] + ' · unavailable in this workflow\n' + row['reason'])
+            name = row.get('category', 'Destinations')
+            if name in self.delivery_categories:
+                label = subdued(QLabel(row['label'] + ' · not available in this workflow'))
+                label.setToolTip(row['reason'])
+                label.setWordWrap(True)
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                category(name, row.get('platforms', ())).addWidget(label)
+            else:
+                unavailable.append(row)
+        if unavailable:
+            # A whole box for destinations that cannot be chosen is noise; one quiet line remains.
+            label = subdued(QLabel('Not available in this workflow: ' + ', '.join(row['label'] for row in unavailable)))
+            label.setToolTip('\n'.join(row['label'] + ': ' + row['reason'] for row in unavailable))
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
-            category(row.get('category', 'Destinations'), row.get('platforms', ())).addWidget(label)
+            layout.addWidget(label)
+            self.unavailable_note = label

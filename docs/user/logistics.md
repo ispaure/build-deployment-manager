@@ -4,7 +4,7 @@ Use this guide for a registered Logistics checkout. Check the path in the projec
 picker, especially when you have more than one worktree. The checkout supplies
 the available presets, test suites, execution hosts and release gates. Use
 **Project settings…** for its interpreter, SDKs and signing setup, and
-**More → Check connections and settings…** to prepare a verification plan.
+**Project settings… → Test connections…** to prepare a verification plan.
 Use [host capabilities](hosts.md) to choose where the work can run.
 
 ## Choose the work

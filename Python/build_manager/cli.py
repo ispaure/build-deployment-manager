@@ -7,9 +7,13 @@ from contextlib import contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
+import os
 import signal
+import sys
 from threading import Event, Lock
+import traceback
 
+from commonUtils.runtime.diagnostics import DebugLogger, LoggingOptions, Severity
 from commonUtils.runtime.operations import OperationCancelled
 
 from .api import (API_VERSION, ManagerAPI, plan_info, read_logs, read_status,
@@ -61,6 +65,38 @@ def emit(value):
     print(json.dumps(redact(value), ensure_ascii=True), flush=True)
 
 
+class StderrSink:
+    """Human-readable diagnostics on stderr; stdout stays one JSON record per line.
+
+    Colour only on an interactive terminal, and never when NO_COLOR is set.
+    """
+
+    def __init__(self, stream=None):
+        self.stream = stream
+
+    def __call__(self, event):
+        stream = self.stream or sys.stderr
+        colour = stream.isatty() and not os.environ.get('NO_COLOR')
+        stream.write((event.colored if colour else event.text).rstrip('\n') + '\n')
+        stream.flush()
+
+
+def cli_logger():
+    # No presenter: a command-line run never opens a window.
+    return DebugLogger(options=LoggingOptions(project_prefix='build-manager', use_time_delta=False),
+                       sinks=(StderrSink(),), presenter=None, raise_critical=False)
+
+
+def report_failure(severity, title, message, error=None):
+    """Log a failure to stderr; tracebacks go with internal and request failures."""
+    filter_text = Redactor()
+    logger = cli_logger()
+    logger.log_debug(severity, title, filter_text(message))
+    if error is not None and (severity == Severity.CRITICAL or os.environ.get('BUILD_MANAGER_TRACEBACK')):
+        logger.log_debug(Severity.DEBUG, 'traceback',
+                         filter_text(''.join(traceback.format_exception(error)).rstrip()))
+
+
 @contextmanager
 def cancellation():
     cancelled = Event()
@@ -109,7 +145,7 @@ def parser_for_cli():
     layout = sub.add_parser('set-results-layout', help='Choose where this registration writes fresh Manager runs')
     layout.add_argument('project')
     layout.add_argument('layout', choices=('tmp', 'descriptor'),
-                        help='Use tmp/test-results/build-manager or the descriptor results directory')
+                        help='Use tmp/build-manager/runs or the descriptor results directory')
     for name in ('capabilities', 'inputs', 'history', 'presets'):
         command = sub.add_parser(name, help={
             'capabilities': 'Discover declared operations, suites, inputs and host backends',
@@ -341,8 +377,6 @@ def execute(args, api):
         if command == 'start':
             if args.authorize_deliveries and not args.confirm:
                 raise ValueError('Authorizing delivery at start requires --confirm.')
-            from datetime import datetime, timezone
-            from uuid import uuid4
             bridge = api._project(args.project) if args.output is None else None
             if bridge is not None:
                 bridge.checked_results_directory()
@@ -352,7 +386,9 @@ def execute(args, api):
                 run_overrides=assignments(args.run_value) if args.run_value else None,
                 exclude_destinations=args.exclude_destination)
             if bridge is not None:
-                args.output = bridge.checked_results_directory() / (datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-') + uuid4().hex[:8])
+                from .test_storage import prepare_writer, run_name
+                args.output = prepare_writer(bridge.root, bridge.checked_results_directory()) / run_name(
+                    getattr(prepared, 'operation', ''))
             if args.authorize_deliveries:
                 prepared = authorize_deliveries(prepared)
         lock = Lock()
@@ -367,7 +403,8 @@ def execute(args, api):
                               approve_steps=args.approve_step if command == 'resume' else (),
                               expected_identity=args.expect_identity, engine_review=args.engine_review_identity if command == 'resume' else None, cancelled=cancelled,
                               event=event if args.events else None, event_format=args.event_format,
-                              maintenance=lambda plan: api.storage_maintenance(plan, output=args.output))
+                              maintenance=lambda plan: api.storage_maintenance(plan, output=args.output),
+                              preset=args.preset if command == 'start' else None)
         return summarize_run_report(report, args.output)
     raise ValueError('Unsupported command.')
 
@@ -389,12 +426,20 @@ def main(argv=None):
     except (KeyboardInterrupt, OperationCancelled):
         emit(dict(cli_schema=API_VERSION, command=command, ok=False,
                   error=dict(code='cancelled', message='Request cancelled.')))
+        report_failure(Severity.WARNING, command or 'request', 'Request cancelled.')
         return 130
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         code = 2 if isinstance(error, ArgumentError) else 1
         emit(dict(cli_schema=API_VERSION, command=command, ok=False,
                   error=dict(code='invalid_arguments' if code == 2 else 'request_failed', message=str(error))))
+        report_failure(Severity.ERROR, command or 'request', str(error), error)
         return code
+    except Exception as error:
+        # An unexpected failure still ends with a JSON record and a readable trace.
+        emit(dict(cli_schema=API_VERSION, command=command, ok=False,
+                  error=dict(code='internal_error', message=f'{type(error).__name__}: {error}')))
+        report_failure(Severity.CRITICAL, command or 'request', f'{type(error).__name__}: {error}', error)
+        return 1
 
 
 if __name__ == '__main__':

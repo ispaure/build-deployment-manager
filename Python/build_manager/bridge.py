@@ -38,7 +38,8 @@ class ProjectBridge:
         if 'commands' in self.descriptor:
             if action in {'storage_inventory', 'delete_storage', 'run_storage_maintenance'}:
                 return 'command_storage' in self.descriptor
-            return action in {'plan', 'settings', 'save_settings', 'run_defaults', 'run_choices'}
+            journey = {'journey_plan'} if 'journey' in self.descriptor else set()
+            return action in {'plan', 'settings', 'save_settings', 'run_defaults', 'run_choices', *journey}
         declared = self.descriptor.get('adapter_actions')
         return action in declared if declared is not None else action in {'plan', 'settings', 'save_settings', 'verification'}
 
@@ -84,6 +85,43 @@ class ProjectBridge:
         request._request_cancelled = cancelled
         return request
 
+    def earlier_command_directories(self):
+        """Earlier result roots holding command workspaces, keyed by a checkout-relative name prefix."""
+        from .test_storage import evidence_root
+        declared = [evidence_root(self.root, value) for value in self.descriptor.get('legacy_results', [])]
+        found = []
+        for folder in dict.fromkeys((*self.other_results_directories, *declared)):
+            if folder == self.results_directory:
+                continue
+            try:
+                folder = checked_writer(self.root, folder)
+            except ValueError:
+                continue
+            if folder.is_dir():
+                found.append((folder.relative_to(self.root).as_posix() + '/', folder))
+        return found
+
+    def delete_command_storage(self, directory, selections, cancelled):
+        """Route reviewed names to the result root they were listed from."""
+        from . import command_storage
+        if not isinstance(selections, dict) or set(selections) != {command_storage.GROUP}:
+            return command_storage.delete(self, directory, selections, cancelled)
+        names = selections[command_storage.GROUP]
+        if not isinstance(names, list) or not names or any(not isinstance(name, str) for name in names):
+            return command_storage.delete(self, directory, selections, cancelled)
+        routes = {directory: []}
+        earlier = self.earlier_command_directories()
+        for name in names:
+            prefix, folder = next(((p, f) for p, f in earlier if name.startswith(p)), ('', directory))
+            routes.setdefault(folder, []).append(name[len(prefix):])
+        removed, skipped = [], []
+        for folder, chosen in routes.items():
+            if chosen:
+                outcome = command_storage.delete(self, folder, {command_storage.GROUP: chosen}, cancelled)
+                removed += outcome['removed']
+                skipped += outcome['skipped']
+        return dict(removed=removed, skipped=skipped)
+
     def checked_results_directory(self):
         check_storage_registration(self)
         return checked_writer(self.root, self.results_directory)
@@ -98,7 +136,7 @@ class ProjectBridge:
         else:
             maintenance = action in {'storage_maintenance', 'run_storage_maintenance'} or (
                 action == 'delete_storage' and 'commands' in self.descriptor)
-            row, descriptor = self.registry.resolve(self.key, trusted=True, reviewed=maintenance)
+            row, descriptor = self.registry.resolve(self.key, trusted=True, storage=maintenance)
             if (row['root'] != str(self.root) or descriptor != self.descriptor
                     or maintenance and row['descriptor'] != self.row['descriptor']):
                 raise ValueError('Adapter registration changed; select this project again.')
@@ -109,9 +147,13 @@ class ProjectBridge:
                 from . import command_storage
                 directory = checked_writer(self.root, self.results_directory)
                 if action == 'storage_inventory':
-                    return command_storage.inventory(self, directory, cancelled)
+                    rows = command_storage.inventory(self, directory, cancelled)
+                    for prefix, earlier in self.earlier_command_directories():
+                        rows += [dict(row, name=prefix + row['name'])
+                                 for row in command_storage.inventory(self, earlier, cancelled)]
+                    return rows
                 if action == 'delete_storage':
-                    return command_storage.delete(self, directory, values.get('selections'), cancelled)
+                    return self.delete_command_storage(directory, values.get('selections'), cancelled)
                 return command_storage.maintain(self, directory, values.get('run'), cancelled)
             from .command_project import call
             return call(self.root, descriptor, action, values, cancelled, output_root=self.results_directory,
@@ -151,8 +193,10 @@ class ProjectBridge:
         # The GUI's running checkout is unrelated to that installation authority.
         if action not in {'tooling_status', 'tooling_update'}:
             request['manager_checkout'] = str(self.runner_directory)
-        if action in {'run_storage_maintenance', 'storage_inventory', 'delete_storage'}:
+        if preparing or action in {'run_storage_maintenance', 'storage_inventory', 'delete_storage'}:
+            # Adapters that run Manager helpers use this instead of guessing a venv.
             request['manager_python'] = self.interpreter if not getattr(sys, 'frozen', False) else None
+        if action in {'run_storage_maintenance', 'storage_inventory', 'delete_storage'}:
             request['results_directory'] = str(checked_writer(self.root, self.results_directory))
         payload = json.dumps(request)
         from .credentials import reject_secrets
@@ -195,11 +239,29 @@ class ProjectBridge:
                              and operation in row['operations'] for row in self.test_suites):
             raise ValueError('Unsupported test suite for this operation and platform.')
         from dataclasses import replace
-        plan = Plan.from_data(self.call('plan', operation=operation, target=platform, backend=backend, timeout=600, **values))
+        from . import test_route
+        gates = None
+        if test_route.serves(self.descriptor, operation, platform):
+            # The Manager serves the declared test route itself; no adapter is called.
+            plan = test_route.test_plan(self, operation, platform, backend, values,
+                                        getattr(self, '_request_cancelled', lambda: False))
+        else:
+            plan = Plan.from_data(self.call('plan', operation=operation, target=platform, backend=backend, timeout=600, **values))
+            if test_route.gates(self.descriptor, operation):
+                try:
+                    plan, gates = self._with_test_gates(plan)
+                except BaseException:
+                    if 'commands' in self.descriptor:
+                        # The command workspace is fresh and has no storage receipt yet.
+                        import shutil
+                        shutil.rmtree(plan.workspace, ignore_errors=True)
+                    raise
         identity = dict(api=1, project_id=self.descriptor['project_id'],
                         descriptor_sha256=self.row['descriptor'], checkout=str(self.root), platform=platform)
         if suite:
             identity['test_suite'] = suite
+        if gates:
+            identity['test_gates'] = gates
         plan = replace(plan, adapter=identity)
         if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
             from .command_storage import record_preparation
@@ -224,8 +286,20 @@ class ProjectBridge:
         validate_plan(plan, intent)
         if plan.project != self.descriptor['name']:
             raise ValueError('Prepared journey belongs to a different project.')
-        return replace(plan, adapter=dict(api=1, project_id=self.descriptor['project_id'],
-            descriptor_sha256=self.row['descriptor'], checkout=str(self.root)))
+        identity = dict(api=1, project_id=self.descriptor['project_id'],
+                        descriptor_sha256=self.row['descriptor'], checkout=str(self.root))
+        if (self.descriptor.get('test_route') or {}).get('journeys'):
+            plan, identity['test_gates'] = self._with_test_gates(plan)
+            validate_plan(plan, intent)
+        plan = replace(plan, adapter=identity)
+        if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
+            from .command_storage import record_preparation
+            record_preparation(self, plan)
+        return plan
+
+    def _with_test_gates(self, plan):
+        from .test_route import with_gates
+        return with_gates(self, plan, getattr(self, '_request_cancelled', lambda: False))
 
     def normalize_run_overrides(self, options):
         if 'run_overrides' in options:

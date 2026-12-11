@@ -93,6 +93,24 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertTrue(all((out / name).is_file() for name in ['plan.json', 'result.json', 'compile.log']))
         self.assertFalse(any(Path(row['path']).is_relative_to(first) for row in self.cli('storage')['entries']))
 
+    def test_earlier_result_root_workspaces_stay_listed_and_removable_after_a_layout_move(self):
+        first = self.start()[0]
+        for _ in range(3):
+            self.start()
+        earlier = self.bridge.results_directory
+        self.data.update(results='tmp/build-manager/runs', legacy_results=['tmp/test-results/build-manager'])
+        self.descriptor.write_text(json.dumps(self.data))
+        # Storage accepts the changed descriptor without trusting it again.
+        selected = first / 'source/build/example'
+        with self.age():
+            row = next(row for row in self.cli('storage')['entries'] if row['path'] == str(selected))
+            self.assertEqual(row['name'], earlier.relative_to(self.root).as_posix() + '/'
+                             + selected.relative_to(earlier).as_posix())
+            result = self.cli('storage', '--delete', row['group'] + '=' + row['name'], '--confirm')
+        self.assertEqual(result['removed'], [str(selected)])
+        self.assertTrue((first / 'mobile-project-123').is_dir())
+        self.assertTrue((first / 'artifacts/product.zip').is_file())
+
     def test_confirmed_menu_selection_deletes_only_the_named_cache(self):
         workspace, output, _ = self.start()
         for _ in range(3):

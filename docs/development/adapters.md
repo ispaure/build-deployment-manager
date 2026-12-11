@@ -90,10 +90,13 @@ chosen disposable locations. See [storage management](storage-management.md).
 
 ### Test evidence folders
 
+Put new runs in `tmp/build-manager/runs` and other evidence in `tmp/evidence`;
+see the [checkout folder layout](project-integration.md#checkout-folder-layout).
+
 The storage dialog lists saved runs in the descriptor's `results` directory and
 the [registered results layout](project-integration.md#preserve-history-when-changing-a-result-directory).
-Projects can declare a `test_evidence` list of checkout-relative folders to
-include older saved runs, loose logs, screenshots or recordings, and
+Projects can declare a `test_evidence` list of checkout-relative folders, such
+as `tmp/evidence`, to include older saved runs, loose logs, screenshots or recordings, and
 unstructured evidence folders. Declare only generated evidence folders. The
 manager inspects direct entries, requires matching plan and result records for
 runs, and refuses linked locations. A direct folder without run records is
@@ -241,8 +244,10 @@ verification actions explicitly. Missing interpreter and API errors are repairab
 
 Requests also include `settings_profile`, a private per-registration path under
 the manager configuration directory, and `manager_checkout`, the active manager
-source root. Adapters may use the profile path for local persistence and the
-checkout for dedicated-machine discovery. Adapters own legacy-profile migration
+source root. Plan, journey, verification and retained-delivery requests also
+carry `manager_python`, the Manager's interpreter, or `null` when it is frozen.
+Adapters may use the profile path for local persistence and the checkout for
+dedicated-machine discovery. Adapters own legacy-profile migration
 and must preserve explicit overrides. Requests also include `tools_directory`, a
 per-user cache path for the project ID (`~/Library/Caches/BuildDeploymentManager/tools/<project_id>`
 on macOS, `$XDG_CACHE_HOME` on Linux and `%LOCALAPPDATA%\Cache` on Windows).
@@ -270,6 +275,9 @@ combines them with search filtering. Hidden values are retained when saving.
 Use `build-manager add PATH`, `list`, `inspect REGISTRATION`,
 `select REGISTRATION`, `locate REGISTRATION PATH` and `remove REGISTRATION`.
 `trust REGISTRATION` remains a compatibility command; it is no longer required.
+Runs, `set-results-layout`, storage maintenance and evidence cleanup accept
+descriptor changes made after registration. They still check the project ID
+and checkout-relative result paths, and storage refuses an untrusted registration.
 `build-manager plan --project REGISTRATION --operation OP --target TARGET
 --backend BACKEND --output PLAN` provides headless parity. Run saved plans through
 `python -m build_manager`. GUI checkout switching is disabled while work is active;
@@ -518,7 +526,7 @@ an arbitrary supplied checkout instead of the declared pin, including requests
 from older managers. Never pull or reset a developer checkout for repair.
 
 `ManagerAPI.tooling_status(project)` and `update_tooling(project, confirmed=True)`
-validate the optional protocol. The CLI and **More → Project tooling…** expose
+validate the optional protocol. The CLI and **Project settings… → Project tooling…** expose
 the same route. Existing adapters and command-only projects require no changes;
 unsupported actions fail without invoking a guessed installer. When the configured
 project interpreter is absent, only these declared tooling actions may use the

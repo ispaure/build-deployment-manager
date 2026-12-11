@@ -140,8 +140,9 @@ class PlayClient:
             uploaded = self.call('POST', f'/edits/{edit}/bundles', data=bundle.read_bytes(),
                                  upload=True, timeout=1800)
             code = str(uploaded['versionCode'])
-            release = {'versionCodes': [code], 'status': 'completed',
-                       'releaseNotes': [{'language': language, 'text': notes[:500]}]}
+            release = {'versionCodes': [code], 'status': 'completed'}
+            if notes:
+                release['releaseNotes'] = [{'language': language, 'text': notes[:500]}]
             try:
                 self.call('PUT', f'/edits/{edit}/tracks/{track}', body={'track': track, 'releases': [release]})
             except PlayError as error:
@@ -236,7 +237,9 @@ def main(argv=None):
         else:
             command.add_argument('--service-account', type=Path, default=SERVICE_ACCOUNT)
         if name == 'upload':
-            command.add_argument('--notes', required=True)
+            notes = command.add_mutually_exclusive_group(required=True)
+            notes.add_argument('--notes')
+            notes.add_argument('--notes-file', type=Path, help='Release notes in a file; may be empty')
             command.add_argument('--track', default='internal')
     args = parser.parse_args(argv)
     try:
@@ -249,7 +252,8 @@ def main(argv=None):
                       'tracks': {t['track']: [r.get('versionCodes') for r in t.get('releases', [])]
                                  for t in client.tracks()}}
         else:
-            result = client.upload(args.aab, notes=args.notes, track=args.track)
+            notes = args.notes if args.notes is not None else args.notes_file.read_text(encoding='utf-8').strip()
+            result = client.upload(args.aab, notes=notes, track=args.track)
         print(json.dumps(result, indent=2))
         if result.get('status') == 'draft':
             print('Play saved a draft: finish app setup in Play Console and roll this release out once; '

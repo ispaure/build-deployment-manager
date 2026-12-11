@@ -237,6 +237,11 @@ class FitMapView(QGraphicsView):
                 self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
                 self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             self.resetTransform(); self.scale(scale, scale)
+            if not self.fit_mode:
+                # Too large to fit readably: open at the workflow's start, not
+                # centred with the first cards cut off at the left edge.
+                self.horizontalScrollBar().setValue(self.horizontalScrollBar().minimum())
+                self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
             self._fitted = (rect, self.viewport().size())
             self.scale_changed.emit(scale)
         elif self.fit_mode:

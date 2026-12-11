@@ -17,7 +17,7 @@ Keep a project-owned test root. Use `unit`, `contracts`, `integration`, `ui`,
 `native` and `acceptance` to describe test kinds; existing folders can map to
 those kinds without moving their files.
 Fixtures belong alongside the narrowest owning group. Keep raw reports, logs,
-screenshots and temporary packages in the project’s ignored run-evidence directory. For Manager-owned runs use `tmp/test-results/<run-id>/`.
+screenshots and temporary packages in the project’s ignored run-evidence directory. Manager runs write to `tmp/build-manager/runs/`; keep other evidence in `tmp/evidence/<run-id>/`. See the [checkout folder layout](project-integration.md#checkout-folder-layout).
 Use stable suite IDs such as `portable.contracts`, `desktop.ui`, `android.native`,
 `ios.native`, `blender.integration` and `release.acceptance`. Case IDs come from
 JUnit classname/name; parameterized cases need distinct names. A suite ID cannot
@@ -49,6 +49,12 @@ No suite selected preserves the adapter's full declared-suite behavior. Old
 descriptors remain supported. Presets may declare a `suite` ID as well as platform,
 operation and backend. Descriptor updates retain registration-based authorization; validation and identity checks still apply.
 
+With the [Manager test route](test-manifests.md#manager-test-route), the Manager
+handles selection for the route operation: the selected suite ID is used as a
+`build-tests.json` group, so each selectable suite lists its own ID in `groups`.
+Command projects may declare `test_suites` only together with `test_route`, and
+only for the route operation.
+
 ## Execution stages and source validation
 
 Projects using smoke/regression/extended scopes declare their checker through the
@@ -59,8 +65,14 @@ project/shared enum, with a module default and explicit class/method overrides w
 needed. Descriptor `tier` continues to describe a suite's test kind; `TestStage`
 describes when its cases run. The manager consumes the checker and smoke arguments
 through phase dependencies, without importing the enum or test modules.
+The same phases can run as a project's Test operation and ahead of chosen build
+operations through the [Manager test route](test-manifests.md#manager-test-route).
 
 ## Plans and evidence
+
+The [Manager test route](test-manifests.md#manager-test-route) applies these rules
+for a declared runner: fresh JUnit and JSON paths per phase, typed artifacts and
+the checker's `test_files`. Adapters that build their own plans follow them directly.
 
 Declare independently actionable suites as stable Phase IDs, with `kind='test'`,
 bounded timeout, explicit prerequisites, required status, isolated project command,

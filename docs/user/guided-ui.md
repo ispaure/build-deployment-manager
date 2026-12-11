@@ -1,34 +1,105 @@
 # Guided UI
 
+## Home
+
+The window opens on **Home**. The left list shows every registered project with
+its last saved run, or **Running now** while one of its runs is working; the dot
+is blue while running, green after a completed run, amber when a run needs
+approval or was cancelled, red after a failure and grey before the first run.
+Select a project to see its checkout path, a **Latest run** card (outcome, when,
+how long, and how many runs completed in the last 30 days), its **Open runs** and
+its **Run history**.
+**New run…** offers **Custom run**, which starts from the project's defaults,
+and the project's saved presets. Each run opens in a window of its own; asking
+again for an untouched run brings its window back. Double-click the project for a
+custom run. Double-click a saved run to read its results in its own window. A run still in progress, including
+one started from the CLI, shows **● Live** and updates as that process saves its
+progress; viewing never takes the run's locks, so it cannot slow or block it.
+History lists each run's preset; filter by it beside the search. Click a column
+heading to sort; newest runs come first. Right-click a
+run to open it, show its folder, or **Clean up this run…**, which opens storage
+cleanup with that run selected; pinned, held and active runs are kept.
+**Clean up…** opens the same cleanup for the whole project.
+
+**Disk space…** shows what the project takes on disk: **Git history**, **Saved
+runs**, **Other tmp files** and **Checkout files**, with each share. Switch between the
+**Radial** view (rings of nested folders) and the **Treemap** view with the icons
+at the top right;
+double-click an item to look inside, and **↑ Up** to go back. It opens on
+**Everything**: the checkout together with what the project uses outside it,
+namely its tools cache and the iOS simulators and Android emulators that all
+projects on this Mac share. Choose **In the checkout** or **Outside the checkout**
+to see one side. Items are listed largest first; click a column heading to sort
+another way. Measuring only reads, and does not follow links.
+**Project settings…** and **Add project…** are there too. If a checkout cannot be
+read, **Locate checkout…** appears.
+
+
 ## Run tabs and project controls
 
-Each run tab has its own project picker, **Project settings…**, **More** and
-**?** for searchable Help. Hover over a project name to see the checkout path.
+Above the run tabs, a Manager row holds what applies to every project:
+**Add project…**, **Manager settings…** and **?** for searchable Help. A run
+window works on one project and is titled by the project and its preset, for
+example **Logistics (Full Testing, Release and Build)**, or **(Custom run)**.
+Project settings and the project's **⋯** menu are on Home.
 Use **+** to open another run for the same or a different project. Drag a tab
 out to detach it and use **Dock to Main Window** to return it. The main window
 keeps one tab attached. Busy tabs keep their selected project until work and
-cleanup finish. Closing the app offers to cancel active work.
+cleanup finish.
 
-Under **More**, add, locate or remove a registration, open **Accounts…** or
-**Test machines…** (both pages of Manager settings), or open
-[storage review](workflows.md#manage-build-storage).
-**Check connections and settings…** prepares a plan you can inspect before
-running verification. **Project tooling…** appears for projects that support it.
-**Manager settings…** holds what every project shares: text size and local test
-worker limits, accounts and keys, test machines and physical test devices.
-Projects pick accounts, machines and devices from these lists.
+### Closing a run window or quitting
+
+Nothing is lost without asking. An untouched draft closes straight away. A
+draft with choices in it (platforms or destinations ticked, an edited preset or
+a reviewed plan) asks **Discard** or **Keep editing**. Closing the window of a
+run that is going does not stop it: the run continues, stays under **Open runs**
+on Home, and double-clicking it there brings its window back; once it ends, the
+window closes and the run is in Run history. A finished run's window just closes.
+
+Runs are separate processes, like runs started from the CLI, so they can outlive
+the Manager. Quitting while runs are going offers **Quit and keep running** (the
+default), **Stop runs and quit** or **Don't quit**. Runs left going show as
+**● Live** in Run history when you open the Manager again. A plan being prepared
+runs inside the Manager, so quitting cancels it.
+
+In **Project settings…**, the sidebar is the only navigation: a heading such as
+**Delivery** opens its first page. Grey italic text under a field describes it;
+**Source** says where the value comes from, and **Reset** appears only when the
+value overrides an inherited one. **Project settings…** also holds the project's maintenance buttons, shown only
+for projects that support them. **Test connections…** prepares a read-only plan
+in the tab that checks the saved keys and logins reach App Store Connect,
+Firebase, Google Play and GitHub; nothing is built or uploaded. Use it after
+changing an account and before a release. **Project tooling…** checks or repairs
+the project's own interpreters and pinned tools. Both wait until unsaved edits
+are saved or cancelled.
+
+On Home, the **⋯** beside **Project settings…** holds **Locate moved checkout…**
+and **Remove from this list…**; removing keeps the folder, settings and saved
+results. [Storage review](workflows.md#manage-build-storage) is **Clean up…**
+beside the run history.
+
+**Manager settings…** (⌘, on macOS) holds what every project shares: text size
+and local test worker limits, accounts and keys, test machines and physical test
+devices. Its arrow opens a page directly. Projects pick accounts, machines and
+devices from these lists. **Manager diagnostics…** in the same menu lists reports
+from earlier Manager sessions; a notice appears beside **Add project…** only when
+one of them recorded an actual error.
 
 ## Choose work
 
-| Work type | What it prepares |
+The tabs decide what the run does; there is no separate work type to pick.
+Selecting a destination in **Delivery** makes the run a delivery: it runs the
+selected platforms' checks, then packages and delivers. Without destinations,
+**What to run** on the **Platforms** tab chooses:
+
+| What to run | What it prepares |
 | --- | --- |
-| **Run checks** | Tests or checks for the chosen platforms. Operation-specific suites are shown when the project offers them. |
+| **Checks and tests** | Tests or checks for the chosen platforms. Operation-specific suites are shown when the project offers them. |
 | **Build only** | A declared Build operation that produces artifacts without tests or delivery. |
-| **Prepare and deliver** | A project-defined workflow with selected destinations, their required checks and package steps. |
 | **Project operation** | The project's named operations and backends, including Package where offered. Package can have its own gates. |
 
-Start with a **Preset** or choose **Custom run**. A preset supplies the work
-type. Select **Override work type** to change it for this draft. The Manager
+Start with a **Preset** or choose **Custom run**; change a preset's run by
+editing its tabs. Preset names cannot contain "&"; write "and". The Manager
 remembers the last choices per checkout. Changes to the draft are **Overrides
 for this run** until you explicitly save them in the preset menu.
 
@@ -44,14 +115,22 @@ given when you review a plan or a saved action.
 
 - **Source** selects **Current files**, **Latest commit**, or a **Specific commit, branch or tag**. Current files may include edits if the operation supports them. Latest commit selects HEAD and excludes working-tree edits. The project checks source policy during preparation.
 - **Platforms** sets the platforms and execution locations. Projects with an integrated workflow can offer multiple platforms. Other operations use one target and backend. Resolve unavailable choices explicitly.
-- **Delivery** groups destinations and shows fields for selected recipients. Deselecting a destination excludes its inputs from this run. Add any required platform shown for a selected destination.
-- **Options** holds applicable per-run values such as a focused test pattern, build number override or release identifier. Persistent defaults belong in **Project settings…**.
+- **Delivery** groups destinations under headings and shows fields for selected recipients. Each destination keeps a one-sentence description; hover over it for the full text. Settings that still hold their saved value (from the project or the preset) fold into one **Saved settings** line. Select **Change…** to edit them; a changed value stays visible. Per-run text, such as the message for testers, is always shown. Deselecting a destination excludes its inputs from this run. Add any required platform shown for a selected destination.
+- **Options** holds applicable per-run values such as a focused test pattern, build number override or release identifier. Opening it shows the next build numbers the project would reserve. Persistent defaults belong in **Project settings…**.
+
+**Source**, **Platforms**, **Delivery** and **Options** stay at the top while their page scrolls.
 
 The overview shows proposed work. Select a card to open its matching input.
 Hover over a card, or focus it by keyboard, to trace prerequisites and downstream
 work. Use **View** to change orientation or enable **Follow mouse**, and **Fit**
 or zoom to inspect a dense map. Requirement buttons open the relevant input.
 **Next: review plan** resolves the exact commands and dependencies.
+
+If the plan cannot be prepared, a window opens with the error and its full
+traceback. **Copy diagnostics…** prepares a redacted report. The same window
+appears when a run cannot start, a saved run cannot be read or a result cannot
+be verified. Failing tests are not shown this way: they stay in **Progress and
+results**.
 
 ## Review plan
 
@@ -67,6 +146,27 @@ review. Resolve any preparation error before starting. When ready, choose
 button authorizes in [execution and review](workflows.md#execution-and-review).
 
 ## Progress and results
+
+The header leads with the outcome: a coloured badge (**Running**, **Passed**,
+**Failed**, **Needs approval**, **Check outcome**, **Cancelled**) beside the step
+counts and active time. A saved run also shows its name and local start time.
+When a run ends with a failure, its first failed step opens in the side pane.
+**Run details** expands the source, execution hosts and destinations that ran.
+
+The left pane opens on **List**: workflow cards with their steps, each with its
+state and time. **Map** shows the same steps as the dependency map, and
+selection carries over between the two. **Next failure** (or the F key) jumps to
+the next failed step. When a step fails because of a test, **Summary** names the
+failing test and shows its full traceback. **Tests** lists failed and erroring
+tests first and opens the first one with its traceback.
+
+The footer offers one filled next step, such as **View problems** or **Review
+and continue this run…**. **Open results folder…** appears there when it is the
+next step; otherwise it is in **More**, with **Prepare delivery from saved
+run…** where the project offers it.
+
+Select **Summary**, **Tests**, **Logs** or **Artifacts** above the side pane to
+switch evidence for the selected card or step.
 
 | View | What to check |
 | --- | --- |
@@ -88,9 +188,9 @@ the original failure and recovery evidence.
 
 ## Project History
 
-Open **Project History**, select a saved run and choose **View selected run**.
-The saved result opens in its own tab. Use **Back to current run** to return to
-the draft or current result. Use **Open saved result file…** if the evidence is
+On **Home**, select the project and open a run from **Run history**. The saved
+result opens in its own window, so the current run is never replaced. Opened
+results keep each test's time and its failure message or traceback. Use **Open saved result file…** if the evidence is
 outside the listed result folders. Reading evidence does not resume a run.
 Continuation, retained-input delivery and device retries each have their own
 review action when the project and saved evidence support them.
@@ -98,8 +198,8 @@ review action when the project and saved evidence support them.
 ## Project settings
 
 **Project settings…** applies to the selected checkout. Use **Run defaults** for
-defaults, **Environments & tools** for runtimes and hosts, **Builds & signing**
-for version and signing inputs, **Delivery** for providers, and **Advanced** for
+general run defaults (shown only when a project has any), **Environments & tools** for runtimes and hosts, **Builds & signing**
+for version and signing inputs, **Delivery** for each provider's account choice and project defaults, and **Advanced** for
 other project fields. Search matches section names as well as fields. **Show
 value sources** identifies where an effective value comes from. Where offered,
 resetting an override previews the inherited value and applies it on **Save**.

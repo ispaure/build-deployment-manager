@@ -189,6 +189,9 @@ or delivery support.
 ## Grouped destinations and explicit recipients
 
 Destination metadata may declare a display `category` and a `recipient_field`.
+The recipient list comes from the shared device catalog of the destination's
+single `ios` or `android` platform, or of its explicit `device_platform` when it
+validates on another platform, as command journeys do on `host`.
 The latter names a `run_fields` entry with kind `multiselect` applicable to that
 destination. Values remain text in the API: a JSON array of up to 50 distinct
 stable IDs. The GUI offers checkboxes and explicit ID entry, never automatic

@@ -200,7 +200,7 @@ class BlockerCardTests(unittest.TestCase):
         view = self.panel.run_view.results_workspace
         # The recorded 129px details bound is a pane contract. Combining it
         # with independent ancestor pressure can exceed the native tree minimum.
-        pane = view.sidebar_splitter.widget(1)
+        pane = view.details_panel
         pane.setParent(None)
         self.addCleanup(pane.close)
         pane.setFixedHeight(129)
@@ -220,7 +220,9 @@ class BlockerCardTests(unittest.TestCase):
     def check_inspector_captions_visible(self):
         view = self.panel.run_view.results_workspace
         self.assertEqual(view.scope_label.accessibleName(), 'Evidence scope')
-        for caption in (view.selection_heading, view.scope_label):
+        # The heading names the selection; the scope caption is no longer shown.
+        self.assertTrue(view.scope_label.isHidden())
+        for caption in (view.selection_heading,):
             self.assertTrue(caption.isVisible())
             self.assertTrue(caption.text())
             self.assertGreater(caption.width(), 0)
@@ -250,7 +252,8 @@ class BlockerCardTests(unittest.TestCase):
                 pane.resize(width, 900)
                 for _ in range(8): self.app.processEvents()
                 self.assertEqual(pane.width(), width)
-                for caption in (view.selection_heading, view.scope_label):
+                self.assertTrue(view.scope_label.isHidden())
+                for caption in (view.selection_heading,):
                     self.assertTrue(caption.isVisible())
                     self.assertGreater(caption.width(), 0)
                     self.assertGreaterEqual(caption.height(), caption.heightForWidth(caption.width()))
@@ -281,7 +284,8 @@ class BlockerCardTests(unittest.TestCase):
                 self.assertEqual(view.blocker.text(), 'View blocking step')
                 self.assertGreaterEqual(view.blocker.width(), view.blocker.minimumSizeHint().width())
                 self.assertGreaterEqual(view.blocker.height(), view.blocker.minimumSizeHint().height())
-                for control in (view.selection_heading, view.scope_label, view.blocker):
+                self.assertTrue(view.scope_label.isHidden())
+                for control in (view.selection_heading, view.blocker):
                     self.assertTrue(control.isVisible())
                     if control is not view.blocker:
                         self.assertTrue(control.text())

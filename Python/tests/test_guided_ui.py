@@ -44,7 +44,7 @@ class GuidedUITests(unittest.TestCase):
         project=fixtures.OtherProject(self.root)
         project.row=dict(trusted=True,selections={})
         with patch('build_manager.app.ProjectBridge',return_value=project):
-            window=ManagerWindow(Registry());self.addCleanup(window.close);window.show();self.app.processEvents()
+            window=ManagerWindow(Registry());self.addCleanup(window.close);window.show_runs();window.show();self.app.processEvents()
             retired=window.panel
             self.assertTrue(retired.isVisible())
             window.projects.setCurrentIndex(1)
@@ -138,10 +138,13 @@ class GuidedUITests(unittest.TestCase):
         self.assertEqual(self.finish(panel)['status'], 'failed')
         view = panel.run_view
         self.assertEqual(view.tests.topLevelItemCount(), 3)
-        self.assertIn('1 skipped', view.test_summary.text())
+        self.assertIn('1 skipped', view.test_results.result_counts.text())
+        def case(name):
+            return next(view.tests.topLevelItem(i) for i in range(view.tests.topLevelItemCount())
+                        if view.tests.topLevelItem(i).text(0) == name)
         view.filter.setCurrentText('Problems')
-        self.assertTrue(view.tests.topLevelItem(0).isHidden())
-        broken = view.tests.topLevelItem(1)
+        self.assertTrue(case('okay').isHidden())
+        broken = case('broken')
         self.assertFalse(broken.isHidden())
         self.assertEqual(broken.text(2), '1.25s')
         view.tests.setCurrentItem(broken)
@@ -155,6 +158,13 @@ class GuidedUITests(unittest.TestCase):
         self.assertIsNone(panel.plan)
         self.assertFalse(panel.start.isEnabled())
         self.assertEqual(view.tests.topLevelItemCount(), 3)
+        # A reopened saved run keeps each case's time and its failure text.
+        view.filter.setCurrentIndex(0)
+        view.search.clear()
+        broken = case('broken')
+        self.assertEqual(broken.text(2), '1.25s')
+        view.tests.setCurrentItem(broken)
+        self.assertIn('expected green', view.test_detail.toPlainText())
         self.assertTrue(panel.continue_run.isEnabled())
 
     def test_running_steps_have_independent_clocks(self):

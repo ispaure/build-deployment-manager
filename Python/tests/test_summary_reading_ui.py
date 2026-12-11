@@ -104,7 +104,9 @@ class SummaryReadingTests(unittest.TestCase):
         self.assertIs(self.view.tabs.currentWidget(), self.view.test_results)
         self.assertEqual(self.view.tests.currentItem().text(0), 'broken')
         self.assertIn('Expected success', self.view.test_detail.toPlainText())
-        self.view.tests.setCurrentItem(self.view.tests.topLevelItem(2))
+        # Failures lead the list: broken, later, then passed.
+        self.assertEqual([self.view.tests.topLevelItem(i).text(0) for i in range(3)], ['broken', 'later', 'passed'])
+        self.view.tests.setCurrentItem(self.view.tests.topLevelItem(1))
         requests = []
         self.view.diagnostics_requested.connect(requests.append)
         self.view.test_results.copy_case.click()
@@ -158,12 +160,13 @@ class SummaryReadingTests(unittest.TestCase):
         self.assertFalse(self.view.timings.isColumnHidden(5))
         self.assertEqual(self.view.tests.header().visualIndex(5), 2)
         self.assertEqual([self.view.tests.topLevelItem(i).text(5) for i in range(4)],
-                         ['Smoke','Regression','Extended','Unspecified'])
-        self.assertEqual(self.view.timings.topLevelItem(0).text(5), 'Smoke')
+                         ['Regression','Smoke','Extended','Unspecified'])
+        # Equal durations keep the list order, which leads with failures.
+        self.assertEqual(self.view.timings.topLevelItem(0).text(5), 'Regression')
         self.view.stage_filter.setCurrentText('Smoke')
         self.view.filter.setCurrentText('Passed')
         self.assertEqual([self.view.tests.topLevelItem(i).isHidden() for i in range(4)],
-                         [False,True,True,True])
+                         [True,False,True,True])
         self.assertEqual(self.view.test_matches.text(), '1 / 4 shown')
         self.view.search.setText('absent')
         self.assertEqual(self.view.test_matches.text(), '0 / 4 shown')
@@ -176,7 +179,7 @@ class SummaryReadingTests(unittest.TestCase):
         self.assertEqual(self.view.test_detail.toPlainText(), '')
         self.view.show_problems()
         self.assertEqual(self.view.stage_filter.currentText(), 'All stages')
-        self.assertFalse(self.view.tests.topLevelItem(1).isHidden())
+        self.assertFalse(self.view.tests.topLevelItem(0).isHidden())
 
     def test_stage_only_updates_refresh_and_legacy_scope_hides_controls(self):
         case = dict(name='startup', classname='Fixture', suite='Checks', status='passed',

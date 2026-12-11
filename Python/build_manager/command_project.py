@@ -75,12 +75,36 @@ def normalize(descriptor):
     reject_secrets(spec)
     from .command_settings import entries
     entries(descriptor)
-    if any(key in descriptor for key in ('bridge', 'interpreter', 'journey', 'test_suites', 'run_fields')):
-        raise ValueError('Command projects cannot also declare a custom adapter or selectable suites/fields.')
+    if any(key in descriptor for key in ('bridge', 'interpreter')):
+        raise ValueError('Command projects cannot also declare a custom adapter.')
+    if 'run_fields' in descriptor and 'journey' not in descriptor:
+        raise ValueError('Command projects derive run fields from their journey; remove run_fields.')
+    if 'test_suites' in descriptor and 'test_route' not in descriptor:
+        raise ValueError('Command projects declare selectable suites only with a test_route.')
     expected = dict(platforms=['host'], operations=list(operations), backends={'host': ['Local']})
+    result = dict(descriptor)
+    if 'test_route' in descriptor:
+        from .test_route import validate
+        route = validate(descriptor, expected, command_operations=operations)
+        expected['operations'].append(route['operation'])
+        result['test_route'] = route
+        from .test_results import validate_suites
+        validate_suites(descriptor.get('test_suites', []), expected)
+        if any(set(row['operations']) != {route['operation']} for row in descriptor.get('test_suites', [])):
+            raise ValueError('Command project suites are selectable only for the test_route operation.')
     if 'capabilities' in descriptor and descriptor['capabilities'] != expected:
         raise ValueError('Command capabilities are derived from operations; remove conflicting capabilities.')
-    return dict(descriptor, capabilities=expected)
+    if 'journey' in descriptor:
+        from .command_journey import derive
+        from .journeys import validate_capability
+        from .run_fields import validate_fields
+        journey, fields = derive(descriptor, operations, result.get('test_route'))
+        if 'run_fields' in descriptor and descriptor['run_fields'] != fields:
+            raise ValueError('Command projects derive run fields from their journey; remove run_fields.')
+        validate_capability(journey, expected)
+        validate_fields(fields, expected, journey)
+        result.update(journey=journey, run_fields=fields)
+    return dict(result, capabilities=expected)
 
 
 def inventory(root, names, *, public_only=True):
@@ -108,59 +132,88 @@ def inventory(root, names, *, public_only=True):
     return files
 
 
+def copy_snapshot(root, files, snapshot, cancelled=lambda: False):
+    """Copy an inventory into a fresh snapshot; hashes describe the copied bytes."""
+    from commonUtils.runtime.streams import file_sha256
+    hashes = {}
+    for name, path in files.items():
+        if cancelled():
+            raise ValueError('Project request cancelled.')
+        # Recheck immediately before copying.
+        inventory(root, [name])
+        target = snapshot / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        hashes[name] = file_sha256(target)
+    return hashes
+
+
+def prepare_workspace(root, descriptor, output_root, cancelled=lambda: False):
+    """Capture the declared source into a fresh workspace; return its paths, identity and settings."""
+    root = Path(root).resolve()
+    files = inventory(root, descriptor['commands']['source'])
+    from .test_storage import layout_roots, prepare_writer
+    if output_root is None:
+        output_root, = layout_roots(root, descriptor, None)
+    prepare_writer(root, output_root)
+    workspace = output_root / ('prepared-' + uuid4().hex)
+    snapshot, artifact_directory = workspace / 'source', workspace / 'artifacts'
+    snapshot.mkdir(parents=True)
+    artifact_directory.mkdir()
+    try:
+        hashes = copy_snapshot(root, files, snapshot, cancelled)
+        identity = {'files_sha256': hashes, 'selection': 'captured working-tree',
+            'commands_sha256': hashlib.sha256(json.dumps(descriptor['commands'], sort_keys=True).encode()).hexdigest()}
+        return workspace, snapshot, artifact_directory, identity
+    except BaseException:
+        shutil.rmtree(workspace)
+        raise
+
+
+def command_phases(root, descriptor, operation, snapshot, artifact_directory, environment):
+    """Expand one declared operation's steps against a captured snapshot."""
+    def expand(text):
+        return text.replace('{source}', str(snapshot)).replace('{output}', str(artifact_directory)).replace('{project}', str(root))
+    phases = []
+    for row in descriptor['commands']['operations'][operation]:
+        cwd = snapshot / row.get('cwd', '.')
+        if not cwd.is_dir():
+            raise ValueError('Command working directory is absent from captured source.')
+        artifacts = tuple(str(artifact_directory / p) for p in row.get('artifacts', []))
+        phases.append(Phase(**dict(row, argv=tuple(expand(v) for v in row['argv']), cwd=str(cwd),
+            environment={'PYTHONPATH': '', 'PYTHONHOME': '', **environment,
+                         **{k: expand(v) for k, v in row.get('environment', {}).items()}},
+            artifacts=artifacts, artifact_types={str(artifact_directory / k): v for k, v in row.get('artifact_types', {}).items()})))
+    return phases
+
+
+def settings_identity(identity, settings):
+    if settings:
+        identity['settings_sha256'] = hashlib.sha256(next(iter(settings.values())).encode()).hexdigest()
+
+
 def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=None, profile=None):
     allowed = {'operation', 'target', 'backend', 'revision', 'suite', 'pattern', 'release_tag', 'run_overrides', 'build_override'}
+    # Journey run fields (recipients, tester notes) only apply to deliveries.
+    journey_fields = {row['id'] for row in descriptor.get('run_fields', [])}
     if (set(values) - allowed or values.get('revision', 'working-tree') != 'working-tree'
-            or any(values.get(k) for k in ('suite', 'pattern', 'release_tag', 'run_overrides', 'build_override'))):
+            or set(values.get('run_overrides') or {}) - journey_fields
+            or any(values.get(k) for k in ('suite', 'pattern', 'release_tag', 'build_override'))):
         raise ValueError('Command projects support complete working-tree operations only.')
     operation = values.get('operation')
     if (values.get('target') != 'host' or values.get('backend') != 'Local'
             or operation not in descriptor['commands']['operations']):
         raise ValueError('Unsupported command operation/target/backend.')
     root = Path(root).resolve()
-    files = inventory(root, descriptor['commands']['source'])
-    from .test_storage import checked_writer, layout_roots
-    if output_root is None:
-        output_root, = layout_roots(root, descriptor, None)
-    checked_writer(root, output_root)
-    workspace = output_root / ('prepared-' + uuid4().hex)
-    snapshot, artifact_directory = workspace / 'source', workspace / 'artifacts'
-    snapshot.mkdir(parents=True)
-    artifact_directory.mkdir()
+    workspace, snapshot, artifact_directory, identity = prepare_workspace(root, descriptor, output_root, cancelled)
     try:
-        hashes = {}
-        for name, path in files.items():
-            if cancelled():
-                raise ValueError('Project request cancelled.')
-            # Recheck immediately before copying; snapshot hashes describe copied bytes.
-            inventory(root, [name])
-            target = snapshot / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-            from commonUtils.runtime.streams import file_sha256
-            hashes[name] = file_sha256(target)
         if 'command_storage' in descriptor:
             from .command_storage import check_fresh_scope
             check_fresh_scope(workspace, descriptor['command_storage'], operation)
         from .command_settings import environment as settings_environment
         settings = settings_environment(descriptor, profile)
-
-        def expand(text):
-            return text.replace('{source}', str(snapshot)).replace('{output}', str(artifact_directory)).replace('{project}', str(root))
-        phases = []
-        for row in descriptor['commands']['operations'][operation]:
-            cwd = snapshot / row.get('cwd', '.')
-            if not cwd.is_dir():
-                raise ValueError('Command working directory is absent from captured source.')
-            artifacts = tuple(str(artifact_directory / p) for p in row.get('artifacts', []))
-            phases.append(Phase(**dict(row, argv=tuple(expand(v) for v in row['argv']), cwd=str(cwd),
-                environment={'PYTHONPATH': '', 'PYTHONHOME': '', **settings,
-                             **{k: expand(v) for k, v in row.get('environment', {}).items()}},
-                artifacts=artifacts, artifact_types={str(artifact_directory / k): v for k, v in row.get('artifact_types', {}).items()})))
-        identity = {'files_sha256': hashes, 'selection': 'captured working-tree',
-            'commands_sha256': hashlib.sha256(json.dumps(descriptor['commands'], sort_keys=True).encode()).hexdigest()}
-        if settings:
-            identity['settings_sha256'] = hashlib.sha256(next(iter(settings.values())).encode()).hexdigest()
+        phases = command_phases(root, descriptor, operation, snapshot, artifact_directory, settings)
+        settings_identity(identity, settings)
         return Plan(descriptor['name'], operation, identity,
             tuple(phases), str(workspace), backend='Local', effect='build' if any(p.effect == 'build' for p in phases) else 'test')
     except BaseException:
@@ -173,6 +226,9 @@ def call(root, descriptor, action, values, cancelled=lambda: False, *, output_ro
         raise ValueError('Project request cancelled.')
     if action == 'plan':
         return make_plan(root, descriptor, values, cancelled, output_root=output_root, profile=profile).data()
+    if action == 'journey_plan' and 'journey' in descriptor:
+        from .command_journey import plan
+        return plan(root, descriptor, values, cancelled, output_root=output_root, profile=profile).data()
     from . import command_settings
     if action == 'settings':
         return command_settings.view(descriptor, profile)

@@ -37,6 +37,14 @@ def cache_directory():
     return base / 'BuildDeploymentManager'
 
 
+def validate_preset_name(name):
+    """1–100 characters and no "&": menus and buttons read it as a shortcut marker."""
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        raise ValueError('Enter a preset name of 1–100 characters.')
+    if '&' in name:
+        raise ValueError('Preset names cannot contain "&"; write "and" instead.')
+
+
 def project_tools_directory(project_id):
     """Return a project's private toolchain cache; worktrees of one project share it.
 
@@ -103,6 +111,9 @@ def read_project_descriptor(root):
     validate_capability(data.get('journey'), capabilities)
     from .run_fields import validate_fields
     validate_fields(data.get('run_fields', []), capabilities, data.get('journey'))
+    if 'test_route' in data:
+        from .test_route import validate as validate_test_route
+        data['test_route'] = validate_test_route(data, capabilities)
     if not (root/data['bridge']).resolve().is_relative_to(root):
         raise ValueError('Project bridge must remain inside its checkout.')
     return data, hashlib.sha256(raw).hexdigest()
@@ -230,23 +241,24 @@ class Registry:
         self.mutate(update)
 
     @staticmethod
-    def _require_reviewed(row, digest, key):
-        if row.get('trusted') is not True or row['descriptor'] != digest:
-            raise ValueError('Storage requires a reviewed registration for the current descriptor. '
+    def _require_trusted(row, key):
+        # Registration trust covers later descriptor updates, as it does for runs.
+        if row.get('trusted') is not True:
+            raise ValueError('Storage requires a trusted registration. '
                              f'Review it with build-manager inspect {key} before build-manager trust {key}.')
 
     def set_results_layout(self, key, layout):
-        """Select the run writer for one reviewed checkout, retaining both histories after cutover."""
+        """Select the run writer for one registered checkout, retaining both histories after cutover."""
         from .test_storage import checked_writer, layout_roots
         if layout not in ('tmp', 'descriptor'):
             raise ValueError('Choose the tmp or descriptor results layout.')
         def update(data):
             row = data['projects'][key]
             root = Path(row['root'])
-            descriptor, digest = read_project_descriptor(root)
+            descriptor, _ = read_project_descriptor(root)
             if descriptor['project_id'] != row['project_id']:
                 raise ValueError('Project identity changed; register the intended checkout.')
-            self._require_reviewed(row, digest, key)
+            self._require_trusted(row, key)
             directory = checked_writer(root, layout_roots(root, descriptor, layout)[0])
             if layout == 'tmp' or 'results_layout' in row:
                 row['results_layout'] = layout
@@ -292,8 +304,7 @@ class Registry:
     selections = save_selections  # Compatibility for ManagerAPI.registry callers.
 
     def save_preset(self, key, name, choices):
-        if not isinstance(name, str) or not name.strip() or len(name) > 100:
-            raise ValueError('Enter a preset name of 1–100 characters.')
+        validate_preset_name(name)
         self.validate_selections(choices)
         def update(data):
             data['projects'][key].setdefault('presets', {})[name.strip()] = dict(choices)
@@ -327,15 +338,21 @@ class Registry:
             raise ValueError('Select a unique registered project ID, name or checkout path.')
         return matches[0]
 
-    def resolve(self, key=None, *, trusted=False, reviewed=False):
+    def resolve(self, key=None, *, trusted=False, storage=False, reviewed=False):
+        """Return the registration and live descriptor.
+
+        storage refuses registrations that were never trusted. Descriptor
+        updates after trust are accepted, as for runs. reviewed is the former
+        name of storage and is kept for older callers.
+        """
         data = self.read()
         key = key or data.get('selected')
         row = dict(data['projects'][key])
         descriptor, descriptor_digest = read_project_descriptor(row['root'])
         if descriptor['project_id'] != row['project_id']:
             raise ValueError('Project identity changed; register the intended checkout.')
-        if reviewed:
-            self._require_reviewed(row, descriptor_digest, key)
+        if storage or reviewed:
+            self._require_trusted(row, key)
         # Registration authorizes this checkout, including older registrations
         # and descriptor updates. Inspection and identity checks still apply.
         row['trusted'] = True

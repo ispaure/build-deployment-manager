@@ -39,21 +39,45 @@ SETTING_SECTIONS = {
 }
 
 
+# Which service's page holds each account choice: the account itself lives in
+# Manager settings; a project only picks which one this service uses.
+ACCOUNT_CHOICES = {'auth.testflight_reference': 'testflight', 'auth.key_reference': 'testflight',
+                   'auth.google_play_reference': 'google-play', 'auth.github_reference': 'github',
+                   'auth.github_kind': 'github', 'auth.reference_status': 'testflight'}
+
+
 def delivery_provider(prefix):
     return prefix.replace('_', '-')
 
 
+def declared_page(entry):
+    """An adapter may place a field explicitly: "page": ["Environments & tools", "Windows"]."""
+    page = entry.get('page')
+    if (isinstance(page, (list, tuple)) and len(page) == 2 and page[0] in INTENTS
+            and isinstance(page[1], str) and page[1].strip()):
+        return tuple(page)
+    return None
+
+
 def setting_section(name, entry, run_fields):
+    if declared_page(entry):
+        return declared_page(entry)
+    if entry.get('section') == 'Legacy':
+        # Unused compatibility fields stay reachable without crowding live pages.
+        return (ADVANCED, 'Legacy')
+    if name in ACCOUNT_CHOICES and ACCOUNT_CHOICES[name] in DELIVERY_LABELS:
+        return (*DELIVERY, DELIVERY_LABELS[ACCOUNT_CHOICES[name]])
+    prefix, separator, _ = name.partition('.')
+    # A service's project defaults live on its own Delivery page even when
+    # Choose work can override them per preset or run (Firebase group).
+    if separator and delivery_provider(prefix) in DELIVERY_LABELS:
+        return (*DELIVERY, DELIVERY_LABELS[delivery_provider(prefix)])
     if name in run_fields or entry.get('section') in ('Defaults for new runs', 'Run defaults'):
         return RUN_DEFAULTS
     if name in ('distribution.app-store', 'distribution.google-play'):
         return (*DELIVERY, DELIVERY_LABELS[name.partition('.')[2]])
     if name in ('ios.team', 'ios.profile'):
         return SETTING_SECTIONS['signing']
-    prefix, separator, _ = name.partition('.')
-    # Setting names use underscores (google_play.track); provider keys use hyphens.
-    if separator and delivery_provider(prefix) in DELIVERY_LABELS:
-        return (*DELIVERY, DELIVERY_LABELS[delivery_provider(prefix)])
     if separator and prefix in SETTING_SECTIONS:
         return SETTING_SECTIONS[prefix]
     label = entry.get('section', prefix.replace('_', ' ').title())
@@ -96,6 +120,72 @@ def plain_label(text):
     return label
 
 
+def hint_label(text, *, italic=True):
+    """Secondary text under a field: grey (and italic for descriptions) so it reads like a tooltip."""
+    from PySide6.QtGui import QPalette
+    label = plain_label(text)
+    font = label.font()
+    font.setItalic(italic)
+    label.setFont(font)
+    palette = label.palette()
+    palette.setColor(QPalette.ColorRole.WindowText, palette.color(QPalette.ColorRole.PlaceholderText))
+    label.setPalette(palette)
+    label.setProperty('settingsHint', True)
+    return label
+
+
+class SharedPicker(QComboBox):
+    """Pick a Manager account or machine by name. New entries are added in Manager settings, not typed here."""
+    ADD = object()
+
+    def __init__(self, control, source, options, empty_label, label, on_add):
+        super().__init__()
+        self.control, self.source, self.empty_label, self.on_add = control, source, empty_label, on_add
+        self.custom_widgets = []
+        self.setAccessibleName('Manager entry for ' + label)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(20)
+        self.activated.connect(self.chosen)
+        control.textChanged.connect(self.sync)
+        self.set_options(options)
+
+    def set_options(self, options):
+        self.options = list(options)
+        self.sync()
+
+    def attach(self, widgets):
+        self.custom_widgets = widgets
+        self.sync()
+
+    def chosen(self, index):
+        value = self.itemData(index)
+        if value is self.ADD:
+            self.sync()
+            self.on_add(self)
+        elif value is not None:
+            self.control.setText(value)
+
+    def sync(self, *_):
+        text = self.control.text().strip()
+        with QSignalBlocker(self):
+            self.clear()
+            for title, value in self.options:
+                self.addItem(title, value)
+                self.setItemData(self.count() - 1, value, Qt.ItemDataRole.ToolTipRole)
+            self.addItem(self.empty_label, '')
+            if text and text not in [value for _, value in self.options]:
+                # Kept as saved; the way forward is adding it to Manager settings.
+                shown = text if len(text) <= 36 else '…' + text[-35:]
+                self.addItem('Not in Manager settings · ' + shown, text)
+                self.setItemData(self.count() - 1, text + '\nAdd it in Manager settings to pick it by name.',
+                                 Qt.ItemDataRole.ToolTipRole)
+            self.insertSeparator(self.count())
+            self.addItem('Add in Manager settings…', self.ADD)
+            self.setCurrentIndex(self.findData(text))
+        for widget in self.custom_widgets:
+            widget.setVisible(False)
+
+
 class SettingsTask(QRunnable):
     def __init__(self, action, results):
         super().__init__()
@@ -107,11 +197,12 @@ class SettingsTask(QRunnable):
             value = self.action(self.cancelled.is_set)
             self.results.put((value, None))
         except Exception as error:
-            self.results.put((None, str(error)))
+            from .preparation_ui import failure_text
+            self.results.put((None, failure_text(error)))
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, project, parent=None):
+    def __init__(self, project, parent=None, *, actions=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.project, self.controls, self.read_only = project, {}, set()
@@ -119,6 +210,11 @@ class SettingsDialog(QDialog):
         self.field_rows, self.forms, self.origins = {}, {}, []
         self.sections, self.page_resets, self.reset_buttons = {}, {}, {}
         self.section_notes = {}
+        self.hidden_fields = set()
+        # Fields filled from the account chosen in another field; never shown.
+        self.derived = set()
+        # (page, sub-heading label, field names) for adapter-declared groups.
+        self.subheadings = []
         self.initial_values, self.edits, self.resets = {}, {}, {}
         self.origin_labels = {}
         self.setWindowTitle('Project settings')
@@ -166,11 +262,19 @@ class SettingsDialog(QDialog):
         self.empty_space = QWidget()
         layout.addWidget(self.empty_space, 1)
         self.empty_space.hide()
-        self.help_text = plain_label('More opens Manager settings (accounts, test machines, devices) and Manage build storage.')
+        self.help_text = hint_label('Accounts, test machines and devices shared by every project are in '
+                                     'Manager settings; pick them from the list beside each field.')
         layout.addWidget(self.help_text)
         self.buttons = buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
+        # Project maintenance that acts on these settings: run after this dialog closes, using the saved values.
+        self.action_buttons = {}
+        for label, (action, tip) in (actions or {}).items():
+            button = buttons.addButton(label, QDialogButtonBox.ButtonRole.ResetRole)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _=False, action=action: self.run_action(action))
+            self.action_buttons[label] = button
         self.status = plain_label('Loading project settings…')
         layout.insertWidget(1, self.status)
         self.retry = style_button(QPushButton('Retry loading settings'), 'primary')
@@ -228,10 +332,14 @@ class SettingsDialog(QDialog):
             try:
                 self.render(value)
             except Exception as failure:
-                error = str(failure)
+                from .preparation_ui import failure_text
+                error = failure_text(failure)
         if error is not None:
             self.status.setText(('Settings were not saved. ' if self.saving else 'Could not load settings. ') +
                                 self.redact(error) + ' Check the project interpreter, then retry.')
+            from .ui_components import show_error
+            show_error(self, 'Settings were not saved' if self.saving else 'Settings could not load',
+                       self.status.text(), self.redact(getattr(error, 'details', '')))
             self.retry.setVisible(not self.saving)
             self.navigation.setVisible(bool(self.controls))
             self.empty_space.setVisible(not self.controls)
@@ -250,6 +358,7 @@ class SettingsDialog(QDialog):
 
     def update_save(self):
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(self.dirty and not self.busy)
+        self.update_action_buttons()
 
     def update_draft(self):
         self.dirty = bool(self.edits or self.resets)
@@ -303,6 +412,8 @@ class SettingsDialog(QDialog):
         self.forms.clear()
         self.origins.clear()
         self.origin_labels.clear()
+        self.hidden_fields.clear()
+        self.subheadings = []
         self.sections.clear()
         self.page_resets.clear()
         self.reset_buttons.clear()
@@ -311,9 +422,14 @@ class SettingsDialog(QDialog):
         self.resets.clear()
 
         run_fields = {field['id'] for field in getattr(self.project, 'run_fields', ())}
+        self.run_field_names = run_fields
         groups = {(intent,): [] for intent in INTENTS}
         groups.update({(*DELIVERY, label): [] for label in DELIVERY_LABELS.values()})
         for name, entry in rows.items():
+            if entry.get('display') in ('run', 'hidden'):
+                # A per-run preview (next build number) is shown in Choose work, not here;
+                # "hidden" rows carry facts another row already explains.
+                continue
             group = setting_section(name, entry, run_fields)
             groups.setdefault(group, []).append(name)
 
@@ -337,9 +453,32 @@ class SettingsDialog(QDialog):
                 self.section_notes[group] = 'This project exposes no checkout settings for ' + label + '.'
         self.section_notes.update(unavailable)
 
+        position = {name: index for index, name in enumerate(rows)}
+
+        def order(name):
+            value = rows[name].get('order')
+            return value if isinstance(value, (int, float)) else 10_000 + position[name]
+
+        for names in groups.values():
+            # Which account a service uses comes first; then the adapter's declared order.
+            names.sort(key=lambda name: (name not in ACCOUNT_CHOICES, order(name)))
+        # Pages whose fields declare an order follow their earliest field; others keep their place.
+        built = list(groups)
+
+        def page_key(page):
+            declared = [rows[name]['order'] for name in groups[page]
+                        if isinstance(rows[name].get('order'), (int, float))]
+            return (INTENTS.index(page[0]), len(page) > 1, min(declared) if declared else 10 ** 9, built.index(page))
+
+        groups = {page: groups[page] for page in sorted(groups, key=page_key)}
+        if not groups[RUN_DEFAULTS]:
+            # Every per-run default sits on its service page; skip an empty page.
+            groups.pop(RUN_DEFAULTS)
+            self.section_notes.pop(RUN_DEFAULTS, None)
         for group in sorted(groups, key=lambda page: INTENTS.index(page[0])):
             self.add_section(group, groups[group], unavailable=group in unavailable)
         self.add_section_links(groups)
+        self.connect_companions()
         self.sidebar.expandAll()
         self.filter_fields()
         style_utilities(self)
@@ -349,9 +488,12 @@ class SettingsDialog(QDialog):
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(HeadingLabel(group[-1], section=True))
+        layout.setSpacing(10)
+        heading_row = QHBoxLayout()
+        heading_row.addWidget(HeadingLabel(group[-1], section=True), 1)
+        layout.addLayout(heading_row)
         if group in self.section_notes:
-            layout.addWidget(plain_label(self.section_notes[group]))
+            layout.addWidget(hint_label(self.section_notes[group], italic=False))
         links = QVBoxLayout()
         layout.addLayout(links)
         scroll.setWidget(content)
@@ -370,36 +512,42 @@ class SettingsDialog(QDialog):
             reset.setAccessibleName('Reset ' + ' → '.join(group))
             reset.setToolTip('Clear supported checkout overrides on this page.')
             reset.clicked.connect(lambda: self.reset_page(group))
-            layout.addWidget(reset, alignment=Qt.AlignmentFlag.AlignLeft)
+            heading_row.addWidget(reset, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.page_resets[group] = reset
 
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        form.setVerticalSpacing(16)
+        form.setVerticalSpacing(18)
+        form.setHorizontalSpacing(14)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         layout.addLayout(form)
         self.forms[group] = form
+        heading = None
         for name in names:
+            # A "group" names a sub-heading; consecutive fields share it.
+            label = self.rows[name].get('group')
+            if isinstance(label, str) and label != heading:
+                # Smaller than the page title: a quiet caption over related fields.
+                sub = QLabel(label.upper())
+                sub.setStyleSheet('font-weight: 600; font-size: 11px; letter-spacing: 1px; '
+                                  'color: palette(placeholder-text); padding-top: 8px;')
+                form.addRow(sub)
+                self.subheadings.append((group, sub, []))
+            if isinstance(label, str):
+                self.subheadings[-1][2].append(name)
+            heading = label if isinstance(label, str) else None
             self.add_field(name, group, form)
 
     def add_section_links(self, groups):
-        for group, (_, links) in self.sections.items():
-            for child, (item, _) in self.sections.items():
-                if len(child) == len(group) + 1 and child[:-1] == group:
-                    self.add_section_link(links, item.text(0), child)
-
-        _, run_links = self.sections[RUN_DEFAULTS]
+        # The sidebar is the only navigation. A delivery page just says where its per-run choices live.
         for provider, label in DELIVERY_LABELS.items():
             page = (*DELIVERY, label)
-            if any(delivery_provider(name.partition('.')[0]) == provider for name in groups[RUN_DEFAULTS]):
-                _, links = self.sections[page]
-                self.add_section_link(links, 'Open ' + label + ' run defaults', RUN_DEFAULTS)
-                self.add_section_link(run_links, 'Open ' + label + ' delivery settings', page)
-
-    def add_section_link(self, layout, label, group):
-        button = QPushButton(label)
-        button.clicked.connect(lambda: self.open_section(group))
-        layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+            if page in self.sections and any(delivery_provider(name.partition('.')[0]) == provider
+                                             and name in self.run_field_names for name in groups.get(page, ())):
+                _, notes = self.sections[page]
+                notes.addWidget(hint_label('Project defaults. A preset or a single run can override the '
+                                           'ones marked in Choose work › Delivery.'))
 
     def open_section(self, group):
         self.search.clear()
@@ -446,6 +594,17 @@ class SettingsDialog(QDialog):
             'firebase.app_id': 'Firebase Android App ID',
             'firebase.bundle_id': 'Android package name',
             'github.repository': 'GitHub repository',
+            # Account choices: the account lives in Manager settings › Accounts.
+            'auth.testflight_reference': 'App Store Connect account',
+            'auth.key_reference': 'App Store Connect API key',
+            'auth.google_play_reference': 'Google Play account',
+            'auth.github_reference': 'GitHub account',
+            'auth.github_kind': 'GitHub login method',
+            'auth.reference_status': 'App Store Connect file',
+            'testflight.enabled': 'Use TestFlight delivery',
+            'testflight.external_group': 'External tester group',
+            'testflight.locale': 'Testing notes language',
+            'firebase.group': 'Tester group',
         }.get(name, label)
         description = entry.get('description', '')
         control.setAccessibleName(label)
@@ -457,20 +616,28 @@ class SettingsDialog(QDialog):
                 control.setReadOnly(True)
             else:
                 control.setEnabled(False)
+        if isinstance(control, QLineEdit) and isinstance(entry.get('placeholder'), str):
+            # What a blank value means, e.g. "Automatic · first available iPhone".
+            control.setPlaceholderText(entry['placeholder'])
         self.controls[name] = control
         signal.connect(lambda *_, field=name: self.field_edited(field))
 
         row = QVBoxLayout()
+        row.setSpacing(4)
         input_row = QHBoxLayout()
-        input_row.addWidget(control, 1)
         shared = self.shared_picker(name, entry, control, label)
         if shared is not None:
-            input_row.addWidget(shared)
+            input_row.addWidget(shared, 1)
+        input_row.addWidget(control, 1)
+        custom = [control]
         if entry.get('kind') in ('reference', 'protected-file', 'directory') and name not in self.read_only:
             browse = QPushButton('Locate…')
             browse.setAccessibleName('Locate ' + label)
             browse.clicked.connect(lambda: self.locate(control, entry['kind']))
             input_row.addWidget(browse)
+            custom.append(browse)
+        if shared is not None:
+            shared.attach(custom)
         help_entry = setting_help(name)
         if help_entry:
             help_button = QPushButton('Help')
@@ -479,18 +646,24 @@ class SettingsDialog(QDialog):
             input_row.addWidget(help_button)
         row.addLayout(input_row)
         if description and description != label:
-            row.addWidget(plain_label(description))
-        origin = plain_label('')
+            row.addWidget(hint_label(description))
+        meta = QHBoxLayout()
+        meta.setSpacing(8)
+        origin = hint_label('', italic=False)
         self.origins.append(origin)
         self.origin_labels[name] = origin
-        row.addWidget(origin)
+        meta.addWidget(origin, 1)
         if setting_reset(name, entry):
             reset = QPushButton('Reset')
+            reset.setFlat(True)
             reset.clicked.connect(lambda: self.toggle_reset(name))
             self.reset_buttons[name] = reset, label
-            row.addWidget(reset, alignment=Qt.AlignmentFlag.AlignLeft)
+            meta.addWidget(reset, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row.addLayout(meta)
 
         heading = plain_label(label)
+        # One label column width on every page keeps fields lined up as you move between pages.
+        heading.setFixedWidth(max(170, self.fontMetrics().horizontalAdvance('M') * 14))
         heading.setToolTip(description)
         heading.setBuddy(control)
         form.addRow(heading, row)
@@ -498,6 +671,32 @@ class SettingsDialog(QDialog):
                                 help_entry.text if help_entry else '')).casefold()
         self.field_rows[name] = group, heading, search_text
         self.update_field(name)
+
+    def connect_companions(self):
+        from .shared_resources import SHARED_COMPANIONS
+        self.derived = set()
+        for name, companions in SHARED_COMPANIONS.items():
+            control = self.controls.get(name)
+            if control is None or name in self.read_only or not isinstance(control, QLineEdit):
+                continue
+            fields = {field: attribute for field, attribute in companions.items()
+                      if field in self.controls and field not in self.read_only}
+            self.derived.update(fields)
+            control.textChanged.connect(lambda _text, name=name, fields=fields: self.fill_companions(name, fields))
+
+    def fill_companions(self, name, fields):
+        """Copy the chosen account's attributes; no account selects each field's first choice."""
+        from .shared_resources import companion_values, shared_source
+        chosen = self.controls[name].text().strip()
+        found = companion_values(self.shared_values(), shared_source(name, self.rows.get(name)), chosen, fields)
+        for field in fields:
+            control = self.controls[field]
+            if field in found:
+                if control_value(control) != found[field]:
+                    set_control_value(control, found[field])
+                    self.field_edited(field)
+            elif not chosen and isinstance(control, QComboBox) and control.count():
+                control.setCurrentIndex(0)
 
     def shared_values(self):
         if getattr(self, '_shared_values', None) is None:
@@ -510,31 +709,30 @@ class SettingsDialog(QDialog):
         return self._shared_values
 
     def shared_picker(self, name, entry, control, label):
-        """Offer the Manager-wide accounts or test machines that can fill this field."""
+        """A dropdown of the Manager's accounts or test machines that stands in for the raw value."""
         from .shared_resources import choices, shared_source
         source = shared_source(name, entry)
         if not source or name in self.read_only or not isinstance(control, QLineEdit):
             return None
-        options = choices(self.shared_values(), source)
-        picker = QComboBox()
-        picker.setAccessibleName('Manager entry for ' + label)
-        picker.addItem('Manager accounts…' if source[0] == 'accounts' else 'Manager test machines…', None)
-        for title, value in options:
-            picker.addItem(title, value)
-        if not options:
-            picker.setToolTip('Add one in Manager settings, then pick it here.')
-        def sync(*_):
-            index = picker.findData(control.text().strip()) if control.text().strip() else -1
-            with QSignalBlocker(picker):
-                picker.setCurrentIndex(max(index, 0))
-        def chosen(index):
-            value = picker.itemData(index)
-            if value:
-                control.setText(value)
-        picker.activated.connect(chosen)
-        control.textChanged.connect(sync)
-        sync()
-        return picker
+        empty = ('Automatic · detect the Manager’s own machine' if source[0] == 'machines' else 'Not set')
+        return SharedPicker(control, source, choices(self.shared_values(), source), empty, label,
+                            self.add_shared_entry)
+
+    def add_shared_entry(self, picker):
+        from .application_settings_ui import ApplicationSettingsDialog
+        from .shared_resources import choices
+        before = {value for _, value in picker.options}
+        directory = getattr(getattr(self.project, 'registry', None), 'directory', None)
+        dialog = ApplicationSettingsDialog(self.project, self, directory=directory,
+                                           page='Accounts' if picker.source[0] == 'accounts' else 'Test machines')
+        dialog.exec()
+        # Pages save as you add entries, so refresh even when the dialog was closed with Cancel.
+        self._shared_values = None
+        for other in self.findChildren(SharedPicker):
+            other.set_options(choices(self.shared_values(), other.source))
+        added = [value for _, value in picker.options if value not in before]
+        if len(added) == 1:
+            picker.control.setText(added[0])
 
     def open_help(self, label, help_entry):
         dialog = QDialog(self)
@@ -612,14 +810,18 @@ class SettingsDialog(QDialog):
             text = 'Source: ' + source if source else ''
         origin = self.origin_labels[name]
         origin.setText(text)
-        origin.setVisible(bool(text) and self.show_origins.isChecked())
+        shown = name not in self.hidden_fields
+        origin.setVisible(bool(text) and self.show_origins.isChecked() and shown)
         if name in self.reset_buttons:
             button, label = self.reset_buttons[name]
             button.setText('Undo reset' if pending else 'Reset')
             button.setAccessibleName(button.text() + ' ' + label)
             button.setToolTip('Restore the value shown before reset.' if pending else
                               'Clear the checkout override and preview the inherited value.')
-            button.setEnabled(pending or self.can_reset(name))
+            # Only offer Reset where there is something to reset.
+            available = pending or self.can_reset(name)
+            button.setEnabled(available)
+            button.setVisible(available and shown)
         if pending and source:
             origin.setToolTip('Current source: ' + source)
         else:
@@ -665,8 +867,8 @@ class SettingsDialog(QDialog):
             self.update_draft()
 
     def toggle_origins(self, visible):
-        for label in self.origins:
-            label.setVisible(visible and bool(label.text()))
+        for name, label in self.origin_labels.items():
+            label.setVisible(visible and bool(label.text()) and name not in self.hidden_fields)
 
     def filter_fields(self, *_):
         words = self.search.text().strip().casefold().split()
@@ -676,13 +878,17 @@ class SettingsDialog(QDialog):
         groups = set()
         for name, (group, heading, search_text) in self.field_rows.items():
             dependencies = self.rows[name].get('visible_when', {})
-            visible = all(word in search_text for word in words) and all(
+            visible = name not in self.derived and all(word in search_text for word in words) and all(
                 key in self.controls and control_value(self.controls[key]) == expected
                 for key, expected in dependencies.items())
             self.forms[group].setRowVisible(heading, visible)
+            (self.hidden_fields.discard if visible else self.hidden_fields.add)(name)
             if visible:
                 groups.add(group)
 
+        for page, sub, names in self.subheadings:
+            self.forms[page].setRowVisible(sub, any(name not in self.hidden_fields and name not in self.derived
+                                                    for name in names))
         matches = groups | notes
         if not words:
             matches.update((intent,) for intent in INTENTS)
@@ -698,13 +904,25 @@ class SettingsDialog(QDialog):
         for group, reset in self.page_resets.items():
             reset.setEnabled(not words and any(
                 self.can_reset(name) for name, (page, _, _) in self.field_rows.items() if page == group))
+            reset.setVisible(reset.isEnabled())
         self.stack.setVisible(bool(matches))
         self.search_hint.setVisible(bool(words) and not matches)
         self.toggle_origins(self.show_origins.isChecked())
+        for name in self.reset_buttons:
+            self.update_field(name)
+        for picker in self.findChildren(SharedPicker):
+            picker.sync()
 
     def select_section(self, item, previous):
-        if item is not None:
-            self.stack.setCurrentIndex(item.data(0, Qt.ItemDataRole.UserRole))
+        if item is None:
+            return
+        group = next((key for key, (row, _) in self.sections.items() if row is item), None)
+        # A heading with no fields of its own opens its first page instead of a page of shortcuts.
+        if (item.childCount() and group is not None and group not in self.section_notes
+                and not any(self.field_rows.get(name, (None,))[0] == group for name in self.rows)):
+            self.sidebar.setCurrentItem(item.child(0))
+            return
+        self.stack.setCurrentIndex(item.data(0, Qt.ItemDataRole.UserRole))
 
     def locate(self, control, kind):
         if kind == 'directory':
@@ -727,6 +945,17 @@ class SettingsDialog(QDialog):
             self.project.set_app_version(value)
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, 'Version not changed', str(error))
+
+    def run_action(self, action):
+        if self.busy or self.dirty:
+            return
+        self.reject()
+        QTimer.singleShot(0, action)
+
+    def update_action_buttons(self):
+        for label, button in self.action_buttons.items():
+            button.setEnabled(not self.busy and not self.dirty)
+            button.setStatusTip('' if not self.dirty else 'Save or cancel your changes first.')
 
     def save(self):
         if self.busy or not self.dirty:

@@ -28,7 +28,9 @@ class TimeShareDelegate(QStyledItemDelegate):
         tint = QColor(option.palette.mid().color())
         tint.setAlpha(35)
         painter.fillRect(rect, tint)
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        # The Manager style selects rows with a soft tint and normal text colour.
+        from .manager_style import soft_selection_active
+        selected = bool(option.state & QStyle.StateFlag.State_Selected) and not soft_selection_active()
         tint = QColor(option.palette.highlightedText().color() if selected else option.palette.highlight().color())
         tint.setAlpha(90)
         fill = QRectF(rect)

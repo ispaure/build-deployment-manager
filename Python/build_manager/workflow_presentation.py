@@ -3,6 +3,8 @@
 
 """Headless workflow labels, predicted display states and plan descriptions."""
 
+import re
+
 FAILED = {'failed', 'error', 'timeout', 'cancelled', 'interrupted', 'unknown', 'skipped'}
 PENDING = {'queued', 'pending', 'planned'}
 
@@ -11,6 +13,18 @@ def format_elapsed_time(seconds):
     if seconds is None:
         return '—'
     return f'{seconds:.2f}s' if seconds < 60 else f'{int(seconds // 60)}m {seconds % 60:.1f}s'
+
+
+def readable_time(value):
+    """An ISO timestamp in local time, e.g. 'Dec 10, 2026 · 16:02'; other text unchanged."""
+    from datetime import datetime
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return str(value)
+    if moment.tzinfo is not None:
+        moment = moment.astimezone()
+    return moment.strftime('%b %d, %Y · %H:%M')
 
 
 def plan_overview(plan):
@@ -149,3 +163,15 @@ def format_compact_duration(seconds):
     value, unit = (seconds * 1000, 'ms') if 0 < seconds < 1 else (seconds, 's')
     return f'{value:.2f}'.rstrip('0').rstrip('.') + unit
 
+
+
+_SNAPSHOT_PATH = re.compile(r'[^\s"\'()]*/snapshots/[0-9a-f]{16,}/')
+
+
+def shorten_snapshot_paths(text):
+    """Display form of a traceback: source snapshot prefixes become '…/'.
+
+    Snapshots live under long hashed folders that push file names off screen.
+    Copied diagnostics keep the full paths.
+    """
+    return _SNAPSHOT_PATH.sub('…/', text or '')

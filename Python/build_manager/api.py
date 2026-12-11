@@ -272,7 +272,7 @@ def review_run(output, *, cancelled=None):
 
 def run_plan(plan, output, *, confirmed=False, resume=False, approval_identities=None,
              expected_identity=None, cancelled=None, event=None, engine_review=None, retry_failed=True,
-             maintenance=None, approve_steps=(), reconcile=None, event_format='snapshot'):
+             maintenance=None, approve_steps=(), reconcile=None, event_format='snapshot', preset=None):
     """Run a trusted Plan/path; reviewed identities authorize only matching pending steps.
 
     This call blocks until completion or review. Cancellation is a threading.Event.
@@ -318,7 +318,7 @@ def run_plan(plan, output, *, confirmed=False, resume=False, approval_identities
             approvals.append(permission)
     report = Executor(cancelled=cancelled, event=event, event_format=event_format).run(
         plan, output, confirmed=confirmed, resume=resume, approvals=approvals, engine_review=engine_review,
-        retry_failed=retry_failed, reconcile=reconcile)
+        retry_failed=retry_failed, reconcile=reconcile, preset=None if resume else preset)
     if maintenance is not None:
         # Execution has released its leases. Project policy may now prune idle
         # caches; a maintenance error must not rewrite the workload's outcome.

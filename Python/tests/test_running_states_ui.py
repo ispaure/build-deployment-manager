@@ -43,7 +43,8 @@ class RunningStateTests(unittest.TestCase):
         self.view.complete(dict(status='cancelled'))
         self.assertFalse(self.view.cancelling)
         self.assertTrue(self.view.activity.isHidden())
-        self.assertIn('cancelled', self.view.summary.text())
+        self.assertEqual(self.view.summary_view.badge.text(), 'Cancelled')
+        self.assertIn('Cancelled', self.view.summary.accessibleName())
 
     def test_reconnection_wait_is_visible_without_marking_a_failed_deployment(self):
         self.view.update_phase(dict(id='android', status='retrying', retry_count=2,

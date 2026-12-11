@@ -19,7 +19,9 @@ from .registry import config_directory
 MACHINE_KINDS = {'windows': 'Windows', 'linux': 'Linux'}
 UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 # Optional account attributes beyond provider, kind and reference.
-ACCOUNT_EXTRAS = {'testflight': ('key',), 'firebase': ('project_id',)}
+# Tester groups belong to the account (one Firebase project or App Store Connect
+# team serves several apps); projects and runs pick one by name.
+ACCOUNT_EXTRAS = {'testflight': ('key', 'groups'), 'firebase': ('project_id', 'groups')}
 PROVIDER_FOLDERS = {'testflight': 'app-store-connect', 'google-play': 'google-play',
                     'firebase': 'firebase', 'github': 'github'}
 PROVIDER_LABELS = {'testflight': 'App Store Connect', 'google-play': 'Google Play',
@@ -31,10 +33,27 @@ SHARED_FIELDS = {
     'auth.google_play_reference': ('accounts', 'google-play', 'reference'),
     'auth.github_reference': ('accounts', 'github', 'reference'),
     'firebase.project_id': ('accounts', 'firebase', 'project_id'),
+    'firebase.group': ('accounts', 'firebase', 'groups'),
+    'testflight.external_group': ('accounts', 'testflight', 'groups'),
     'vm.windows': ('machines', 'windows', 'uuid'),
     'vm.fedora': ('machines', 'linux', 'uuid'),
     'vm.fedora_container_host': ('machines', 'linux', 'uuid'),
 }
+
+
+# Fields that follow the account chosen in another field. Choosing a GitHub
+# account also sets its login method, so the project shows one choice.
+SHARED_COMPANIONS = {'auth.github_reference': {'auth.github_kind': 'kind'}}
+
+
+def companion_values(values, source, chosen, companions):
+    """Attributes of the account whose shared value is `chosen`, by companion field."""
+    section, kind, attribute = source
+    for row in values.get(section, {}).values():
+        selector = row.get('provider') if section == 'accounts' else row.get('kind')
+        if selector == kind and chosen and row.get(attribute) == chosen:
+            return {field: row[name] for field, name in companions.items() if isinstance(row.get(name), str)}
+    return {}
 
 
 def shared_source(name, entry=None):
@@ -55,9 +74,15 @@ def choices(values, source):
     for name, row in sorted(rows.items(), key=lambda item: item[0].casefold()):
         selector = row.get('provider') if section == 'accounts' else row.get('kind')
         value = row.get(attribute)
-        if selector == kind and isinstance(value, str) and value:
+        if selector != kind:
+            continue
+        if isinstance(value, list):
+            # Several entries (tester groups): one choice each, named by itself.
+            found.extend((item, item) for item in value if item not in {v for _, v in found})
+        elif isinstance(value, str) and value:
             found.append((name, value))
     return found
+
 
 
 def validate_machine(row, path='shared settings'):
@@ -73,6 +98,10 @@ def validate_account_extras(provider, extras):
     allowed = ACCOUNT_EXTRAS.get(provider, ())
     if set(extras) - set(allowed):
         raise ValueError('Unsupported account fields for ' + PROVIDER_LABELS.get(provider, provider) + '.')
+    groups = extras.get('groups', [])
+    if not isinstance(groups, list) or len(set(groups)) != len(groups) or any(
+            not isinstance(item, str) or not item.strip() or len(item) > 100 for item in groups):
+        raise ValueError('Tester groups are a list of group names, for example Friends.')
     if 'project_id' in extras and extras['project_id'] and not re.fullmatch(r'[a-z][a-z0-9-]{4,29}', extras['project_id']):
         raise ValueError('Enter a Firebase project ID such as my-project-12345.')
     if extras.get('key'):

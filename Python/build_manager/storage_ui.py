@@ -84,7 +84,8 @@ class StorageTask(QRunnable):
         try:
             value = self.action(self)
         except Exception as caught:
-            error = caught
+            from .preparation_ui import failure_text
+            error = failure_text(caught)
         finally:
             self.done.set()
             self.results.put((self, 'done', value, error))
@@ -94,9 +95,11 @@ class StorageDialog(QDialog):
     _ROW_BATCH_SIZE = 64
     _ROW_SLICE_MS = 5
 
-    def __init__(self, project, parent=None):
+    def __init__(self, project, parent=None, *, focus_run=None):
         super().__init__(parent)
         self.project, self.rows = project, []
+        # A saved run folder to select on the Saved runs tab once it is listed (from Home).
+        self.focus_run = str(focus_run) if focus_run else None
         self.snapshot = None
         self.quick_rows = []
         self.results = Queue()
@@ -462,6 +465,8 @@ class StorageDialog(QDialog):
                 self._project_identity = None
             elif error:
                 self.status.setText('Storage request failed: ' + str(error))
+                from .ui_components import show_error
+                show_error(self, 'Storage request failed', self.status.text(), getattr(error, 'details', ''))
                 self._project_identity = None
             elif self.mode in {'list', 'refresh'}:
                 self.accept_snapshot(value)
@@ -521,6 +526,12 @@ class StorageDialog(QDialog):
         self.group.setCurrentIndex(max(0, self.group.findData(previous)))
         self.group.blockSignals(False)
         self.update_chart()
+        if self.focus_run:
+            # Opened for one saved run: show the detailed list on its tab.
+            self.more.setChecked(True)
+            self.tabs.blockSignals(True)
+            self.tabs.setCurrentIndex(self.evidence_tab)
+            self.tabs.blockSignals(False)
         self.evidence_tab_changed(self.tabs.currentIndex())
         if not cached:
             issues = value.get('issues', ())
@@ -619,6 +630,9 @@ class StorageDialog(QDialog):
         for job in self._render_jobs:
             if job['tree'] is tree:
                 selected.update(job['selected'])
+        if kind == 'evidence' and self.focus_run:
+            selected.add(self.focus_run)
+            self.tabs.setCurrentIndex(self.evidence_tab)
         self._render_jobs = [job for job in self._render_jobs if job['tree'] is not tree]
         self._render_jobs.append(dict(tree=tree, rows=iter(rows), kind=kind, selected=selected, clearing=True))
         self.busy = True
@@ -651,6 +665,9 @@ class StorageDialog(QDialog):
                 selected = job['tree'].selectedItems()
                 if selected:
                     job['tree'].setCurrentItem(selected[0])
+                    job['tree'].scrollToItem(selected[0])
+                if job['kind'] == 'evidence':
+                    self.focus_run = None
                 continue
             kind = job['kind']
             if kind == 'workflow':

@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QHeaderView, QLabel, QLin
     QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
     QStyle, QStyledItemDelegate, QStyleOptionProgressBar)
 from .test_results import stage_label
-from .workflow_presentation import format_elapsed_time
+from .workflow_presentation import format_elapsed_time, shorten_snapshot_paths
 from .ui_components import search_shortcut, WrappingLayout
 
 
@@ -157,7 +157,9 @@ class TestResultsView(QWidget):
             widget.setVisible(shown and bool(self.final_counts))
         self.test_detail.setVisible(shown and self.tests.currentItem() is not None)
         self.test_summary.setVisible(shown and bool(self.test_summary.text()))
-        self.problems_button.setVisible(shown and self.problems_button.isEnabled())
+        # Failures already lead the list and the first one opens; the filter
+        # menu still offers "Failed". The button stays as the footer's target.
+        self.problems_button.setVisible(False)
         self.show_copy_case()
 
     def show_copy_case(self):
@@ -186,20 +188,30 @@ class TestResultsView(QWidget):
         counts = {}
         measured = []
         missing = 0
-        for key, fact in scope.items():
-            for case in fact.get('tests', []):
-                if case.get('seconds') is None:
-                    missing += 1
-                else:
-                    measured.append((case['seconds'], case, key))
-                status = case['status']
-                counts[status] = counts.get(status, 0) + 1
-                item = QTreeWidgetItem([case['name'], status, format_elapsed_time(case['seconds']),
-                                       ' / '.join(filter(None, [case['suite'], case['classname']])), key, stage_label(case)])
-                item.setData(0, Qt.ItemDataRole.UserRole, case)
-                self.tests.addTopLevelItem(item)
-                if previous == (key, case):
-                    self.tests.setCurrentItem(item)
+        first_problem = None
+        rows = [(key, case) for key, fact in scope.items() for case in fact.get('tests', [])]
+        # Failures lead the list; otherwise reports keep their own order.
+        rows.sort(key=lambda row: row[1]['status'] not in {'failed', 'error'})
+        for key, case in rows:
+            if case.get('seconds') is None:
+                missing += 1
+            else:
+                measured.append((case['seconds'], case, key))
+            status = case['status']
+            counts[status] = counts.get(status, 0) + 1
+            # Suites are often absolute snapshot paths; the class reads better.
+            item = QTreeWidgetItem([case['name'], status, format_elapsed_time(case['seconds']),
+                                   case['classname'] or case['suite'], key, stage_label(case)])
+            item.setToolTip(3, ' / '.join(filter(None, [case['suite'], case['classname']])))
+            item.setData(0, Qt.ItemDataRole.UserRole, case)
+            self.tests.addTopLevelItem(item)
+            if previous == (key, case):
+                self.tests.setCurrentItem(item)
+            if first_problem is None and status in {'failed', 'error'}:
+                first_problem = item
+        if previous is None and first_problem is not None:
+            # Open the first failure so its traceback is visible without a search.
+            self.tests.setCurrentItem(first_problem)
         self.final_counts = counts
         self.present_totals(counts, interim)
         self.timings.clear()
@@ -291,5 +303,6 @@ class TestResultsView(QWidget):
             return
         case = item.data(0, Qt.ItemDataRole.UserRole)
         self.test_detail.setPlainText(f'{case["classname"]}.{case["name"]}\n'
-                                     f'{case["status"]} · {format_elapsed_time(case["seconds"])} · Stage: {stage_label(case)}\n\n{case["message"]}')
+                                     f'{case["status"]} · {format_elapsed_time(case["seconds"])} · Stage: {stage_label(case)}\n\n'
+                                     + shorten_snapshot_paths(case["message"]))
         self.test_detail.setVisible(not self.timing_button.isChecked())

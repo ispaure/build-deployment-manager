@@ -1,0 +1,302 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""Install one prepared app on one selected iOS or Android device.
+
+Planned device steps run this module with ``python -m build_manager.device_install``:
+
+    ready ios --device UDID                    # exit 75 while the device is unreachable
+    install ios --device UDID --package app.zip|app.ipa|App.app --receipt r.json [--bundle-id ID]
+    ready android --device SERIAL
+    install android --device SERIAL --package app.apk --receipt r.json [--package-name ID]
+
+The project builds and signs the package; this module only checks that the
+package suits the device, installs those exact bytes without uninstalling,
+re-signing or downgrading, and reads the installed identity back. An attempt
+record precedes every install, so an interrupted one is reconciled, not repeated.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import zipfile
+
+UNAVAILABLE = 75
+DEVICE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}')
+
+
+class DeviceUnavailable(RuntimeError):
+    """The device is not reachable yet; the step may be retried."""
+
+
+def digest(path):
+    sha = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b''):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + '.partial')
+    temporary.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+    os.replace(temporary, path)
+
+
+def checked_device(value):
+    if not isinstance(value, str) or not DEVICE_ID.fullmatch(value):
+        raise ValueError('Device IDs use letters, digits, dots, colons, underscores or hyphens.')
+    return value
+
+
+# iOS ---------------------------------------------------------------------
+
+def ios_devices():
+    from .apple_devices import device_json
+    try:
+        return device_json(['list', 'devices'])['devices']
+    except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+        raise DeviceUnavailable('The Xcode device service is unavailable.') from error
+
+
+def ios_match(devices, device):
+    """Match the catalog ID (hardware UDID or CoreDevice identifier) to one paired device."""
+    matches = [row for row in devices if device in (
+        row.get('identifier'), (row.get('hardwareProperties') or {}).get('udid'))]
+    if len(matches) > 1:
+        raise ValueError('More than one paired iOS device matches ' + device + '.')
+    return matches[0] if matches else None
+
+
+def ios_ready(device):
+    row = ios_match(ios_devices(), device)
+    if row is None:
+        raise DeviceUnavailable('Waiting for the paired iOS device ' + device + '.')
+    connection = row.get('connectionProperties') or {}
+    if connection.get('tunnelState') not in (None, 'connected', 'disconnected'):
+        raise DeviceUnavailable('Waiting for the iOS device connection: ' + device + '.')
+    if (row.get('deviceProperties') or {}).get('bootState') not in (None, 'booted'):
+        raise DeviceUnavailable('Waiting for the iOS device to finish starting: ' + device + '.')
+    return row
+
+
+def extract_app(package, directory):
+    """Return the single .app inside a ZIP or IPA, or the .app folder itself."""
+    package = Path(package)
+    if package.is_dir():
+        if package.suffix != '.app':
+            raise ValueError('Expected an .app folder, ZIP or IPA.')
+        return package
+    if not zipfile.is_zipfile(package):
+        raise ValueError('Expected an .app folder, ZIP or IPA.')
+    subprocess.run(['/usr/bin/ditto', '-x', '-k', '--norsrc', '--noextattr', '--noqtn',
+                    str(package), str(directory)], check=True)
+    apps = [path for path in (*Path(directory).glob('*.app'), *Path(directory).glob('Payload/*.app'))
+            if path.is_dir()]
+    if len(apps) != 1:
+        raise ValueError('The package must contain exactly one app.')
+    return apps[0]
+
+
+def provisioning(app):
+    profile = app / 'embedded.mobileprovision'
+    if not profile.is_file():
+        raise ValueError('The app has no embedded provisioning profile; device builds must be signed.')
+    data = subprocess.check_output(['/usr/bin/security', 'cms', '-D', '-i', str(profile)], stderr=subprocess.DEVNULL)
+    return plistlib.loads(data)
+
+
+def ios_identity(app, device, bundle_id=None):
+    info = plistlib.loads((app / 'Info.plist').read_bytes())
+    identity = dict(bundleIdentifier=info.get('CFBundleIdentifier'), version=info.get('CFBundleShortVersionString'),
+                    bundleVersion=info.get('CFBundleVersion'))
+    if any(not isinstance(value, str) or not value for value in identity.values()):
+        raise ValueError('The app is missing its bundle ID, version or build.')
+    if bundle_id and identity['bundleIdentifier'] != bundle_id:
+        raise ValueError('The app bundle ID is not ' + bundle_id + '.')
+    if info.get('DTPlatformName', 'iphoneos') != 'iphoneos':
+        raise ValueError('The app was not built for iOS devices.')
+    profile = provisioning(app)
+    covered = {value.casefold() for value in profile.get('ProvisionedDevices', [])}
+    if not profile.get('ProvisionsAllDevices') and device.casefold() not in covered:
+        raise ValueError('The app\'s provisioning profile does not include device ' + device +
+                         '. Register it with the team and rebuild.')
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return identity
+
+
+def ios_installed(device, bundle_id):
+    from .apple_devices import device_json
+    apps = device_json(['device', 'info', 'apps', '--device', device]).get('apps')
+    if not isinstance(apps, list):
+        raise RuntimeError('The installed app list is unreadable; installation is unverified.')
+    matches = [row for row in apps if isinstance(row, dict) and row.get('bundleIdentifier') == bundle_id]
+    return matches[0] if len(matches) == 1 else None
+
+
+def ios_install(device, package, bundle_id=None):
+    from .apple_devices import device_json
+    ios_ready(device)
+    with TemporaryDirectory(prefix='build-manager-install-') as directory:
+        app = extract_app(package, directory)
+        expected = ios_identity(app, device, bundle_id)
+        yield dict(platform='ios', **expected)
+        device_json(['device', 'install', 'app', '--device', device, str(app)], timeout=600)
+    installed = ios_installed(device, expected['bundleIdentifier'])
+    if installed is None or any(installed.get(key) != value for key, value in expected.items()):
+        raise RuntimeError('The installed app differs from the prepared package; installation is unverified.')
+    yield dict(installed={key: installed[key] for key in expected})
+
+
+# Android -----------------------------------------------------------------
+
+def adb():
+    candidates = [os.environ.get('ANDROID_HOME'), os.environ.get('ANDROID_SDK_ROOT'),
+                  str(Path.home() / 'Library/Android/sdk'), str(Path.home() / 'Android/Sdk')]
+    for root in filter(None, candidates):
+        path = Path(root) / 'platform-tools' / ('adb.exe' if os.name == 'nt' else 'adb')
+        if path.is_file():
+            return str(path)
+    found = shutil.which('adb')
+    if not found:
+        raise ValueError('Android platform-tools (adb) are missing. Install the Android SDK or set ANDROID_HOME.')
+    return found
+
+
+def adb_run(*arguments, timeout=60):
+    result = subprocess.run([adb(), *arguments], capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout).strip()[-500:] or 'adb failed.')
+    return result.stdout
+
+
+def _state(target):
+    try:
+        state = subprocess.run([adb(), '-s', target, 'get-state'], capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return ''
+    return state.stdout.strip() if not state.returncode else ''
+
+
+def _serial(target):
+    try:
+        return adb_run('-s', target, 'shell', 'getprop', 'ro.serialno', timeout=20).strip()
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return ''
+
+
+def android_ready(device):
+    """Return the adb target for a device serial: USB, or a paired wireless debugging endpoint."""
+    if _state(device) == 'device':
+        return device
+    # Wireless debugging advertises paired devices over mDNS; connect and match the hardware serial.
+    try:
+        services = adb_run('mdns', 'services', timeout=20)
+    except (RuntimeError, subprocess.TimeoutExpired):
+        services = ''
+    for line in services.splitlines():
+        if device in line and '_adb-tls-connect' in line:
+            endpoint = line.split()[-1]
+            if re.fullmatch(r'[0-9A-Za-z.:\[\]-]+:\d+', endpoint):
+                subprocess.run([adb(), 'connect', endpoint], capture_output=True, text=True, timeout=20)
+    listed = adb_run('devices', timeout=20).splitlines()[1:]
+    for target in (row.split()[0] for row in listed if row.strip().endswith('device')):
+        if target != device and _serial(target) == device:
+            return target
+    raise DeviceUnavailable('Waiting for Android device ' + device +
+                            ' (connect it by USB or turn on wireless debugging, and allow debugging).')
+
+
+def apk_identity(package):
+    """Read the package name and version from the APK's manifest with aapt2 when available."""
+    sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or str(Path.home() / 'Library/Android/sdk')
+    tools = sorted(Path(sdk).glob('build-tools/*/aapt2'))
+    if not tools:
+        return {}
+    output = subprocess.check_output([str(tools[-1]), 'dump', 'badging', str(package)], text=True)
+    match = re.search(r"package: name='([^']+)' versionCode='([^']*)' versionName='([^']*)'", output)
+    return dict(packageName=match[1], versionCode=match[2], versionName=match[3]) if match else {}
+
+
+def android_install(device, package, package_name=None):
+    if not zipfile.is_zipfile(package) or Path(package).suffix != '.apk':
+        raise ValueError('Expected an APK.')
+    target = android_ready(device)
+    expected = apk_identity(package)
+    if package_name and expected.get('packageName', package_name) != package_name:
+        raise ValueError('The APK package name is not ' + package_name + '.')
+    name = package_name or expected.get('packageName')
+    yield dict(platform='android', connection=target, **expected)
+    # Exact reviewed bytes: no uninstall, downgrade or re-signing; a signer mismatch stops here.
+    adb_run('-s', target, 'install', '-r', str(package), timeout=600)
+    installed = {}
+    if name:
+        dump = adb_run('-s', target, 'shell', 'dumpsys', 'package', name)
+        code = re.search(r'versionCode=(\d+)', dump)
+        if not code or expected.get('versionCode') and code[1] != expected['versionCode']:
+            raise RuntimeError('The installed app version differs from the prepared APK; installation is unverified.')
+        installed = dict(packageName=name, versionCode=code[1])
+    yield dict(installed=installed)
+
+
+# Commands ----------------------------------------------------------------
+
+def install(platform, device, package, receipt, identity=None):
+    device, package, receipt = checked_device(device), Path(package), Path(receipt)
+    attempt = receipt.with_name(receipt.stem + '.attempt.json')
+    if receipt.exists() or attempt.exists():
+        raise ValueError('Reconcile the recorded installation on ' + device + ' before retrying.')
+    steps = (ios_install if platform == 'ios' else android_install)(device, package, identity)
+    # The first yield follows every read-only check; record the attempt before installing.
+    prepared = next(steps)
+    record = dict(schema=1, device=device, package=str(package), package_sha256=digest(package), **prepared,
+                  operation=os.environ.get('BUILD_MANAGER_OPERATION_ID'))
+    write_json(attempt, dict(record, status='unknown'))
+    record.update(next(steps))
+    write_json(receipt, dict(record, status='installed'))
+    attempt.unlink()
+    print('Installed on ' + device + '.', flush=True)
+    return record
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('action', choices=('ready', 'install'))
+    parser.add_argument('platform', choices=('ios', 'android'))
+    parser.add_argument('--device', required=True)
+    parser.add_argument('--package', type=Path)
+    parser.add_argument('--receipt', type=Path)
+    parser.add_argument('--bundle-id', help='Expected iOS bundle ID')
+    parser.add_argument('--package-name', help='Expected Android package name')
+    args = parser.parse_args(argv)
+    device = checked_device(args.device)
+    if args.action == 'ready':
+        (ios_ready if args.platform == 'ios' else android_ready)(device)
+        print('Device is available: ' + device, flush=True)
+        return 0
+    if not args.package or not args.receipt:
+        parser.error('install needs --package and --receipt.')
+    install(args.platform, device, args.package, args.receipt,
+            args.bundle_id if args.platform == 'ios' else args.package_name)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except DeviceUnavailable as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(UNAVAILABLE)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(1)

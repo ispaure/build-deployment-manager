@@ -96,6 +96,20 @@ the transport must still drain stdout and deliver subsequent complete lines
 from the same execution. Use `status --full` or the retained `result.json`
 to recover authoritative evidence after an interruption.
 
+`run_plan(..., preset=NAME)`, the run module's `--preset NAME` and
+`build-manager start --preset NAME` record the preset name in a new run's
+`result.json` as `preset`; it is descriptive only and never changes execution.
+Resumes keep the recorded value. Home's history filters by it, and a run still
+recorded as running is followed by re-reading `result.json` when it changes,
+without taking any run lock.
+
+The Manager window starts runs through `python -m build_manager.run_relay --
+-m build_manager …`. The relay starts the executor in a new process session
+(detached on Windows) with stdout and stderr going to unlinked temporary files,
+passes them on to the window, and exits with the executor's code. Closing the
+window or quitting the Manager ends only the relay; the run continues as a CLI
+run would and is cancelled only through its cancel file.
+
 On resume, optional `reconcile(step_id, row)` supplies project-owned, read-only
 outcome verification for an uncertain external phase. The executor invokes it
 under the run's supervisor lock. Return an evidenced receipt with `status='passed'`

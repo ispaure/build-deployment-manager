@@ -15,10 +15,10 @@ one test file. Copy it into a fresh ignored evidence directory. A private
 and its pinned commonUtils from the explicit `Python/` source root.
 
 ```sh
-mkdir -p tmp/test-results/onboarding
-cp -R Python/tests/fixtures/testing_project tmp/test-results/onboarding/project
-.venv/bin/python -m venv --without-pip tmp/test-results/onboarding/project/.venv
-tmp/test-results/onboarding/project/.venv/bin/python -c '
+mkdir -p tmp/scratch/onboarding
+cp -R Python/tests/fixtures/testing_project tmp/scratch/onboarding/project
+.venv/bin/python -m venv --without-pip tmp/scratch/onboarding/project/.venv
+tmp/scratch/onboarding/project/.venv/bin/python -c '
 import site
 from pathlib import Path
 
@@ -26,7 +26,7 @@ site_dir = Path(site.getsitepackages()[-1])
 source_root = Path("Python").resolve()
 (site_dir / "reviewed-manager.pth").write_text(str(source_root) + "\n", encoding="utf-8")
 '
-(cd tmp/test-results/onboarding/project && .venv/bin/python -m unittest discover -s tests -v)
+(cd tmp/scratch/onboarding/project && .venv/bin/python -m unittest discover -s tests -v)
 ```
 
 Use a different run ID if `onboarding/project` already exists. Both standalone
@@ -39,7 +39,7 @@ registering it, because registration authorizes its code to run.
 
 ```sh
 BM=.venv/bin/build-manager
-EXAMPLE=tmp/test-results/onboarding
+EXAMPLE=tmp/scratch/onboarding
 "$BM" --registry "$EXAMPLE/registry" add "$EXAMPLE/project"
 "$BM" --registry "$EXAMPLE/registry" capabilities
 "$BM" --registry "$EXAMPLE/registry" plan --operation Test --target host \
@@ -60,11 +60,35 @@ assertion and retained JUnit report. To try the GUI, register the same fixture
 in the app, choose **Project operation → Test** with **host / Local** and select
 **Display-name unit tests**. Remove the app registration when finished.
 
+## Let the Manager build the plans
+
+The fixture's bridge builds its own Test plan. A project can instead declare a
+[Manager test route](test-manifests.md#manager-test-route) and keep only its
+tests, `build-tests.json`, runner and optional structure checker:
+
+1. Give the runner a JUnit option, and optionally JSON and suite options, and
+   list them in `report_args`.
+2. Map each `build-tests.json` interpreter name in `interpreters`. Use
+   `@manager` for suites that import the Manager.
+3. Add `--inventory` output to the structure checker, if it has one, and declare
+   it as `inventory`.
+4. Name the build operations to gate in `before`, and set `journeys` for an
+   adapter with combined journeys.
+5. Adapter projects also list the files the tests need in `source` and declare
+   the route operation, usually `Test`, in their capabilities. Command projects
+   capture `commands.source` and gain the operation automatically.
+
+Then delete the adapter's Test plan, its suite glue and its gating code. Run
+`test_test_route.py` through [validation](validation.md) to see registration,
+Test plans for both project kinds, build and delivery-journey gates, and
+unchanged behavior without the block.
+
 ## Apply the pattern
 
 | What you want the Manager to show | What to provide |
 | --- | --- |
-| Suite choices | Declare applicable `test_suites` in `build-project.json` and implement exact selection in the adapter. |
+| Suite choices | Declare applicable `test_suites` in `build-project.json` and implement exact selection in the adapter, or let the test route select by suite group. |
+| Tests ahead of builds | Name the build operations in `test_route.before`, or depend every root build step on the test phases in the adapter. |
 | Executable checks | Create phases from [test manifests](test-manifests.md) or existing project runners. Bind prerequisites and the captured source. |
 | Planned test files | Supply `Phase.test_files` from the selected source and suite. |
 | Actual cases and timings | Declare unique JUnit artifacts and emit structured evidence on failure as well as success. |

@@ -60,6 +60,7 @@ class VerifyContinuationTask(QRunnable):
             value = VerifiedContinuation(self.path, plan, report, steps, approvals, change)
             self.results.put((self.revision, value, None))
         except Exception as error:
-            self.results.put((self.revision, None, str(error)))
+            from .preparation_ui import failure_text
+            self.results.put((self.revision, None, failure_text(error)))
         finally:
             self.done.set()

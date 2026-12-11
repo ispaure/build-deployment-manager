@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--approve-step', action='append', default=[])
     parser.add_argument('--cancel-file', type=Path, help='Owned cancellation request marker from a local UI')
     parser.add_argument('--event-format', choices=EVENT_FORMATS, default='snapshot')
+    parser.add_argument('--preset', help='Name of the preset the run was chosen from; recorded for history')
     args = parser.parse_args()
     cancelled = Event()
     for name in (signal.SIGINT, signal.SIGTERM):
@@ -66,7 +67,8 @@ def main():
                 raise ValueError('Reviewed artifact identity changed; inspect and approve the current preparation.')
         report = Executor(cancelled=cancelled, event=event, event_format=args.event_format).run(
             plan, args.output, confirmed=args.confirm, resume=args.resume, approvals=approvals,
-            engine_review=args.engine_review_identity, retry_failed=not args.no_retry_failed)
+            engine_review=args.engine_review_identity, retry_failed=not args.no_retry_failed,
+            preset=None if args.resume else args.preset)
     except (OSError, ValueError, RuntimeError) as error:
         print(json.dumps(dict(type='error', error=str(error))), flush=True)
         return 1

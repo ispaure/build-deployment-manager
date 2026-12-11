@@ -124,7 +124,7 @@ finishes. If the run is still waiting for admission, interrupt its controller.
 | Read adapter-owned storage | `storage --project PROJECT` |
 | Remove exact reviewed outputs | `storage --project PROJECT --delete 'GROUP=NAME' --confirm` |
 | Retire a superseded run and release its holds | `storage --project PROJECT --retire-workflow NAME_OR_PATH --confirm` |
-| Write fresh runs to checkout-local `tmp/test-results/build-manager/` | `set-results-layout PROJECT tmp` |
+| Write fresh runs to checkout-local `tmp/build-manager/runs/` | `set-results-layout PROJECT tmp` |
 | Restore the descriptor result location | `set-results-layout PROJECT descriptor` |
 | Edit the tracked app version through a supporting adapter | `set-version VERSION --project PROJECT` |
 | Check optional project tooling or explicitly repair it | [Setup command and authorization](setup.md#check-or-repair-project-tooling) |
@@ -165,5 +165,18 @@ incremental test inventories. See the [event protocol](../development/automation
 
 A successful `status` means the evidence was readable. Read its `status`
 field for the recorded workload outcome.
+
+Failures are also written to stderr as readable log lines, so stdout stays
+valid JSON:
+
+```text
+[ERR] build-manager | status: Saved result is missing.
+```
+
+Lines are coloured only on an interactive terminal, and not when `NO_COLOR`
+is set. An unexpected internal failure uses `error.code: internal_error`,
+logs `[CRT]` and prints its traceback. Set `BUILD_MANAGER_TRACEBACK=1` to
+include tracebacks for ordinary request failures too. The command line never
+opens windows; error popups belong to the desktop app.
 
 [User guide](user.md)

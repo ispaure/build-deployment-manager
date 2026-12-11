@@ -35,6 +35,7 @@ class GroupedFlowView(QWidget):
         body.setContentsMargins(0, 0, 0, 0)
         toolbar = QHBoxLayout()
         self.all_tasks = QPushButton('All tasks')
+        self.all_tasks.setFlat(True)
         self.all_tasks.clicked.connect(self.close_group)
         self.all_tasks.setVisible(not nested_navigation)
         toolbar.addWidget(self.all_tasks)
@@ -58,6 +59,7 @@ class GroupedFlowView(QWidget):
         self.map.setMinimumHeight(180)
         for title, callback in [('Fit', self.fit), ('+', lambda: self.map.zoom(1.2)), ('−', lambda: self.map.zoom(1 / 1.2))]:
             button = QPushButton(title)
+            button.setFlat(True)
             button.setAccessibleName({'Fit': 'Fit entire workflow', '+': 'Zoom in', '−': 'Zoom out'}[title])
             button.setToolTip(button.accessibleName())
             if title == '+':

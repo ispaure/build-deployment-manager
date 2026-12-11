@@ -141,7 +141,8 @@ class DependencyFlowTests(unittest.TestCase):
             view = ConfigurationView(project)
             try:
                 self.assertEqual(set(view.destination_checks), {'firebase', 'testflight'})
-                self.assertTrue(any('Development devices' in row.text() and 'not supported' in row.text()
+                # One quiet line names it; the reason is in its tooltip.
+                self.assertTrue(any('Development devices' in row.text() and 'not supported' in row.toolTip()
                     for row in view.sections['delivery'].findChildren(QLabel)))
             finally:
                 view.run_fields.stop(); view.close()

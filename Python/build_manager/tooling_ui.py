@@ -27,7 +27,8 @@ class ToolingTask(QRunnable):
                      if self.action == 'update' else self.project.tooling_status(cancelled=self.cancelled.is_set))
             self.results.put((validate_status(value), None))
         except Exception as error:
-            self.results.put((None, str(error)))
+            from .preparation_ui import failure_text
+            self.results.put((None, failure_text(error)))
         finally:
             self.done.set()
 
@@ -81,6 +82,9 @@ class ProjectToolingDialog(QDialog):
             self.environments.clear(); self.revision.clear()
             self.message.setText(Redactor()(error))
             self.update.setEnabled(False)
+            from .ui_components import show_error
+            show_error(self, 'Tooling update failed' if updated else 'Tooling status unavailable',
+                       self.message.text(), Redactor()(getattr(error, 'details', '')))
             return
         self.last_status = value
         self.was_updated = self.was_updated or updated and value['ready']

@@ -80,7 +80,7 @@ class RunChoicesTests(unittest.TestCase):
 
     def test_single_settings_entry_and_whole_page_scroll(self):
         with TemporaryDirectory() as directory:
-            window=ManagerWindow(Registry(Path(directory)/'registry'));window.resize(900,600);window.show()
+            window=ManagerWindow(Registry(Path(directory)/'registry'));window.show_runs();window.resize(900,600);window.show()
             try:
                 self.app.processEvents()
                 visible=[w for w in window.findChildren(QPushButton) if w.isVisible() and w.text()=='Project settings…']

@@ -12,8 +12,9 @@ Documentation lives in the root docs wiki, starting at docs/docs.md.
 User setup and workflows belong in docs/user/; architecture, adapter contracts
 and validation belong in docs/development/. Each folder
 has a same-named landing linking every child. Every page begins with an H1.
-Save new Manager repository test evidence under ignored `tmp/test-results/<run-id>/`
-and other repository-local scratch under `tmp/`. Keep raw evidence outside public
+Save new Manager repository test evidence under ignored `tmp/evidence/<run-id>/`
+and other repository-local scratch under `tmp/scratch/`; `tmp/build-manager/` is
+Manager-owned (see docs/development/project-integration.md#checkout-folder-layout). Keep raw evidence outside public
 documentation. Resolve historical receipts from their recorded paths. Project
 adapters own storage policy for their checkouts.
 

@@ -15,6 +15,7 @@ def scaffold(root, name, project_id, argv):
     if not root.is_dir():
         raise ValueError('Choose an existing project directory.')
     descriptor = dict(schema=1, adapter_api=1, project_id=project_id, name=name,
+        results='tmp/build-manager/runs',
         commands=dict(source=[], operations={'Check': [dict(id='check', argv=argv, effect='test')]}))
     from .command_project import normalize
     normalize(descriptor)

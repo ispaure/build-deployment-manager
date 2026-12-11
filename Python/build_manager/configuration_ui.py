@@ -38,6 +38,56 @@ class ConfigurationSection(QWidget):
         self.toggle.setChecked(True)
 
 
+class CurrentPageTabs(QTabWidget):
+    """Measure only the visible page.
+
+    QTabWidget reserves its tallest page's height. Inside the editor's scroll
+    area a short Source page would otherwise scroll through Delivery's space.
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.currentChanged.connect(lambda _: self.updateGeometry())
+
+    def _measure(self, minimum):
+        page = self.currentWidget()
+        # The bar scrolls its tabs, so its minimum width stays small with large text.
+        size = self.tabBar().minimumSizeHint() if minimum else self.tabBar().sizeHint()
+        if page is not None:
+            hint = page.minimumSizeHint() if minimum else page.sizeHint()
+            size.setWidth(max(size.width(), hint.width()))
+            size.setHeight(size.height() + hint.height())
+        return size
+
+    def sizeHint(self):
+        return self._measure(False)
+
+    def minimumSizeHint(self):
+        return self._measure(True)
+
+    def heightForWidth(self, width):
+        page = self.currentWidget()
+        if page is None:
+            return self.tabBar().sizeHint().height()
+        height = page.heightForWidth(width) if page.hasHeightForWidth() else -1
+        return self.tabBar().sizeHint().height() + (height if height >= 0 else page.sizeHint().height())
+
+
+class _StretchLast:
+    """A page layout whose added widgets stay above its trailing stretch."""
+
+    def __init__(self, layout):
+        self.layout = layout
+
+    def addWidget(self, widget, *args, **kwargs):
+        self.layout.insertWidget(self.layout.count() - 1, widget, *args, **kwargs)
+
+    def addLayout(self, layout, *args, **kwargs):
+        self.layout.insertLayout(self.layout.count() - 1, layout, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.layout, name)
+
+
 class ConfigurationView(QWidget):
     def __init__(self, project, parent=None):
         super().__init__(parent)
@@ -45,12 +95,6 @@ class ConfigurationView(QWidget):
         self.body_layout = QVBoxLayout(self)
         self.body_layout.setContentsMargins(0, 0, 0, 0)
         self.body_layout.setSpacing(12)
-        self.editor = QWidget()
-        configuration_layout = QVBoxLayout(self.editor)
-        configuration_layout.setContentsMargins(0, 0, 4, 0)
-        self.editor_scroll = resizable_scroll_area()
-        self.editor_scroll.setWidget(self.editor)
-        self.editor_scroll.setAccessibleName('Workflow configuration sections')
         from .workflow_ui import WorkflowGraphView
         self.proposed_flow = WorkflowGraphView()
         self.proposed_flow.scroll.readable_scale = .75
@@ -65,7 +109,6 @@ class ConfigurationView(QWidget):
         self.editor_pane = QWidget()
         self.editor_layout = QVBoxLayout(self.editor_pane)
         self.editor_layout.setContentsMargins(0, 0, 0, 0)
-        self.editor_layout.addWidget(self.editor_scroll, 1)
         self.splitter.addWidget(self.editor_pane)
         self.splitter.addWidget(preview)
         self.splitter.setSizes([420, 580])
@@ -104,7 +147,12 @@ class ConfigurationView(QWidget):
         self.preset_work_type.hide()
         self.override_goal = QPushButton('Override work type', self)
         self.override_goal.hide()
-        work_row = QHBoxLayout()
+        # The work type follows the tabs: delivery when a destination is chosen,
+        # otherwise the "What to run" choice on the Platforms tab. The row stays
+        # as the shared model for presets and callers, hidden from view.
+        self.work_type_row = QWidget(self)
+        work_row = QHBoxLayout(self.work_type_row)
+        work_row.setContentsMargins(0, 0, 0, 0)
         work_label = QLabel('&Work type')
         work_label.setBuddy(self.goal)
         work_label.setAlignment(Qt.AlignmentFlag.AlignVCenter)
@@ -112,7 +160,8 @@ class ConfigurationView(QWidget):
         work_row.addWidget(self.goal, 1)
         work_row.addWidget(self.preset_work_type, 1)
         work_row.addWidget(self.override_goal)
-        self.editor_layout.insertLayout(1, work_row)
+        self.editor_layout.insertWidget(1, self.work_type_row)
+        self.work_type_row.hide()
         self.preset_note = QLabel('Overrides for this run', self)
         self.preset_note.setAccessibleName('Preset override status')
         self.preset_note.hide()
@@ -137,15 +186,26 @@ class ConfigurationView(QWidget):
         self.blocker_strip.hide()
         self.blocker_actions, self.current_blockers = {}, ()
         self.body_layout.addWidget(self.blocker_strip)
-        self.config_tabs = QTabWidget()
+        self.config_tabs = CurrentPageTabs()
         self.config_tabs.setAccessibleName('Workflow configuration')
         self.config_tabs.setUsesScrollButtons(True)
         style_tabs(self.config_tabs)
-        self.config_pages, self.page_layouts = {}, {}
+        # Source, Platforms, Delivery and Options are sections of one draft:
+        # a segmented switch rather than another row of page tabs.
+        self.config_tabs.setDocumentMode(True)
+        self.config_tabs.tabBar().setProperty('segmented', True)
+        self.config_tabs.tabBar().setDrawBase(False)
+        self.config_pages, self.page_layouts, self.page_contents = {}, {}, {}
+        # Each page scrolls on its own below the switch, so Source, Platforms,
+        # Delivery and Options stay in reach however long a page is.
         for key, label in [('source', 'Source'), ('platforms', 'Platforms'), ('delivery', 'Delivery'), ('advanced', 'Options')]:
-            page = QWidget(); body = QVBoxLayout(page); body.setContentsMargins(4, 4, 4, 4); body.setSpacing(6)
-            self.config_tabs.addTab(page, label); self.config_pages[key], self.page_layouts[key] = page, body
-        configuration_layout.addWidget(self.config_tabs, 1)
+            content = QWidget(); body = QVBoxLayout(content); body.setContentsMargins(4, 4, 8, 4); body.setSpacing(6)
+            body.addStretch()
+            page = resizable_scroll_area(); page.setWidget(content)
+            page.setAccessibleName(label + ' choices')
+            self.config_tabs.addTab(page, label)
+            self.config_pages[key], self.page_layouts[key], self.page_contents[key] = page, _StretchLast(body), content
+        self.editor_layout.addWidget(self.config_tabs, 1)
         def section(key, label, expanded=True):
             item = ConfigurationSection(label, expanded=True)
             item.toggle.hide()
@@ -198,6 +258,33 @@ class ConfigurationView(QWidget):
             note = QLabel('This project supports one platform per run. Choose Project operation to select a project workflow.')
             note.setWordWrap(True)
             guided_layout.addWidget(note)
+        # What to run when nothing is delivered; choosing a destination means delivery.
+        self.run_kind_row = QWidget()
+        kind_row = QHBoxLayout(self.run_kind_row)
+        kind_row.setContentsMargins(0, 0, 0, 4)
+        kind_label = QLabel('What to run')
+        kind_row.addWidget(kind_label)
+        self.run_kind_group = QButtonGroup(self)
+        self.run_kind_buttons = {}
+        for value, text, tip in (('validate', 'Checks and tests', 'Run the selected platforms’ checks and tests'),
+                                 ('build', 'Build only', 'Build without running tests'),
+                                 ('advanced', 'Project operation', 'Run one of the project’s own operations')):
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setToolTip(tip)
+            button.setAccessibleName('What to run: ' + text)
+            self.run_kind_group.addButton(button)
+            self.run_kind_buttons[value] = button
+            button.clicked.connect(lambda checked=False, value=value: self.choose_run_kind(value))
+            kind_row.addWidget(button)
+        kind_row.addStretch()
+        self.run_kind_note = QLabel()
+        self.run_kind_note.setWordWrap(True)
+        self.run_kind_note.setStyleSheet('color: palette(placeholder-text); font-style: italic;')
+        self.run_kind_buttons['advanced'].setVisible(bool(project.operations))
+        platforms.body.addWidget(self.run_kind_row)
+        platforms.body.addWidget(self.run_kind_note)
+        self.last_run_kind = 'validate'
         platforms.body.addWidget(self.guided)
         self.legacy = QWidget()
         legacy_layout = QVBoxLayout(self.legacy)
@@ -263,6 +350,16 @@ class ConfigurationView(QWidget):
             control.setAccessibleName(label)
             advanced_form.addRow(label, control)
         advanced.body.addLayout(advanced_form)
+        # Per-run facts the project previews (next build numbers); read when the
+        # section first opens, since it asks the project adapter.
+        self.run_facts = QLabel(self)
+        self.run_facts.setWordWrap(True)
+        self.run_facts.setAccessibleName('Next build numbers')
+        self.run_facts.setStyleSheet('color: palette(placeholder-text); font-style: italic;')
+        self.run_facts.hide()
+        advanced_form.insertRow(advanced_form.rowCount() - 1, '', self.run_facts)
+        self._facts_queue = None
+        advanced.toggle.toggled.connect(lambda expanded: expanded and self.read_run_facts())
         # Retain aggregate feedback for legacy callers; visible guidance belongs
         # to the owning setting and the actionable requirement buttons.
         self.readiness = QLabel(self)
@@ -275,6 +372,10 @@ class ConfigurationView(QWidget):
         self.goal.currentIndexChanged.connect(self.update_mode)
         for control in (*self.platform_checks.values(), *self.destination_checks.values()):
             control.toggled.connect(self.update_mode)
+        # Only a person's click turns a run into a delivery; restoring a preset
+        # sets the work type itself.
+        for control in self.destination_checks.values():
+            control.clicked.connect(self.destinations_changed)
         for location in self.platform_backends.values():
             location.currentTextChanged.connect(self.location_changed)
         for control in (self.operation, self.platform, self.backend, self.suite):
@@ -299,6 +400,21 @@ class ConfigurationView(QWidget):
         if event.type() in {QEvent.Type.FontChange, QEvent.Type.StyleChange} and hasattr(self, 'platform_table'):
             self.size_platform_rows()
 
+    def choose_run_kind(self, value):
+        """What to run without delivery; ignored while a destination is chosen."""
+        self.last_run_kind = value
+        if self.goal.currentData() != 'deliver':
+            self.choose_goal(value)
+        self.update_mode()
+
+    def destinations_changed(self, *_):
+        delivering = any(control.isChecked() for control in self.destination_checks.values())
+        goal = self.goal.currentData()
+        if delivering and goal != 'deliver':
+            self.goal.setCurrentIndex(self.goal.findData('deliver'))
+        elif not delivering and goal == 'deliver':
+            self.goal.setCurrentIndex(self.goal.findData(self.last_run_kind))
+
     def choose_goal(self, value):
         self.goal.setCurrentIndex(self.goal.findData(value))
         self.open_goal_section()
@@ -313,10 +429,61 @@ class ConfigurationView(QWidget):
     def source_revision_changed(self, *_):
         self.source_selection.source_revision_changed()
 
-    def ensureWidgetVisible(self, widget):
-        if self.editor.isAncestorOf(widget):
-            self.editor_scroll.ensureWidgetVisible(widget, 16, 32)
+    @property
+    def editor_scroll(self):
+        """The scroll area of the page on screen (each choice page scrolls alone)."""
+        return self.config_tabs.currentWidget()
+
+    @property
+    def editor(self):
+        return self.editor_scroll.widget()
+
+    def read_run_facts(self):
+        """Ask the project for rows it marks "display": "run" and show them by the override."""
+        if self._facts_queue is not None or not hasattr(self.project, 'load_settings'):
             return
+        from queue import Queue
+        from PySide6.QtCore import QRunnable, QThreadPool, QTimer
+        queue = self._facts_queue = Queue()
+        project = self.project
+
+        class Read(QRunnable):
+            def run(self):
+                try:
+                    queue.put(project.load_settings())
+                except Exception as error:
+                    queue.put(error)
+
+        timer = QTimer(self)
+        timer.setInterval(100)
+
+        def poll():
+            if queue.empty():
+                return
+            timer.stop()
+            self._facts_queue = None
+            self.show_run_facts(queue.get())
+        timer.timeout.connect(poll)
+        timer.start()
+        QThreadPool.globalInstance().start(Read())
+
+    def show_run_facts(self, rows):
+        if not isinstance(rows, dict):
+            return
+        facts = [(entry.get('label') or name, entry.get('value'), entry.get('description', ''))
+                 for name, entry in rows.items() if isinstance(entry, dict) and entry.get('display') == 'run']
+        if not facts:
+            return
+        self.run_facts.setText('Next: ' + ' · '.join(f'{label} {value}' for label, value, _ in facts)
+                               + '. Reserved when a build starts; set an override above to use another number.')
+        self.run_facts.setToolTip('\n'.join(description for *_rest, description in facts if description))
+        self.run_facts.show()
+
+    def ensureWidgetVisible(self, widget):
+        for key, content in self.page_contents.items():
+            if content.isAncestorOf(widget):
+                self.config_pages[key].ensureWidgetVisible(widget, 16, 32)
+                return
         parent = self.parentWidget()
         while parent is not None:
             if isinstance(parent, QScrollArea):
@@ -335,14 +502,25 @@ class ConfigurationView(QWidget):
         self.legacy.setVisible(not integrated)
         self.legacy_form.setRowVisible(self.operation, self.goal.currentData() == 'advanced')
         self.sections['validation'].setVisible(self.goal.currentData() in {'validate', 'deliver'} and bool(self.platform_checks))
-        self.sections['delivery'].setVisible(self.goal.currentData() == 'deliver')
-        self.config_tabs.setTabEnabled(self.config_tabs.indexOf(self.config_pages['delivery']), self.goal.currentData() == 'deliver')
+        # Destinations live here, so the section stays available for every run.
+        self.sections['delivery'].setVisible(True)
+        goal = self.goal.currentData()
+        if goal != 'deliver':
+            self.last_run_kind = goal
+        for value, button in self.run_kind_buttons.items():
+            button.setChecked(value == ('validate' if goal == 'deliver' else goal))
+            button.setEnabled(goal != 'deliver' or value == 'validate')
+        self.run_kind_note.setText('Delivery runs the selected platforms’ checks first. Clear the destinations '
+                                   'in Delivery to build only or run a project operation.' if goal == 'deliver' else '')
+        self.run_kind_note.setVisible(goal == 'deliver')
+        # Destinations are always available; choosing one makes this a delivery.
+        self.config_tabs.setTabEnabled(self.config_tabs.indexOf(self.config_pages['delivery']), True)
         for target, location in self.platform_backends.items():
             location.setEnabled(self.platform_checks[target].isChecked() and self.selectable_backends)
         for name, options in self.destination_options.items():
             options.setVisible(self.goal.currentData() == 'deliver' and self.destination_checks[name].isChecked())
         for control in self.destination_checks.values():
-            control.setEnabled(self.goal.currentData() == 'deliver')
+            control.setEnabled(True)
         field_body = self.sections['advanced' if self.goal.currentData() in {'advanced', 'build'} else 'delivery'].body
         if self.goal.currentData() == 'deliver':
             categories = {self.destination_categories[name] for row in self.run_fields.fields
@@ -484,6 +662,7 @@ class ConfigurationView(QWidget):
             self.proposed_flow.select(key)
         self.open_section(blocker.section, blocker.target)
         if blocker.field in self.run_fields.controls:
+            self.run_fields.reveal(blocker.field)
             control = self.run_fields.controls[blocker.field]
             self.ensureWidgetVisible(control)
             control.setFocus(Qt.FocusReason.TabFocusReason)
@@ -512,7 +691,8 @@ class ConfigurationView(QWidget):
             control = self.source_mode
         elif section == 'delivery' and target in self.destination_checks:
             control = next((self.run_fields.controls[row['id']] for row in self.run_fields.fields
-                if row.get('destinations') == [target] and row['id'] in self.run_fields.active_fields),
+                if row.get('destinations') == [target] and row['id'] in self.run_fields.active_fields
+                and not self.run_fields.controls[row['id']].isHidden()),
                 self.destination_checks[target])
         elif section == 'platforms' and target in self.platform_checks:
             control = self.platform_checks[target]
@@ -556,6 +736,8 @@ class ConfigurationView(QWidget):
         choices['run_overrides'] = self.preset_overrides(saved, choices)
         saved = dict(saved, run_overrides={key: value for key, value in saved.get('run_overrides', {}).items()
                                           if key in self.run_fields.controls})
+        if saved.get('goal', 'deliver') != 'deliver' and 'selected_destinations' in saved:
+            saved['selected_destinations'] = []
         for name in ('platform_backends', 'run_options'):
             choices[name] = {key: choices[name].get(key) for key in saved.get(name, {})}
         return all(choices.get(key) == value for key, value in saved.items())
@@ -586,7 +768,9 @@ class ConfigurationView(QWidget):
             run_overrides=self.run_fields.saved_values(), suite='' if self.goal.currentData() == 'build' else self.suite.currentData() or '', goal=self.goal.currentData(),
             platform_backends={name: control.currentText() for name, control in self.platform_backends.items()},
             selected_platforms=[name for name, control in self.platform_checks.items() if control.isChecked()],
-            selected_destinations=[name for name, control in self.destination_checks.items() if control.isChecked()], **{
+            # Only a delivery has destinations.
+            selected_destinations=[name for name, control in self.destination_checks.items()
+                                   if control.isChecked()] if self.goal.currentData() == 'deliver' else [], **{
             name: 'Build' if name == 'operation' and self.goal.currentData() == 'build' else getattr(self, name).currentText() if name in ('operation', 'platform', 'backend')
             else getattr(self, name).text()
             for name in ('operation', 'platform', 'backend', 'revision', 'pattern', 'release_tag')})
@@ -614,6 +798,10 @@ class ConfigurationView(QWidget):
             if name in choices:
                 for identifier, control in controls.items():
                     control.setChecked(identifier in choices[name])
+        if self.goal.currentData() != 'deliver':
+            # Older presets remembered destinations for runs that did not deliver.
+            for control in self.destination_checks.values():
+                control.setChecked(False)
         for target, value in choices.get('platform_backends', {}).items():
             if target in self.platform_backends:
                 control = self.platform_backends[target]

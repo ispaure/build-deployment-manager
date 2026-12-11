@@ -22,6 +22,8 @@ def main(argv=None):
     from PySide6.QtWidgets import QApplication
     from PySide6.QtCore import QTimer
     app = QApplication.instance() or QApplication([])
+    from .manager_style import install_manager_style
+    install_manager_style(app)
     from .registry import Registry
     from .application_settings_ui import apply_preferences
     from .registry import config_directory
@@ -64,13 +66,32 @@ def main(argv=None):
 # Qt imports are isolated in this GUI-only module.
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QVBoxLayout, QWidget, QMenu, QToolButton, QGroupBox, QInputDialog)
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from .bridge import ProjectBridge
 from .ui import ManagerPanel
 from .ui_components import style_button, install_font_refresh
 
 
 _CURRENT_PROJECT = object()
+
+
+def run_title(name, preset):
+    return f'{name} ({preset or "Custom run"})'
+
+
+class RunWindowCloser(QObject):
+    """Asks ManagerWindow before a run window closes."""
+
+    def __init__(self, manager):
+        super().__init__(manager)
+        self.manager = manager
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Close and not self.manager.close_run_window(watched):
+            event.ignore()
+            return True
+        return False
 
 
 class ManagerWindow(QWidget):
@@ -84,6 +105,7 @@ class ManagerWindow(QWidget):
         self.run_workspace = None
         self.run_number = 0
         self.close_pending = False
+        self.run_window_closer = RunWindowCloser(self)
         self.close_timer = QTimer(self)
         self.close_timer.setSingleShot(True)
         self.close_timer.timeout.connect(self.close)
@@ -98,6 +120,9 @@ class ManagerWindow(QWidget):
         self.layout.setSpacing(6)
         self.root_layout = self.layout
         self.documentation_window = None
+        self.diagnostic_store, self.diagnostic_records, self.diagnostic_warning = None, [], ''
+        self.diagnostics_dialog = None
+        self.install_manager_bar()
         self.retired_panels = []
         from commonUtils.ui.workspaces.workspace import Workspace
         from commonUtils.ui.workspaces.workspace_policy import WorkspacePolicy
@@ -106,8 +131,327 @@ class ManagerWindow(QWidget):
             policy=WorkspacePolicy(allow_last_tab_detach=False),
             new_view=self.new_run_tab, setup_container=self.connect_run_workspace)
         self.connect_run_workspace(self.run_workspace)
-        self.root_layout.addWidget(self.run_workspace, 1)
+        # Two places: Home lists projects, open runs and saved runs; Runs holds the run tabs.
+        from PySide6.QtWidgets import QStackedWidget
+        from .home_ui import HomeView
+        self.home = HomeView(self.registry, self)
+        self.home.new_run_requested.connect(lambda key: self.guarded(lambda: self.open_new_run(key)))
+        self.home.preset_run_requested.connect(lambda key, name: self.guarded(lambda: self.open_preset_run(key, name)))
+        self.home.saved_run_requested.connect(lambda key, path: self.guarded(lambda: self.open_saved_run(key, path)))
+        self.home.open_run_requested.connect(self.show_run_view)
+        self.home.settings_requested.connect(lambda key: self.guarded(lambda: self.open_home_settings(key)))
+        self.home.add_requested.connect(self.add_from_home)
+        self.home.space_requested.connect(lambda key: self.guarded(lambda: self.open_space(key)))
+        self.home.cleanup_requested.connect(lambda key, run: self.guarded(lambda: self.open_cleanup(key, run)))
+        self.home.locate_requested.connect(lambda key: self.guarded(lambda: self.locate_key(key)))
+        self.home.remove_requested.connect(lambda key: self.guarded(lambda: self.remove_key(key)))
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.home)
+        self.pages.addWidget(self.run_workspace)
+        self.root_layout.addWidget(self.pages, 1)
         self.run_workspace.add_view(self.registry.read().get('selected') or '')
+        self.show_home()
+
+    def show_home(self):
+        self.pages.setCurrentIndex(0)
+        self.home_button.setChecked(True)
+        # Home has its own Add project; the bar keeps it for the run tabs.
+        self.add_project_button.hide()
+        self.update_home()
+
+    def show_runs(self):
+        self.pages.setCurrentIndex(1)
+        self.runs_button.setChecked(True)
+        self.add_project_button.show()
+
+    def show_run_view(self, view):
+        dock = next((dock for dock in self.run_workspace.all_docks if dock.widget() is view), None)
+        if dock is None:
+            return
+        if dock.workspace.is_detached:
+            window = dock.workspace.window()
+            window.showNormal() if window.isMinimized() else window.show()
+            window.raise_()
+            window.activateWindow()
+            dock.workspace._activate(dock)
+            return
+        dock.raise_()
+        dock.workspace._activate(dock)
+        self.show_runs()
+
+    def open_run_window(self, view):
+        """Move a run from the hidden run tabs into a window of its own, without a tab header."""
+        from commonUtils.ui.workspaces.workspace_policy import WorkspacePolicy
+        from commonUtils.ui.workspaces.workspace_window import WorkspaceWindow
+        dock = next((dock for dock in self.run_workspace.docks if dock.widget() is view), None)
+        if dock is None or not self.run_workspace.can_move_tab(dock):
+            return None
+        main = self.run_workspace
+        window = WorkspaceWindow(main, allow_new_tabs=False, policy=WorkspacePolicy(
+            allow_last_tab_detach=False, show_single_tab_in_detached=False))
+        main.detached_windows.append(window)
+        window.destroyed.connect(lambda: main.detached_windows.remove(window) if window in main.detached_windows else None)
+        if not window.workspace.adopt(dock):
+            window.deleteLater()
+            return None
+        # A run window is for this project only: its project actions live on Home.
+        if hasattr(view, 'project_bar'):
+            view.project_bar.hide()
+        window.installEventFilter(self.run_window_closer)
+        window.resize(self.size())
+        window.show()
+        window.raise_()
+        window.update_title()
+        return window
+
+    def run_window_view(self, window):
+        dock = window.workspace.active_dock if hasattr(window, 'workspace') else None
+        return dock.widget() if dock is not None else None
+
+    def close_run_window(self, window):
+        """Whether a run window may close now. A running run keeps going hidden,
+        listed under Open runs on Home; a changed draft asks before it is discarded."""
+        if self.close_pending or self.run_workspace._closing:
+            return True
+        view = self.run_window_view(window)
+        if view is None or not window.isVisible():
+            # A hidden window is closed by the Manager itself once its run ends.
+            return True
+        if getattr(view, 'is_busy', False):
+            window.hide()
+            self.update_home()
+            self.home.refresh()
+            return False
+        if self.draft_changed(view):
+            box = QMessageBox(QMessageBox.Icon.Question, 'Discard this run?',
+                              'It has not started. Closing discards the choices made in this window.',
+                              parent=window)
+            discard = box.addButton('Discard', QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton('Keep editing', QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(discard)
+            box.exec()
+            return box.clickedButton() is discard
+        return True
+
+    def draft_changed(self, view):
+        """An unstarted run with work in it: a reviewed plan, an edited preset, or custom choices."""
+        if getattr(view, 'is_retained_view', False) or getattr(view, 'result', None) is not None:
+            return False
+        if getattr(view, 'plan', None) is not None:
+            return True
+        configuration = getattr(view, 'configuration', None)
+        if configuration is None:
+            return False
+        if view.preset_label() is not None:
+            return configuration.preset_note.isVisible()
+        return any(control.isChecked() for control in (*configuration.platform_checks.values(),
+                                                        *configuration.destination_checks.values()))
+
+    def hidden_run_finished(self, view, busy):
+        """A run whose window was closed while it ran: close the window once it ends."""
+        if busy:
+            return
+        def close():
+            dock = next((dock for dock in self.run_workspace.all_docks if dock.widget() is view), None)
+            if dock is None or not dock.workspace.is_detached or getattr(view, 'is_busy', False):
+                return
+            window = dock.workspace.window()
+            if not window.isVisible():
+                window.close()
+                self.home.refresh()
+        QTimer.singleShot(0, self, close)
+
+    @staticmethod
+    def run_can_outlive(panel):
+        from PySide6.QtCore import QProcess
+        process = getattr(panel, 'process', None)
+        return (process is not None and process.state() != QProcess.ProcessState.NotRunning
+                and not getattr(panel, 'preparing', False) and not getattr(panel, 'reviewing', False))
+
+    def release_run(self, panel):
+        """Let a run go on its own when the Manager quits: only its relay ends."""
+        for signal in (panel.process.readyReadStandardOutput, panel.process.readyReadStandardError,
+                       panel.process.finished, panel.process.errorOccurred):
+            try:
+                signal.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        panel.is_busy = False
+        panel.released_run = True
+
+    def run_state(self, view):
+        if getattr(view, 'is_busy', False):
+            return 'Running'
+        if getattr(view, 'is_retained_view', False):
+            return 'Viewing results'
+        if getattr(view, 'result', None) is not None:
+            return 'Finished'
+        if getattr(view, 'plan', None) is not None:
+            return 'Plan ready'
+        return 'Not started'
+
+    def update_home(self):
+        if not hasattr(self, 'home'):
+            return
+        running = {}
+        docks = self.run_workspace.all_docks if self.run_workspace else []
+        for dock in docks:
+            view = dock.widget()
+            # While the run tabs are not offered, only runs in their own windows are open.
+            hidden = not dock.workspace.is_detached and self.runs_button.isHidden()
+            if getattr(view, 'project', None) is not None and view.project_key and not hidden:
+                running.setdefault(view.project_key, []).append((dock.windowTitle(), self.run_state(view), view))
+        self.home.set_running(running)
+        busy = sum(getattr(dock.widget(), 'is_busy', False) for dock in docks)
+        self.runs_button.setText(f'Runs · {len(docks)}' + (f'  ● {busy} running' if busy else ''))
+
+    def untouched(self, view):
+        return (not getattr(view, 'is_busy', False) and not getattr(view, 'is_retained_view', False)
+                and getattr(view, 'plan', None) is None and getattr(view, 'result', None) is None)
+
+    def open_new_run(self, key, *, custom=True):
+        """Open Choose work for a project: reuse its untouched tab, else replace an untouched
+        draft, else add a tab. Returns the run view."""
+        docks = self.run_workspace.all_docks
+        view = next((dock.widget() for dock in docks if dock.widget().project_key == key
+                     and dock.workspace.is_detached and self.untouched(dock.widget())
+                     and not (custom and getattr(dock.widget(), 'preset_label', lambda: None)())), None)
+        if view is None:
+            self.vanilla_next_run = custom
+            try:
+                view = self.run_workspace.add_view(key)
+            finally:
+                self.vanilla_next_run = False
+            if view is not None:
+                self.open_run_window(view)
+        if view is not None:
+            if hasattr(view, 'stages'):
+                view.stages.setCurrentIndex(0)
+            self.show_run_view(view)
+        return view
+
+    def open_preset_run(self, key, name):
+        view = self.open_new_run(key, custom=False)
+        if view is not None and hasattr(view, 'preset_controller'):
+            view.preset_controller.load_choice(('private', name))
+        return view
+
+    def open_saved_run(self, key, path):
+        """Open a saved run's evidence in its own run tab."""
+        for dock in self.run_workspace.all_docks:
+            if getattr(dock.widget(), 'saved_history_path', None) == path:
+                self.show_run_view(dock.widget())
+                return dock.widget()
+        from PySide6.QtWidgets import QTreeWidgetItem
+        project = ProjectBridge(self.registry, key)
+        panel = self.run_workspace.add_view(SavedRunRequest(key, project))
+        if panel is None:
+            return None
+        panel.saved_history_path = path
+        dock = next(d for d in self.run_workspace.all_docks if d.widget() is panel)
+        dock.setWindowTitle(project.row.get('name', 'Project') + ' · Saved run')
+        self.open_run_window(panel)
+        item = QTreeWidgetItem()
+        item.setData(0, Qt.ItemDataRole.UserRole, path)
+        panel.open_history(item, in_tab=True)
+        self.show_run_view(panel)
+        return panel
+
+    def open_space(self, key):
+        from .project_space import shared_locations
+        from .registry import project_tools_directory
+        from .space_ui import ProjectSpaceDialog
+        from .test_storage import history_roots
+        project = ProjectBridge(self.registry, key)
+        outside = []
+        identifier = getattr(project, 'descriptor', {}).get('project_id')
+        if identifier:
+            outside.append(('Project tools cache', project_tools_directory(identifier),
+                            'Re-downloadable toolchains for this project; macOS may clear it'))
+        outside += shared_locations()
+        dialog = ProjectSpaceDialog(project.row.get('name', key), project.root, run_roots=history_roots(project),
+                                    outside=outside, cleanup=lambda: self.open_cleanup(key), parent=self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def locate_key(self, key):
+        path = QFileDialog.getExistingDirectory(self, 'Locate moved project checkout')
+        if path:
+            def relocate():
+                self.registry.locate(key, path)
+                self.refresh()
+            self.selection_store.after_flush(lambda: self.guarded(relocate))
+
+    def remove_key(self, key):
+        def busy():
+            return any(dock.widget().project_key == key and getattr(dock.widget(), 'is_busy', False)
+                       for dock in self.run_workspace.all_docks)
+        if busy():
+            self.show_status('This project has a run in progress. Wait for it to finish before removing it.')
+            return
+        name = self.registry.read()['projects'].get(key, {}).get('name', 'this project')
+        if QMessageBox.question(self, f'Remove {name} from this list?',
+                'The project folder, settings and saved results are kept. You can add it again later.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        def remove():
+            if busy():
+                raise ValueError('This project has a run in progress. Wait for it to finish before removing it.')
+            # Close this project's idle run windows first.
+            for dock in tuple(self.run_workspace.all_docks):
+                if dock.widget().project_key == key and dock.workspace.is_detached:
+                    dock.workspace.window().close()
+            self.registry.remove(key)
+            self.refresh()
+        self.selection_store.after_flush(lambda: self.guarded(remove))
+
+    def update_run_title(self, panel):
+        if getattr(panel, 'is_retained_view', False):
+            return
+        dock = next((dock for dock in self.run_workspace.all_docks if dock.widget() is panel), None)
+        if dock is None:
+            return
+        name = self.registry.read()['projects'].get(panel.project_key, {}).get('name', 'Project')
+        panel.view_title = run_title(name, panel.preset_label())
+        dock.setWindowTitle(panel.view_title)
+        if dock.workspace.is_detached:
+            dock.workspace.window().update_title()
+        self.update_home()
+
+    def open_cleanup(self, key, run=''):
+        """Storage cleanup for a project from Home, optionally with one saved run selected."""
+        from .storage_ui import StorageDialog
+        dialog = StorageDialog(ProjectBridge(self.registry, key), self, focus_run=run or None)
+        dialog.exec()
+        dialog.deleteLater()
+        self.home.refresh()
+
+    def open_home_settings(self, key):
+        view = next((dock.widget() for dock in self.run_workspace.all_docks
+                     if dock.widget().project_key == key and dock.widget().project is not None), None)
+        if view is None:
+            draft = next((dock.widget() for dock in self.run_workspace.docks if self.untouched(dock.widget())), None)
+            if draft is not None:
+                self.select(draft, selected=key)
+                view = self.current_view
+            else:
+                view = self.run_workspace.add_view(key)
+        if view is not None and view.project is not None:
+            view.edit_settings()
+
+    def add_from_home(self):
+        from .project_setup_ui import AddProjectDialog
+        dialog = AddProjectDialog(self)
+        if dialog.exec():
+            root, name = dialog.root, dialog.registration_name.text().strip() or None
+
+            def register():
+                key = self.registry.add(root, name=name)
+                self.registry.select(key)
+                self.refresh()
+                self.home.reload(selected=key)
+            self.selection_store.after_flush(lambda: self.guarded(register))
 
     def install_project_controls(self, view, key):
         view.project_key = key
@@ -121,23 +465,20 @@ class ManagerWindow(QWidget):
         view.projects.setAccessibleName('Project for this run tab')
         controls.addWidget(view.projects, 1)
         controls.addStretch()
-        view.project_settings = QPushButton('Project settings…')
+        view.project_settings = style_button(QPushButton('Project settings…'), 'quiet')
         view.project_settings.clicked.connect(lambda: self.open_project_settings(view))
         controls.addWidget(view.project_settings)
         view.more = QToolButton()
         view.more.setText('More')
-        view.more.setAccessibleName('Project, setup and application menu for this tab')
+        view.more.setAccessibleName('More actions for this project')
+        view.more.setToolTip('Build storage and registration for this project. Connection checks and '
+                             'project tooling are in Project settings.')
         menu = QMenu(view.more)
         view.menu_actions = {}
         for group in (
-                [('Add project…', lambda: self.add(view)), ('Locate moved checkout…', lambda: self.locate(view)),
-                 ('Remove registration', lambda: self.remove(view))],
-                [('Accounts…', lambda: self.accounts(view)), ('Test machines…', lambda: self.test_machines(view)),
-                 ('Check connections and settings…', lambda: view.request_connection_check_plan() if view.project else None),
-                 ('Manage build storage…', lambda: view.open_storage_dialog() if view.project else None)],
-                ([('Project tooling…', lambda: self.open_project_tooling(view))]
-                    if supports(view.project, 'tooling_status') else []),
-                [('Manager settings…', lambda: self.open_app_settings(view))]):
+                [('Manage build storage…', lambda: view.open_storage_dialog() if view.project else None)],
+                [('Locate moved checkout…', lambda: self.locate(view)),
+                 ('Remove registration', lambda: self.remove(view))]):
             if not group:
                 continue
             if view.menu_actions:
@@ -145,14 +486,9 @@ class ManagerWindow(QWidget):
             for label, action in group:
                 view.menu_actions[label] = menu.addAction(label, action)
         view.more.setMenu(menu)
+        view.settings_actions = lambda: self.project_settings_actions(view)
         view.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         controls.addWidget(view.more)
-        view.help_button = QToolButton()
-        view.help_button.setText('?')
-        view.help_button.setAccessibleName('Build Deployment Manager documentation')
-        view.help_button.setToolTip('Open user and developer documentation')
-        view.help_button.clicked.connect(self.open_documentation)
-        controls.addWidget(view.help_button)
         view.layout().insertWidget(0, view.project_bar)
         view.setup_card = QGroupBox('Project setup')
         setup = QHBoxLayout(view.setup_card)
@@ -167,6 +503,110 @@ class ManagerWindow(QWidget):
         self.refresh_picker(view)
         self.update_setup(view)
         self.update_project_actions(view)
+
+    def install_manager_bar(self):
+        """Manager-wide actions live above the run tabs; each tab keeps only its project's actions."""
+        from .application_settings_ui import ApplicationSettingsDialog
+        self.manager_bar = QWidget()
+        self.manager_bar.setObjectName('managerBar')
+        # Local styles are refreshed when the application palette changes.
+        self.manager_bar.setStyleSheet('QToolButton { color: palette(button-text); }')
+        row = QHBoxLayout(self.manager_bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.diagnostic_notice = QPushButton()
+        self.diagnostic_notice.setFlat(True)
+        self.diagnostic_notice.setAccessibleName('Manager diagnostics notice')
+        self.diagnostic_notice.clicked.connect(self.open_manager_diagnostics)
+        self.diagnostic_notice.hide()
+        from PySide6.QtWidgets import QButtonGroup
+        self.home_button = QPushButton('Home')
+        self.home_button.setToolTip('Projects, open runs and run history')
+        self.runs_button = QPushButton('Runs')
+        self.runs_button.setToolTip('Run tabs: choose work, review the plan and follow progress')
+        self.page_buttons = QButtonGroup(self)
+        for index, button in enumerate((self.home_button, self.runs_button)):
+            button.setCheckable(True)
+            button.setAccessibleName(button.text())
+            self.page_buttons.addButton(button, index)
+            row.addWidget(button)
+        self.home_button.clicked.connect(self.show_home)
+        self.runs_button.clicked.connect(self.show_runs)
+        # Each run opens in its own window for now; the in-window run tabs stay
+        # available (show_runs) but are not offered.
+        self.home_button.hide()
+        self.runs_button.hide()
+        row.addWidget(self.diagnostic_notice)
+        row.addStretch()
+        self.add_project_button = style_button(QPushButton('Add project…'), 'quiet')
+        self.add_project_button.setToolTip('Register another project checkout and open it in this tab')
+        self.add_project_button.clicked.connect(lambda: self.add())
+        row.addWidget(self.add_project_button)
+        self.manager_settings_button = QToolButton()
+        self.manager_settings_button.setText('Manager settings…')
+        self.manager_settings_button.setAccessibleName('Manager settings shared by every project')
+        self.manager_settings_button.setToolTip('Text size, test workers, accounts and keys, test machines and devices '
+                                                'shared by every project')
+        self.manager_settings_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.manager_settings_button.clicked.connect(lambda: self.open_app_settings())
+        menu = QMenu(self.manager_settings_button)
+        self.manager_actions = {}
+        for page in ApplicationSettingsDialog.PAGES:
+            self.manager_actions[page + '…'] = menu.addAction(page + '…', lambda page=page: self.open_app_settings(page=page))
+        menu.addSeparator()
+        self.manager_actions['Manager diagnostics…'] = menu.addAction('Manager diagnostics…', self.open_manager_diagnostics)
+        self.manager_settings_button.setMenu(menu)
+        row.addWidget(self.manager_settings_button)
+        self.help_button = QToolButton()
+        self.help_button.setText('?')
+        self.help_button.setAccessibleName('Build Deployment Manager documentation')
+        self.help_button.setToolTip('Open user and developer documentation')
+        self.help_button.clicked.connect(self.open_documentation)
+        row.addWidget(self.help_button)
+        self.add_project = self.add_project_button
+        self.app_settings = self.manager_settings_button
+        QShortcut(QKeySequence(QKeySequence.StandardKey.Preferences), self, activated=lambda: self.open_app_settings())
+        self.root_layout.addWidget(self.manager_bar)
+        self.update_diagnostic_notice()
+
+    def set_manager_diagnostics(self, store, records, warning=''):
+        self.diagnostic_store, self.diagnostic_records, self.diagnostic_warning = store, list(records), warning
+        self.update_diagnostic_notice()
+
+    def update_diagnostic_notice(self):
+        records = self.diagnostic_records
+        errors = [row for row in records if row.get('state') == 'error']
+        action = self.manager_actions['Manager diagnostics…']
+        action.setText(f'Manager diagnostics ({len(records)})…' if records else 'Manager diagnostics…')
+        action.setEnabled(self.diagnostic_store is not None or bool(self.diagnostic_warning))
+        # Sessions that were only force-quit or cut off by a restart carry no cause, so they
+        # stay in the menu; an actual Manager error or unreadable storage earns a notice.
+        if errors:
+            text = ('⚠ The Manager hit an error in an earlier session · Review…' if len(errors) == 1 else
+                    f'⚠ The Manager hit errors in {len(errors)} earlier sessions · Review…')
+        elif self.diagnostic_warning:
+            text = '⚠ ' + self.diagnostic_warning.split('. ')[0].rstrip('.') + ' · Review…'
+        else:
+            text = ''
+        self.diagnostic_notice.setText(text)
+        self.diagnostic_notice.setVisible(bool(text))
+
+    def open_manager_diagnostics(self):
+        from .diagnostics_ui import ManagerDiagnosticsDialog
+        if self.diagnostics_dialog is not None:
+            self.diagnostics_dialog.raise_()
+            self.diagnostics_dialog.activateWindow()
+            return
+        dialog = self.diagnostics_dialog = ManagerDiagnosticsDialog(
+            self.diagnostic_store, self.diagnostic_records, self.diagnostic_warning, self)
+        def finished(*_):
+            self.diagnostics_dialog = None
+            self.diagnostic_records = list(dialog.records)
+            self.update_diagnostic_notice()
+        dialog.changed.connect(lambda: (setattr(self, 'diagnostic_records', list(dialog.records)),
+                                        self.update_diagnostic_notice()))
+        dialog.finished.connect(finished)
+        dialog.open()
 
     def refresh_picker(self, view):
         data = self.registry.read()
@@ -207,13 +647,31 @@ class ManagerWindow(QWidget):
         from .application_settings_ui import ApplicationSettingsDialog
         view = view or self.current_view
         if ApplicationSettingsDialog(view.project, view.window(),
-                directory=getattr(self.registry, 'directory', None), page=page).exec() and view.project:
-            view.invalidate(persist=False)
+                directory=getattr(self.registry, 'directory', None), page=page).exec():
+            # Shared accounts, machines and devices can feed any project, so every idle plan is stale.
+            for dock in self.run_workspace.all_docks:
+                other = dock.widget()
+                if (other.project is not None and not getattr(other, 'is_busy', False)
+                        and not getattr(other, 'is_retained_view', False)):
+                    other.invalidate(persist=False)
 
     def open_project_settings(self, view=None):
         view = view or self.current_view
         if view.project is not None:
             view.edit_settings()
+
+    def project_settings_actions(self, view):
+        """Maintenance shown in Project settings because it acts on what those settings point at."""
+        actions = {}
+        if (view.project is not None and supports(view.project, 'verification')
+                and not getattr(view, 'is_retained_view', False)):
+            actions['Test connections…'] = (view.request_connection_check_plan,
+                'Read-only check that the saved keys and logins reach their services. '
+                'Prepares a plan in this tab; nothing is built or uploaded.')
+        if view.project is not None and supports(view.project, 'tooling_status'):
+            actions['Project tooling…'] = (lambda: self.open_project_tooling(view),
+                "Check or repair this project's own interpreters and pinned tools.")
+        return actions
 
     def open_project_tooling(self, view=None):
         view = view or self.current_view
@@ -231,15 +689,24 @@ class ManagerWindow(QWidget):
         try:
             return action()
         except (OSError, ValueError, RuntimeError, KeyError) as error:
-            self.show_status(str(error), view)
+            self.show_status(str(error), view, error=error, title='Action failed')
 
-    def show_status(self, text, view=None):
+    def show_status(self, text, view=None, *, error=None, title=''):
+        """Footer text; with an exception, also the error popup and its traceback."""
         from shiboken6 import isValid
         if view is not None and not isValid(view):
             view = None
+        if view is None and error is None and hasattr(self, 'home') and self.pages.currentWidget() is self.home:
+            # Home has no footer; say it where the person is looking.
+            QMessageBox.information(self, title or 'Build Deployment Manager', text)
+            return
         view = view or self.current_view
-        view.status.setText(view.redact(text) if hasattr(view, 'redact') else text)
+        redact = view.redact if hasattr(view, 'redact') else (lambda value: value)
+        view.status.setText(redact(text))
         view.status.show()
+        if error is not None:
+            from .ui_components import error_details, show_error
+            show_error(self, title or 'Action failed', redact(text), redact(error_details(error)))
 
     def refresh(self, *, view=None, selected=_CURRENT_PROJECT, force=False):
         for dock in self.run_workspace.all_docks:
@@ -248,6 +715,8 @@ class ManagerWindow(QWidget):
             self.select(view, selected=selected, force=force)
         else:
             self.update_setup(self.current_view)
+        if hasattr(self, 'home'):
+            self.home.reload()
 
     def select(self, view=None, *, selected=_CURRENT_PROJECT, force=False):
         view = view or self.current_view
@@ -263,7 +732,7 @@ class ManagerWindow(QWidget):
             replacement = self.create_run(key, run_number=view.run_number)
         except (OSError, ValueError, RuntimeError, KeyError) as error:
             self.refresh_picker(view)
-            self.show_status('Could not open project: ' + str(error), view)
+            self.show_status('Could not open project: ' + str(error), view, error=error, title='Project could not open')
             return
         dock = next((dock for dock in self.run_workspace.all_docks if dock.widget() is view), None)
         if dock is None:
@@ -303,6 +772,9 @@ class ManagerWindow(QWidget):
             dock = self.run_workspace.active_dock
             self.activate_run((dock if dock in docks else docks[0]).widget())
         self.set_active(False)
+        if hasattr(self, 'home'):
+            # A finished run adds a saved record; read again when tabs change.
+            self.home.refresh()
 
     def create_run(self, key=None, *, run_number=None):
         supplied_project = key.project if isinstance(key, SavedRunRequest) else None
@@ -331,16 +803,22 @@ class ManagerWindow(QWidget):
             panel.settings.hide()
             panel.applying_preset = True
             try:
-                panel.configuration.restore_choices(self.selection_store.choices(key, project.row.get('selections', {})))
+                # A custom run from Home starts from the project's defaults, not the last choices.
+                if not getattr(self, 'vanilla_next_run', False):
+                    panel.configuration.restore_choices(self.selection_store.choices(key, project.row.get('selections', {})))
             finally:
                 panel.applying_preset = False
+                self.vanilla_next_run = False
             if supplied_project is None:
                 panel.selection_changed.connect(lambda choices: self.selection_store.submit(key, choices))
             self.install_presets(key, panel)
             panel.busy_changed.connect(self.set_active)
+            panel.busy_changed.connect(lambda busy, panel=panel: self.hidden_run_finished(panel, busy))
             panel.busy_changed.connect(self.recheck_close)
             panel.history_in_tabs = True
             panel.retained_run_requested.connect(lambda item: self.open_retained_run(item, panel))
+            # Run history lives on Home, beside the project, not inside a run tab.
+            panel.past_runs.hide()
             panel.idle.connect(self.recheck_close)
             panel.settings_saved.connect(lambda: self.project_settings_saved(panel))
         else:
@@ -359,7 +837,10 @@ class ManagerWindow(QWidget):
             panel.layout().addStretch()
         panel.run_number = run_number
         name = self.registry.read()['projects'].get(key, {}).get('name', 'New project')
-        panel.view_title = f'{name} · Run {run_number}'
+        # Titled by project and preset, e.g. "Logistics (Full Testing, Release and Build)".
+        panel.view_title = run_title(name, getattr(panel, 'preset_label', lambda: None)())
+        if hasattr(panel, 'preset_controller'):
+            panel.preset_title_changed = lambda: self.update_run_title(panel)
         self.install_project_controls(panel, key)
         return panel
 
@@ -397,12 +878,10 @@ class ManagerWindow(QWidget):
             return
         self.current_view = view
         self.panel = view if view.project is not None else None
-        for name in ('controls', 'projects', 'project_settings', 'more', 'menu_actions', 'help_button',
+        for name in ('controls', 'projects', 'project_settings', 'more', 'menu_actions',
                      'setup_card', 'setup_summary', 'setup_action', 'status'):
             setattr(self, name, getattr(view, name))
         self.buttons = [view.project_settings, view.more]
-        self.add_project = view.menu_actions['Add project…']
-        self.app_settings = view.menu_actions['Manager settings…']
         if self.panel is not None:
             self.saved_presets = view.saved_presets
             self.preset_actions = view.preset_actions
@@ -467,20 +946,16 @@ class ManagerWindow(QWidget):
         view.more.setEnabled(not busy)
         view.setup_action.setEnabled(not busy)
         view.project_settings.setEnabled(not busy and view.project is not None)
-        for label in ('Locate moved checkout…', 'Remove registration', 'Check connections and settings…'):
+        for label in ('Locate moved checkout…', 'Remove registration'):
             view.menu_actions[label].setEnabled(available and not busy)
-        view.menu_actions['Accounts…'].setEnabled(not busy)
-        view.menu_actions['Check connections and settings…'].setEnabled(not busy and view.project is not None
-            and not getattr(view, 'is_retained_view', False) and supports(view.project, 'verification'))
         view.menu_actions['Manage build storage…'].setEnabled(not busy and view.project is not None)
-        if 'Project tooling…' in view.menu_actions:
-            view.menu_actions['Project tooling…'].setEnabled(not busy and view.project is not None and supports(view.project, 'tooling_status'))
 
     def set_active(self, value):
         docks = self.run_workspace.all_docks if self.run_workspace else []
         self.active = any(getattr(dock.widget(), 'is_busy', False) for dock in docks)
         for dock in docks:
             self.update_project_actions(dock.widget())
+        self.update_home()
 
     def add(self, view=None):
         view = view or self.current_view
@@ -491,7 +966,12 @@ class ManagerWindow(QWidget):
             def register():
                 key = self.registry.add(root, name=name)
                 self.registry.select(key)
-                self.refresh(view=view, selected=key)
+                if getattr(view, 'is_busy', False):
+                    # Never swap a running tab's project; open the new one beside it.
+                    self.refresh()
+                    self.run_workspace.add_view(key)
+                else:
+                    self.refresh(view=view, selected=key)
             self.selection_store.after_flush(lambda: self.guarded(register, view))
 
     def locate(self, view=None):
@@ -553,10 +1033,45 @@ class ManagerWindow(QWidget):
         busy_panels = [dock.widget() for dock in self.run_workspace.all_docks
                        if getattr(dock.widget(), 'is_busy', False)] if self.run_workspace else []
         if busy_panels and not self.close_pending:
-            if QMessageBox.question(self,'Cancel active operations?',
-                'Cancel and finish owned cleanup before closing?',
-                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
+            # Runs are separate processes, like ones started from the command line:
+            # they can keep going after the Manager quits. Plan preparation runs
+            # inside the Manager and is cancelled.
+            runs = [panel for panel in busy_panels if self.run_can_outlive(panel)]
+            if not runs:
+                if QMessageBox.question(self, 'Cancel work and quit?',
+                        'A plan is being prepared. Quitting cancels it and finishes its cleanup first.',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                    self.set_close_pending(True)
+                    for panel in busy_panels:
+                        panel.cancel_operation()
+                    self.recheck_close()
+                event.ignore()
+                return
+            count = len(runs)
+            box = QMessageBox(QMessageBox.Icon.Question, 'Quit while work is running?', '', parent=self)
+            box.setText(f'{count} run{"s are" if count != 1 else " is"} still going, including any whose '
+                        'window you closed.')
+            box.setInformativeText('They keep running after you quit. Open the Manager again to follow '
+                                   'them from Home.' + (' Plans being prepared are cancelled.'
+                                                        if count < len(busy_panels) else ''))
+            keep = box.addButton('Quit and keep running', QMessageBox.ButtonRole.AcceptRole)
+            stop = box.addButton('Stop runs and quit', QMessageBox.ButtonRole.DestructiveRole)
+            box.setDefaultButton(keep)
+            box.addButton('Don’t quit', QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            choice = box.clickedButton()
+            if choice is keep:
+                for panel in runs:
+                    self.release_run(panel)
+                others = [panel for panel in busy_panels if panel not in runs]
+                if not others:
+                    return self.closeEvent(event)
+                self.set_close_pending(True)
+                for panel in others:
+                    panel.cancel_operation()
+                self.recheck_close()
+            elif choice is stop:
                 self.set_close_pending(True)
                 for panel in busy_panels:
                     panel.cancel_operation()
@@ -566,6 +1081,8 @@ class ManagerWindow(QWidget):
         if busy_panels:
             event.ignore()
             return
+        if hasattr(self, 'home'):
+            self.home.stop()
         if self.selection_store.unsaved:
             choice = QMessageBox.question(self, 'Run choices were not saved',
                 'Retry saving, close without the unsaved run choices, or keep the window open?',
