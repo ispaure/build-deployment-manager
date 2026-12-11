@@ -38,6 +38,15 @@ print(json.dumps(dict(schema=1,result=commonUtils.__file__)))
         result = ProjectBridge(self.registry).call('settings')
         self.assertEqual(result['settings_profile'], str(self.registry.path.parent / 'context' / 'profile.json'))
         self.assertEqual(result['manager_checkout'], str(Path(__file__).resolve().parents[2]))
+        from build_manager.registry import cache_directory
+        self.assertEqual(result['tools_directory'], str(cache_directory() / 'tools/fixture.context'))
+        self.assertFalse(Path(result['tools_directory']).is_relative_to(root))
+
+    def test_tools_directory_rejects_path_like_project_ids(self):
+        from build_manager.registry import project_tools_directory
+        for value in ('', '../escape', 'a/b', '.hidden', None):
+            with self.assertRaises(ValueError):
+                project_tools_directory(value)
 
     def setUp(self):
         self.temp=TemporaryDirectory(prefix='projects café ');self.addCleanup(self.temp.cleanup)

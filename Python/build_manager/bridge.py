@@ -143,6 +143,8 @@ class ProjectBridge:
             descriptor['project_id'], descriptor.get('account_fields', {}))
         request = dict(schema=1, action=action, values=values, account_defaults=account_defaults,
             settings_profile=str(self.registry.path.parent / row['name'] / 'profile.json'))
+        from .registry import project_tools_directory
+        request['tools_directory'] = str(project_tools_directory(descriptor['project_id']))
         if preparing and 'results_layout' in row:
             request['results_directory'] = str(checked_writer(self.root, self.results_directory))
         # Bootstrap repair must resolve the project's declared dependency itself.

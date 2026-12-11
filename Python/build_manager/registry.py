@@ -26,6 +26,28 @@ def config_directory():
     return base / 'BuildDeploymentManager'
 
 
+def cache_directory():
+    """Per-user cache for re-downloadable data, outside every checkout."""
+    if sys.platform == 'darwin':
+        base = Path.home() / 'Library/Caches'
+    elif os.name == 'nt':
+        base = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')) / 'Cache'
+    else:
+        base = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache'))
+    return base / 'BuildDeploymentManager'
+
+
+def project_tools_directory(project_id):
+    """Return a project's private toolchain cache; worktrees of one project share it.
+
+    The operating system may clear caches under storage pressure. Keep only
+    re-downloadable toolchains here, never counters, settings or evidence.
+    """
+    if not isinstance(project_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}', project_id):
+        raise ValueError('Project ID cannot name a tools directory.')
+    return cache_directory() / 'tools' / project_id
+
+
 def read_project_descriptor(root):
     root = Path(root).expanduser().resolve()
     path = root / 'build-project.json'

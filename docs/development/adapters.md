@@ -243,8 +243,15 @@ Requests also include `settings_profile`, a private per-registration path under
 the manager configuration directory, and `manager_checkout`, the active manager
 source root. Adapters may use the profile path for local persistence and the
 checkout for dedicated-machine discovery. Adapters own legacy-profile migration
-and must preserve explicit overrides. These optional context fields do not change
-the API-1 action values or authorize VM mutation.
+and must preserve explicit overrides. Requests also include `tools_directory`, a
+per-user cache path for the project ID (`~/Library/Caches/BuildDeploymentManager/tools/<project_id>`
+on macOS, `$XDG_CACHE_HOME` on Linux and `%LOCALAPPDATA%\Cache` on Windows).
+Use it for re-downloadable toolchains such as SDKs, compilers, CLIs and wheels, so
+worktrees share one copy and checkouts stay lean. The operating system may clear it,
+so keep counters, settings, run state and evidence elsewhere and reinstall missing
+tools through the tooling action. Phases that run outside a bridge request can call
+`build_manager.registry.project_tools_directory(project_id)`. These optional context
+fields do not change the API-1 action values or authorize VM mutation.
 
 Settings rows may declare `visible_when` as a mapping from field names to expected
 text values. The editor evaluates these conditions against unsaved inputs and
