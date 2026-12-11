@@ -44,6 +44,14 @@ while keeping the overview open. Preserve the dormant nested browser in
 `grouped_workflow_ui.py`, its grouping and map code, and its tests for the
 separate UX review.
 
+The workflow map's geometry is pure and headless in `workflow_graph.py`:
+columns, merged stage headings (`section_spans`) and connector routes
+(`route_connections`). Adjacent columns of one stage share a single heading
+and tinted band. A connector that skips columns runs along the nearest free
+track between the cards it passes, never through a card, then fans out
+before its targets. `workflow_cards_ui.py` only measures cards and paints
+those routes, in either orientation.
+
 Preparation and retained verification run outside the Qt thread. Keep Qt
 updates on the GUI thread and bind worker results to the request generation.
 A cancellation, selection change or close discards late success and failure.

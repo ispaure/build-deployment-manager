@@ -7,13 +7,38 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTran
 from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget, QProgressBar, QToolTip
 from .review_presentation import phase_category
 from .workflow_icons import NAMES, WorkflowIcons, step_icons
-from .workflow_graph import layout_positions, visible_dependencies, connection_groups
+from .workflow_graph import (layout_positions, visible_dependencies, connection_groups,
+    rail_demand, route_connections, section_spans)
 from .workflow_presentation import FAILED, title, effect_label, display_states, state_label, format_step_time
 from .test_tree_ui import current_test_seconds
 from .ui_components import status_colors
 
 SECTION_COLORS = {'Source': '#7296ca', 'Testing': '#71ab8b',
                   'Delivery': '#d6aa64', 'Build & Package': '#aa8ac4'}
+
+
+def breakable(text, limit=22):
+    """Let long identifiers (hashes, file names) wrap inside a fixed-width card.
+
+    Only the displayed text gains zero-width break opportunities; tooltips and
+    accessible text keep the exact original.
+    """
+    def split(word):
+        if len(word) <= limit:
+            return word
+        pieces, current = [], ''
+        for character in word:
+            current += character
+            if character in '-_./' or len(current) >= 14:
+                pieces.append(current)
+                current = ''
+        return '\u200b'.join(pieces + ([current] if current else []))
+    return '\n'.join(' '.join(split(word) for word in line.split(' ')) for line in text.split('\n'))
+
+
+def section_accent(heading):
+    """The stage colour itself, for the rule beneath each stage heading."""
+    return QColor(SECTION_COLORS.get(heading, '#8998ac'))
 
 
 def section_tint(heading, palette):
@@ -309,17 +334,15 @@ class FlowCanvas(QWidget):
             label = {'source': 'Source', 'platforms': 'Testing', 'delivery': 'Delivery',
                      'build': 'Build & Package'}.get(sections[phase.id], 'Testing')
             column_sections.setdefault(self.positions[phase.id][0], set()).add(label)
-        groups = []
-        for column, labels in column_sections.items():
-            heading = ' / '.join(sorted(labels))
-            if groups and groups[-1][0] == heading and groups[-1][1] + groups[-1][2] == column:
-                groups[-1][2] += 1
-            else:groups.append([heading, column, 1])
-        for heading, column, span in groups:
+        # One heading per stage: adjacent columns of the same stage become
+        # sub-columns beneath a single heading and a single tinted band.
+        for heading, column, span in section_spans({column: ' / '.join(sorted(labels))
+                                                    for column, labels in column_sections.items()}):
             label = QLabel(heading)
             label.setObjectName('workflowSectionHeader')
             label.setStyleSheet('font-weight: 600; padding-bottom: 8px;')
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setProperty('subColumns', span)
             self.grid.addWidget(label, 0, column, 1, span)
             self.headers.append(label)
             self.header_positions.append((column, span))
@@ -342,18 +365,23 @@ class FlowCanvas(QWidget):
             counts = CardActivityLabel(1) if reserve_activity else QLabel()
             heading.setText(title(phase))
             heading.setStyleSheet('font-weight: 600;')
-            kind.setText(self.card_description(phase, plan))
+            kind.setText(breakable(self.card_description(phase, plan)))
             icons = step_icons(phase, plan)
             card.setProperty('workflowContext', ' · '.join(NAMES[name] for name in icons))
             badges = QHBoxLayout()
             badges.setSpacing(6)
             badges.addWidget(heading, 1)
-            if icons:
+            # Two icons share the title row; more would squeeze the title into
+            # a narrow column, so they get a row of their own beneath it.
+            crowded = len(icons) > 2
+            if icons and not crowded:
                 badges.addWidget(WorkflowIcons(icons, card), 0, Qt.AlignmentFlag.AlignTop)
             disclosure = QLabel('›')
             disclosure.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             badges.addWidget(disclosure, 0, Qt.AlignmentFlag.AlignTop)
             body.addLayout(badges)
+            if crowded:
+                body.addWidget(WorkflowIcons(icons, card), 0, Qt.AlignmentFlag.AlignLeft)
             for label in (heading, kind, status, counts):
                 label.setProperty('workflowHeading', label is heading)
                 label.setWordWrap(True)
@@ -439,8 +467,14 @@ class FlowCanvas(QWidget):
         self.vertical = vertical
         self.grid.setAlignment(Qt.AlignmentFlag(0) if getattr(self, 'compact', False) else
                                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self.grid.setHorizontalSpacing(24 if vertical else 48)
-        self.grid.setVerticalSpacing(48 if vertical else 24)
+        # The gap along the flow holds every rail that must share it; across the
+        # flow, a little extra room gives skipped-column corridors clean tracks.
+        groups = connection_groups(self.edges, self.positions, self.order_edges, {}, self.completion_targets)
+        levels = {key: level for key, (level, _) in self.positions.items()}
+        along = max(48, 18 + 8 + 12 * (rail_demand(groups, levels) + 1))
+        self.flow_spacing = along
+        self.grid.setHorizontalSpacing(28 if vertical else along)
+        self.grid.setVerticalSpacing(along if vertical else 28)
         for label, (column, span) in zip(self.headers, self.header_positions):
             self.grid.removeWidget(label)
             label.setWordWrap(vertical)
@@ -471,10 +505,11 @@ class FlowCanvas(QWidget):
         lanes = max(sum(level == column for level, _ in self.positions.values()) for column in range(levels))
         width = max(card.width() for card, _, _ in self.cards.values())
         height = max(card.minimumSizeHint().height() for card, _, _ in self.cards.values())
-        horizontal = (levels * width + (levels - 1) * 48 + 24,
-                      lanes * height + (lanes - 1) * 24 + 60)
-        vertical = (lanes * width + (lanes - 1) * 24 + 110,
-                    levels * height + (levels - 1) * 48 + 24)
+        along = getattr(self, 'flow_spacing', 48)
+        horizontal = (levels * width + (levels - 1) * along + 24,
+                      lanes * height + (lanes - 1) * 28 + 60)
+        vertical = (lanes * width + (lanes - 1) * 28 + 110,
+                    levels * height + (levels - 1) * along + 24)
         horizontal_fit = min(size.width() / horizontal[0], size.height() / horizontal[1])
         vertical_fit = min(size.width() / vertical[0], size.height() / vertical[1])
         upright = orientation == 'vertical' or (orientation == 'best' and
@@ -590,91 +625,125 @@ class FlowCanvas(QWidget):
         for header in self.headers:
             rect = self.section_rect(header)
             painter.fillRect(rect, section_tint(header.text(), self.palette()))
+            if not header.isHidden():
+                # One rule under the heading spans every sub-column of the stage.
+                accent = header.geometry()
+                painter.fillRect(QRectF(rect.left(), accent.bottom() - 4, rect.width(), 2) if not self.vertical else
+                                 QRectF(accent.right() + 2, rect.top(), 2, rect.height()), section_accent(header.text()))
         connector_color = connection_color(self.palette())
-        pen = QPen(connector_color, 1.7)
-        groups = connection_groups(self.edges, self.positions, self.order_edges,
-                                   self.states, self.completion_targets)
-        # Different prerequisite sets must never share a vertical rail merely
-        # because they occupy the same gap between columns.
-        gaps = [(self.positions[sources[0]][0], self.positions[targets[0]][0])
-                for sources, targets, _ in groups]
-        lane_counts = {gap: gaps.count(gap) for gap in set(gaps)}
-        lanes = {}
-        long_lane = 0
+        pen = QPen(connector_color, 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        groups, routes, boxes = self.connection_routes()
         if self.vertical:
             painter.setTransform(QTransform(0, 1, 1, 0, 0, 0))
-        for (sources, targets, style), gap in zip(groups, gaps):
-            lanes[gap] = lanes.get(gap, 0) + 1
-            rail_fraction = lanes[gap] / (lane_counts[gap] + 1)
-            rects = [self.cards[key][0].geometry() for key in sources]
-            starts = [QPointF(rect.bottom(), rect.center().x()) if self.vertical else
-                      QPointF(rect.right(), rect.center().y()) for rect in rects]
-            rects = [self.cards[key][0].geometry() for key in targets]
-            ends = [QPointF(rect.top() - 4, rect.center().x()) if self.vertical else
-                    QPointF(rect.left() - 4, rect.center().y()) for rect in rects]
+        for (sources, targets, style), route in zip(groups, routes):
+            starts = [QPointF(boxes[key][2], (boxes[key][1] + boxes[key][3]) / 2) for key in sources]
+            ends = [QPointF(boxes[key][0] - 4, (boxes[key][1] + boxes[key][3]) / 2) for key in targets]
             pen.setStyle(Qt.PenStyle.DotLine if style == 'completion' else
                          Qt.PenStyle.DashLine if style == 'blocked' else Qt.PenStyle.SolidLine)
             pen.setColor(connection_color(self.palette(), muted=bool(self.trace_keys)))
             painter.setPen(pen)
-            long_edge = self.positions[targets[0]][0] > self.positions[sources[0]][0] + 1
-            # Reserve distinct bottom routes so unrelated long links never merge.
-            gutter = (self.width() if self.vertical else self.height()) - 6 - long_lane * 10
-            if long_edge:
-                long_lane += 1
-            path, arrows, junctions = connection_path(starts, ends, long_edge=long_edge,
-                gutter=gutter, rail_fraction=rail_fraction)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(path)
-            painter.setBrush(pen.color())
-            for arrow in arrows:
-                painter.drawPolygon(arrow)
-            for point in junctions:
-                painter.drawEllipse(point, 2, 2)
+            path, arrows, junctions = connection_path(starts, ends, **route)
+            self.draw_connection(painter, pen, path, arrows, junctions)
             if self.trace_keys:
                 traced_starts = [point for key, point in zip(sources, starts) if key in self.trace_keys]
                 traced_ends = [point for key, point in zip(targets, ends) if key in self.trace_keys]
                 if traced_starts and traced_ends:
-                    path, arrows, junctions = connection_path(traced_starts, traced_ends,
-                        long_edge=long_edge, gutter=gutter, rail_fraction=rail_fraction)
+                    path, arrows, junctions = connection_path(traced_starts, traced_ends, **route)
                     pen.setColor(connector_color)
+                    pen.setWidthF(2.2)
                     painter.setPen(pen)
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.drawPath(path)
-                    painter.setBrush(pen.color())
-                    for arrow in arrows:
-                        painter.drawPolygon(arrow)
-                    for point in junctions:
-                        painter.drawEllipse(point, 2, 2)
+                    self.draw_connection(painter, pen, path, arrows, junctions)
+                    pen.setWidthF(1.6)
+
+    @staticmethod
+    def draw_connection(painter, pen, path, arrows, junctions):
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        painter.setPen(QPen(pen.color(), 1))
+        painter.setBrush(pen.color())
+        for arrow in arrows:
+            painter.drawPolygon(arrow)
+        for point in junctions:
+            painter.drawEllipse(point, 2.5, 2.5)
+        painter.setPen(pen)
+
+    def flow_boxes(self):
+        """Card bounds along the flow (x) and across it (y) in either orientation."""
+        boxes = {}
+        for key, (card, _, _) in self.cards.items():
+            rect = card.geometry()
+            boxes[key] = ((rect.top(), rect.left(), rect.top() + rect.height(), rect.left() + rect.width())
+                          if self.vertical else
+                          (rect.left(), rect.top(), rect.left() + rect.width(), rect.top() + rect.height()))
+        return boxes
+
+    def connection_routes(self):
+        groups = connection_groups(self.edges, self.positions, self.order_edges,
+                                   self.states, self.completion_targets)
+        boxes = self.flow_boxes()
+        identity = (tuple(groups), tuple(sorted(boxes.items())))
+        if getattr(self, '_routes', (None,))[0] != identity:
+            levels = {key: level for key, (level, _) in self.positions.items()}
+            self._routes = (identity, route_connections(groups, boxes, levels))
+        return groups, self._routes[1], boxes
 
 
-def connection_path(starts, ends, *, long_edge=False, gutter=0, rail_fraction=None):
-    """One shared rail replaces crossing curves for a complete prerequisite set."""
-    if len(starts) == len(ends) == 1 and rail_fraction is None:
+def _rail_junctions(rail, attachments, span):
+    """Mark only true branch points: a corner where one line turns has no dot."""
+    low, high = min(span), max(span)
+    points = []
+    for y in sorted(set(round(value, 1) for value in attachments)):
+        degree = sum(abs(value - y) < .5 for value in attachments) + (low < y - .5) + (high > y + .5)
+        if degree >= 3:
+            points.append(QPointF(rail, y))
+    return points
+
+
+def connection_path(starts, ends, *, long_edge=False, gutter=0, rail_fraction=None,
+                    rail=None, entry=None, corridor=None):
+    """One shared rail replaces crossing curves for a complete prerequisite set.
+
+    A routed group passes rail (its exit x). A group that skips columns also
+    passes corridor (the free track across the skipped cards) and entry (its
+    rail before the target column). Every segment is horizontal or vertical
+    and every connector finishes horizontally through its arrowhead.
+    """
+    if len(starts) == len(ends) == 1 and rail_fraction is None and rail is None:
         path, arrow = dependency_path(starts[0], ends[0], long_edge=long_edge, gutter=gutter)
         return path, [arrow], []
     path = QPainterPath()
     left, right = max(point.x() for point in starts), min(point.x() for point in ends)
-    fraction = .5 if rail_fraction is None else rail_fraction
-    rail = left + 10 + 16 * fraction if long_edge else left + (right - left) * fraction
-    heights = [point.y() for point in starts] + ([gutter] if long_edge else [point.y() for point in ends])
-    path.moveTo(rail, min(heights))
-    path.lineTo(rail, max(heights))
-    junctions = []
+    if rail is None:
+        fraction = .5 if rail_fraction is None else rail_fraction
+        rail = left + 10 + 16 * fraction if long_edge else left + (right - left) * fraction
+    if corridor is None and long_edge:
+        corridor, entry = gutter, right - 24
+    source_ys = [point.y() for point in starts]
+    end_ys = [point.y() for point in ends]
+    exit_span = source_ys + ([corridor] if corridor is not None else end_ys)
+    path.moveTo(rail, min(exit_span))
+    path.lineTo(rail, max(exit_span))
     for start in starts:
         path.moveTo(start)
         path.lineTo(rail, start.y())
-        junctions.append(QPointF(rail, start.y()))
-    if long_edge:
-        approach = right - 24
-        path.moveTo(rail, gutter)
-        path.lineTo(approach, gutter)
-        path.lineTo(approach, ends[0].y())
-        path.lineTo(ends[0])
+    if corridor is not None:
+        entry_span = [corridor] + end_ys
+        path.moveTo(rail, corridor)
+        path.lineTo(entry, corridor)
+        path.moveTo(entry, min(entry_span))
+        path.lineTo(entry, max(entry_span))
+        for end in ends:
+            path.moveTo(entry, end.y())
+            path.lineTo(end)
+        junctions = (_rail_junctions(rail, source_ys + [corridor], exit_span) +
+                     _rail_junctions(entry, [corridor] + end_ys, entry_span))
     else:
         for end in ends:
             path.moveTo(rail, end.y())
             path.lineTo(end)
-            junctions.append(QPointF(rail, end.y()))
+        junctions = _rail_junctions(rail, source_ys + end_ys, exit_span)
     arrows = [QPolygonF([end, end - QPointF(8, -4), end - QPointF(8, 4)]) for end in ends]
     return path, arrows, junctions
 

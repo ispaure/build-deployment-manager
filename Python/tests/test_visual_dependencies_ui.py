@@ -97,7 +97,8 @@ class VisualDependencyTests(unittest.TestCase):
         ends = [QPointF(148, y) for y in (100, 200)]
         path, arrows, junctions = connection_path(starts, ends)
         self.assertEqual(len(arrows), 2)
-        self.assertEqual(len(junctions), 5)
+        # Dots mark branch points only; the rail's two end corners are plain turns.
+        self.assertEqual(sorted(point.y() for point in junctions), [100, 150, 200])
         self.assertEqual({point.x() for point in junctions}, {124})
         previous = None
         for index in range(path.elementCount()):
@@ -128,11 +129,12 @@ class VisualDependencyTests(unittest.TestCase):
             groups = connection_groups(canvas.edges, canvas.positions)
             for (sources, targets, _), call in zip(groups, draw.call_args_list):
                 gap = (canvas.positions[sources[0]][0], canvas.positions[targets[0]][0])
-                fraction = call.kwargs['rail_fraction']
-                self.assertNotIn(fraction, rails.setdefault(gap, []))
-                rails[gap].append(fraction)
+                rail = call.kwargs['rail']
+                self.assertNotIn(rail, rails.setdefault(gap, []))
+                rails[gap].append(rail)
                 _, _, junctions = connection_path(*call.args, **call.kwargs)
-                self.assertTrue(junctions)
+                # Shared rails show their branch points; a single link has none.
+                self.assertEqual(bool(junctions), len(sources) + len(targets) > 2)
             self.assertEqual(len(draw.call_args_list), len(groups))
         self.assertEqual(plan.data(), before)
 

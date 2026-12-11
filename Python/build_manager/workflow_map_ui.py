@@ -7,7 +7,7 @@ from PySide6.QtGui import QPainter, QPalette
 from PySide6.QtWidgets import QLabel, QPushButton, QGraphicsScene, QGraphicsView, QWidget, QComboBox, QToolTip
 from .profiles import load_profile, save_profile
 from .registry import config_directory
-from .workflow_cards_ui import section_tint
+from .workflow_cards_ui import section_accent, section_tint
 
 
 class FitMapView(QGraphicsView):
@@ -93,8 +93,10 @@ class FitMapView(QGraphicsView):
     def _style_sticky_sections(self):
         for label in self.sticky_labels:
             color = section_tint(label.text(), self.canvas.palette())
-            label.setStyleSheet('font-weight: 600; padding: 5px 8px; '
-                                f'background: rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()});')
+            accent = section_accent(label.text())
+            label.setStyleSheet('font-weight: 600; padding: 5px 8px 3px 8px; '
+                                f'background: rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()}); '
+                                f'border-bottom: 2px solid {accent.name()};')
 
     def _layout_sticky_sections(self):
         vertical = self.canvas.vertical
