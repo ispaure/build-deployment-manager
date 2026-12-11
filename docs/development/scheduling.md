@@ -18,7 +18,7 @@ per-platform ceiling. Both `test-workers:host` and
 `test-workers:platform:<platform>` amounts are acquired together with the phase's
 existing resources. Two Manager processes therefore share the same limits.
 
-App settings defaults to four workers per platform, limited by the host budget.
+Manager settings defaults to four workers per platform, limited by the host budget.
 The host default is half the available logical CPUs, rounded down, at least one
 and at most eight. The per-platform setting accepts 1–8; the host setting accepts
 that ceiling through 64. These are test-process reservations, not CPU quotas for

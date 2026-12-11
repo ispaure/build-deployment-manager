@@ -1,6 +1,6 @@
 # Manager configuration files
 
-Open **More → App settings… → Open configuration folder** to find the active
+Open **Manager settings… → Open configuration folder** to find the active
 registry, including one selected with `--registry`. The default application
 data folder is `~/Library/Application Support/BuildDeploymentManager` on macOS,
 `%APPDATA%/BuildDeploymentManager` on Windows, and
@@ -16,8 +16,10 @@ data folder is `~/Library/Application Support/BuildDeploymentManager` on macOS,
 | `appearance.json` | Manager text size. |
 | `resources/test-workers.json` | Local worker ceilings under the host's default application data folder, shared even with other registries. |
 
-Use **Project settings…** for validated project edits. Use **More → Accounts…**
-to create a named credential reference and select it for each project. A
+Use **Project settings…** for validated project edits. Use **Manager settings…
+→ Accounts** to create a named credential reference; projects pick it from the
+list beside each key field. `configuration/shared-settings.json` keeps these
+accounts and the shared test machines. A
 GitHub reference can use an existing helper or the name of an environment
 variable. Bindings use the project's descriptor ID and can be shared across its
 worktrees. Keep credential values and private files in protected storage.
@@ -43,7 +45,7 @@ overrides and pairing requirements.
 
 ## Limit parallel test workers
 
-Use **App settings…** to set ceilings per platform and across this computer.
+Use **Manager settings…** to set ceilings per platform and across this computer.
 Plans that participate reserve from both ceilings, including other Manager runs.
 Some project tests use one worker. Compiler, emulator and external-tool
 concurrency follows its own policy. After changing limits, prepare a fresh plan

@@ -336,7 +336,7 @@ class ManagerPanel(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         settings_actions = QHBoxLayout()
-        self.app_settings = QPushButton('App settings…')
+        self.app_settings = QPushButton('Manager settings…')
         self.app_settings.clicked.connect(self.edit_app_settings)
         settings_actions.addWidget(self.app_settings)
         settings_actions.addWidget(self.settings)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 """Protected account references; no secret entry or unavailable store setup."""
-from PySide6.QtWidgets import (QComboBox,QDialog,QDialogButtonBox,QFileDialog,
+from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QDialogButtonBox,QFileDialog,
     QFormLayout,QLabel,QLineEdit,QPushButton,QVBoxLayout,QMessageBox)
 from .settings import SettingsStore,reference_status
 from .providers import ACCOUNT_PROVIDERS
@@ -14,7 +14,7 @@ class AccountsDialog(QDialog):
         super().__init__(parent)
         self.store=store or SettingsStore();self.project=project
         self.providers=tuple(providers or ACCOUNT_PROVIDERS)
-        self.setWindowTitle('Connected accounts')
+        self.setWindowTitle('Account')
         self.resize(560, 440)
         layout=QVBoxLayout(self);layout.setSpacing(12)
         form=QFormLayout();form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows);form.setVerticalSpacing(12);layout.addLayout(form)
@@ -36,6 +36,15 @@ class AccountsDialog(QDialog):
         self.name.setPlaceholderText('For example: Internal QA')
         self.method_help = QLabel();self.method_help.setWordWrap(True);form.addRow(self.method_help)
         browse=self.browse_button=QPushButton('Choose credential file…');browse.clicked.connect(self.browse);form.addRow(browse)
+        self.key=QLineEdit();self.key.setPlaceholderText('AuthKey_XXXXXXXXXX.p8 downloaded from App Store Connect')
+        form.addRow('API key file',self.key)
+        key_browse=self.key_browse=QPushButton('Choose API key file…');form.addRow(key_browse)
+        key_browse.clicked.connect(lambda: self.browse(self.key))
+        self.project_id=QLineEdit();self.project_id.setPlaceholderText('Firebase project ID, e.g. my-project-12345')
+        form.addRow('Firebase project',self.project_id)
+        self.copy=QCheckBox("Keep a copy in the Manager's credential folder");self.copy.setChecked(True)
+        self.copy.setToolTip('Copies the chosen files into Application Support/BuildDeploymentManager/credentials so every project uses one location.')
+        form.addRow(self.copy)
         self.kind.currentTextChanged.connect(self.reference_kind_changed)
         self.provider_changed()
         self.reference_kind_changed()
@@ -50,6 +59,7 @@ class AccountsDialog(QDialog):
     def reference_kind_changed(self, *_):
         kind = self.kind.currentData()
         self.form.setRowVisible(self.browse_button, kind == 'protected-file')
+        self.form.setRowVisible(self.copy, kind == 'protected-file')
         self.form.setRowVisible(self.reference, kind in {'protected-file', 'environment-name'})
         self.reference.setPlaceholderText('Existing protected file path' if kind == 'protected-file' else 'Environment variable name, e.g. GH_TOKEN')
         self.method_help.setText({
@@ -66,19 +76,28 @@ class AccountsDialog(QDialog):
                   'firebase-cli': 'Existing Firebase CLI login', 'protected-file': 'Protected credential file'}
         self.kind.clear()
         for kind in choices[self.provider.currentText()]: self.kind.addItem(labels[kind], kind)
+        provider=self.provider.currentText()
+        for control in (self.key,self.key_browse):self.form.setRowVisible(control,provider=='testflight')
+        self.form.setRowVisible(self.project_id,provider=='firebase')
 
     def selected(self,*_):
         key=self.accounts.currentData()
         if not key:
-            self.name.clear();self.reference.clear()
+            for control in (self.name,self.reference,self.key,self.project_id):control.clear()
             return
         row=self.store.read()['accounts'][key]
         self.name.setText(key);self.provider.setCurrentText(row['provider'])
         self.kind.setCurrentIndex(self.kind.findData(row['kind']));self.reference.setText(row['reference'])
+        self.key.setText(row.get('key',''));self.project_id.setText(row.get('project_id',''))
 
-    def browse(self):
+    def browse(self,target=None):
+        target=target or self.reference
         path,_=QFileDialog.getOpenFileName(self,'Locate an existing protected credential reference')
-        if path:self.reference.setText(path)
+        if path:target.setText(path)
+
+    def select(self,key):
+        index=self.accounts.findData(key)
+        if index>=0:self.accounts.setCurrentIndex(index)
 
     def inspect(self):
         import os,shutil
@@ -94,8 +113,18 @@ class AccountsDialog(QDialog):
             key=self.name.text().strip()
             if not key:raise ValueError('Choose an account reference name.')
             kind = self.kind.currentData()
-            reference = self.reference.text()
-            self.store.save_account_reference(key,provider=self.provider.currentText(),kind=kind,reference=reference)
+            provider = self.provider.currentText()
+            reference = self.reference.text().strip()
+            extras = {}
+            if provider == 'testflight' and self.key.text().strip():extras['key'] = self.key.text().strip()
+            if provider == 'firebase':extras['project_id'] = self.project_id.text().strip()
+            if kind == 'protected-file' and self.copy.isChecked():
+                from .shared_resources import import_credential
+                directory = self.store.directory
+                reference = str(import_credential(reference, provider, key, directory))
+                if extras.get('key'):extras['key'] = str(import_credential(extras['key'], provider, key, directory))
+            if kind == 'firebase-cli' and not reference:reference = 'firebase-cli'
+            self.store.save_account_reference(key,provider=provider,kind=kind,reference=reference,**extras)
             if self.project:self.store.bind_project_account(self.project,key)
         except (OSError,ValueError,RuntimeError) as error:
             QMessageBox.warning(self,'Reference not saved',str(error));return

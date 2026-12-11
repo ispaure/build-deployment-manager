@@ -1,7 +1,10 @@
 # Dedicated Fedora and Windows test machines
 
-Use a macOS host with Parallels. Open **More → Test machines…**, select the
-Manager checkout and choose Linux or Windows. Work only with a dedicated
+Use a macOS host with Parallels. Open **More → Test machines…** to see the
+Manager's shared test machines; projects pick their Windows and Linux machine
+from this list in **Project settings…**. Add any Parallels VM there. To create
+or prepare the Manager's own dedicated guests, choose **Dedicated machines…**,
+select the Manager checkout and choose Linux or Windows. Work only with a dedicated
 Manager-owned guest. A receipt binds its Parallels UUID and bundle path;
 a same-named guest alone is insufficient. Guest disks, media, private login
 material and receipts live in the checkout's ignored `VM/` directory.

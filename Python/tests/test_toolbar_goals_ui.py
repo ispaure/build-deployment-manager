@@ -76,7 +76,7 @@ class ToolbarGoalTests(unittest.TestCase):
         self.assertEqual(window.projects.toolTip(), str(self.root / 'one'))
         self.assertEqual(set(window.menu_actions), {'Add project…', 'Locate moved checkout…',
             'Remove registration', 'Accounts…', 'Test machines…', 'Check connections and settings…',
-            'Manage build storage…', 'App settings…'})
+            'Manage build storage…', 'Manager settings…'})
         self.assertTrue(window.menu_actions['Manage build storage…'].isEnabled())
         self.assertNotIn('Project tooling…', window.menu_actions)
         self.assertIs(window.controls.itemAt(4).widget(), window.help_button)

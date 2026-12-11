@@ -53,10 +53,17 @@ the workflow. Local account references stay on this computer.
 
 ## Account references
 
-Use **More → Accounts…** to manage shared references and select the account for
-the project. For an environment-based reference, enter the variable name such
-as `GH_TOKEN`. For a credential helper, use the reference configured on the
-machine. Keep token values in the credential provider.
+Accounts belong to the Manager, not to one project. Open **Manager settings… →
+Accounts** (also **More → Accounts…**) to add an App Store Connect API key, a
+Firebase login and project, a Google Play service account or a GitHub login.
+Credential files are kept once under `credentials/<service>/<account>/` in the
+Manager's application data folder; leave **Keep a copy in the Manager's
+credential folder** checked to copy a downloaded file there. In **Project
+settings…**, each key, Firebase project or test machine field has a list of the
+Manager's entries; pick one instead of typing a path. For an environment-based
+reference, enter the variable name such as `GH_TOKEN`. For a credential helper,
+use the reference configured on the machine. Keep token values in the
+credential provider.
 [GitHub credential setup](https://docs.github.com/en/get-started/git-basics/caching-your-github-credentials-in-git)
 
 When a project requests a local App Store Connect authentication JSON or a

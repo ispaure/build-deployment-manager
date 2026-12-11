@@ -253,6 +253,16 @@ tools through the tooling action. Phases that run outside a bridge request can c
 `build_manager.registry.project_tools_directory(project_id)`. These optional context
 fields do not change the API-1 action values or authorize VM mutation.
 
+Accounts, test machines and devices are Manager-wide (`shared_resources.py`,
+`configuration/shared-settings.json`, `configuration/devices/`). A settings row
+still holds a plain value, such as a credential path, Firebase project ID or VM
+UUID; Project settings offers the Manager's matching entries beside it. Rows named
+`auth.testflight_reference`, `auth.key_reference`, `auth.google_play_reference`,
+`auth.github_reference`, `firebase.project_id`, `vm.windows`, `vm.fedora` and
+`vm.fedora_container_host` are matched by name. Other rows opt in with
+`"shared": "<accounts|machines>:<provider or kind>:<attribute>"`, for example
+`"machines:windows:uuid"`.
+
 Settings rows may declare `visible_when` as a mapping from field names to expected
 text values. The editor evaluates these conditions against unsaved inputs and
 combines them with search filtering. Hidden values are retained when saving.

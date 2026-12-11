@@ -137,7 +137,7 @@ class ManagerWindow(QWidget):
                  ('Manage build storage…', lambda: view.open_storage_dialog() if view.project else None)],
                 ([('Project tooling…', lambda: self.open_project_tooling(view))]
                     if supports(view.project, 'tooling_status') else []),
-                [('App settings…', lambda: self.open_app_settings(view))]):
+                [('Manager settings…', lambda: self.open_app_settings(view))]):
             if not group:
                 continue
             if view.menu_actions:
@@ -203,11 +203,12 @@ class ManagerWindow(QWidget):
         else:
             show_document(self.documentation_window)
 
-    def open_app_settings(self, view=None):
+    def open_app_settings(self, view=None, page='General'):
         from .application_settings_ui import ApplicationSettingsDialog
         view = view or self.current_view
-        ApplicationSettingsDialog(view.project, view.window(),
-            directory=getattr(self.registry, 'directory', None)).exec()
+        if ApplicationSettingsDialog(view.project, view.window(),
+                directory=getattr(self.registry, 'directory', None), page=page).exec() and view.project:
+            view.invalidate(persist=False)
 
     def open_project_settings(self, view=None):
         view = view or self.current_view
@@ -401,7 +402,7 @@ class ManagerWindow(QWidget):
             setattr(self, name, getattr(view, name))
         self.buttons = [view.project_settings, view.more]
         self.add_project = view.menu_actions['Add project…']
-        self.app_settings = view.menu_actions['App settings…']
+        self.app_settings = view.menu_actions['Manager settings…']
         if self.panel is not None:
             self.saved_presets = view.saved_presets
             self.preset_actions = view.preset_actions
@@ -466,8 +467,9 @@ class ManagerWindow(QWidget):
         view.more.setEnabled(not busy)
         view.setup_action.setEnabled(not busy)
         view.project_settings.setEnabled(not busy and view.project is not None)
-        for label in ('Locate moved checkout…', 'Remove registration', 'Accounts…', 'Check connections and settings…'):
+        for label in ('Locate moved checkout…', 'Remove registration', 'Check connections and settings…'):
             view.menu_actions[label].setEnabled(available and not busy)
+        view.menu_actions['Accounts…'].setEnabled(not busy)
         view.menu_actions['Check connections and settings…'].setEnabled(not busy and view.project is not None
             and not getattr(view, 'is_retained_view', False) and supports(view.project, 'verification'))
         view.menu_actions['Manage build storage…'].setEnabled(not busy and view.project is not None)
@@ -503,18 +505,8 @@ class ManagerWindow(QWidget):
             self.selection_store.after_flush(lambda: self.guarded(relocate, view))
 
     def accounts(self, view=None):
-        view = view or self.current_view
-        from .accounts_ui import AccountsDialog
-        from .settings import SettingsStore
-        key = view.project_key
-        def show():
-            row, descriptor = self.registry.resolve(key)
-            if AccountsDialog(SettingsStore(self.registry.directory), descriptor['project_id'], view.window(),
-                    providers=descriptor['capabilities'].get('providers', ())).exec():
-                if view.project:
-                    view.invalidate(persist=False)
-        if key:
-            self.guarded(show, view)
+        # Accounts are Manager-wide; project settings pick from them.
+        self.open_app_settings(view, page='Accounts')
 
     def remove(self, view=None):
         view = view or self.current_view
@@ -535,9 +527,7 @@ class ManagerWindow(QWidget):
             self.selection_store.after_flush(lambda: self.guarded(remove, view))
 
     def test_machines(self, view=None):
-        view = view or self.current_view
-        from .vm_ui import VMDialog
-        VMDialog(view.window()).exec()
+        self.open_app_settings(view, page='Test machines')
 
     def recheck_close(self, *_):
         if self.close_pending:

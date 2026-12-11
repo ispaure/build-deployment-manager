@@ -1,12 +1,12 @@
 # Copyright (c) 2026 ispaure
 # SPDX-License-Identifier: MIT
 
-"""Application preferences, distinct from project-owned settings."""
+"""Manager settings: preferences plus the accounts, machines and devices every project shares."""
 from pathlib import Path
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout,
-    QLabel, QPushButton, QSpinBox, QVBoxLayout)
+    QLabel, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 from .profiles import load_profile, save_profile
 from .ui_components import style_dialog_buttons, install_font_refresh, style_utilities
 from .registry import config_directory
@@ -34,15 +34,26 @@ def apply_preferences(app, path):
 
 
 class ApplicationSettingsDialog(QDialog):
-    def __init__(self, project=None, parent=None, *, directory=None, worker_directory=None):
+    PAGES = ('General', 'Accounts', 'Test machines', 'Devices')
+
+    def __init__(self, project=None, parent=None, *, directory=None, worker_directory=None, page='General'):
         super().__init__(parent)
-        self.setWindowTitle('App settings')
-        self.resize(540, 300)
+        self.setWindowTitle('Manager settings')
+        self.resize(760, 520)
         self.path = Path(directory) / 'appearance.json' if directory is not None else preferences_path(project)
         from .test_workers import resource_directory, limits
         self.worker_directory = resource_directory(worker_directory)
-        layout = QVBoxLayout(self)
-        intro = QLabel('Appearance applies to all projects. Test worker limits are shared by all Manager runs on this computer; projects choose which tests can overlap.')
+        outer = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs, 1)
+        general = QWidget()
+        self.tabs.addTab(general, 'General')
+        from .manager_settings_ui import shared_pages
+        for label, widget in shared_pages(self.path.parent):
+            self.tabs.addTab(widget, label)
+        self.tabs.setCurrentIndex(self.PAGES.index(page) if page in self.PAGES else 0)
+        layout = QVBoxLayout(general)
+        intro = QLabel('Settings here apply to every project. Appearance applies to all projects. Test worker limits are shared by all Manager runs on this computer; projects choose which tests can overlap.')
         intro.setWordWrap(True)
         layout.addWidget(intro)
         form = QFormLayout()
@@ -105,7 +116,7 @@ class ApplicationSettingsDialog(QDialog):
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         style_dialog_buttons(buttons)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
         style_utilities(self)
 
     def save(self):

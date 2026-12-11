@@ -80,7 +80,7 @@ def reference_status(path):
     return 'configured (not verified)' if Path(path).expanduser().is_file() else 'missing reference'
 
 
-def validate_account(provider, reference, kind):
+def validate_account(provider, reference, kind, **extras):
     if not all(isinstance(value, str) for value in (provider, reference, kind)):
         raise ValueError('Account references need a provider, kind and text reference.')
     if provider not in ACCOUNT_PROVIDERS:
@@ -92,6 +92,8 @@ def validate_account(provider, reference, kind):
     reject_secrets(reference)
     if kind=='protected-file':
         resolve_external_credential_path(reference)
+    from .shared_resources import validate_account_extras
+    validate_account_extras(provider, extras)
 
 
 def normalize_and_validate_shared_settings(values, path):
@@ -102,7 +104,11 @@ def normalize_and_validate_shared_settings(values, path):
     for row in values['accounts'].values():
         if not isinstance(row, dict):
             raise ValueError(f'Invalid account reference in {path}.')
-        validate_account(row.get('provider'), row.get('reference'), row.get('kind'))
+        validate_account(row.get('provider'), row.get('reference'), row.get('kind'),
+                         **{key: value for key, value in row.items() if key not in {'provider', 'reference', 'kind', 'status'}})
+    from .shared_resources import validate_machine
+    for row in values['machines'].values():
+        validate_machine(row, path)
     for project in values['projects'].values():
         if not isinstance(project, dict) or not isinstance(project.get('accounts', {}), dict):
             raise ValueError(f'Invalid project account binding in {path}.')
@@ -135,10 +141,32 @@ class SettingsStore:
             current.clear()
             current.update(values)
 
-    def save_account_reference(self,key,*,provider,reference,kind):
-        validate_account(provider, reference, kind)
+    def save_account_reference(self,account_name,*,provider,reference,kind,**extras):
+        extras={name:value for name,value in extras.items() if value}
+        validate_account(provider, reference, kind, **extras)
         with self._edit() as values:
-            values['accounts'][key]=dict(provider=provider,reference=reference,kind=kind,status='configured; not verified')
+            values["accounts"][account_name]=dict(provider=provider,reference=reference,kind=kind,status="configured; not verified",**extras)
+
+    def remove_account(self,key):
+        with self._edit() as values:
+            values['accounts'].pop(key,None)
+            for project in values['projects'].values():
+                selected=project.get('accounts',{})
+                for provider in [name for name,value in selected.items() if value==key]:
+                    selected.pop(provider)
+
+    def save_machine(self,key,*,kind,uuid,notes=''):
+        if not isinstance(key,str) or not key.strip():
+            raise ValueError('Name the test machine.')
+        row=dict(kind=kind,uuid=uuid.strip('{}'),**({'notes':notes} if notes else {}))
+        from .shared_resources import validate_machine
+        validate_machine(row)
+        with self._edit() as values:
+            values['machines'][key.strip()]=row
+
+    def remove_machine(self,key):
+        with self._edit() as values:
+            values['machines'].pop(key,None)
 
     def bind_project_account(self,project,account_key):
         with self._edit() as values:

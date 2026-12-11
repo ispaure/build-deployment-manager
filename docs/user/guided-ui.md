@@ -10,10 +10,13 @@ keeps one tab attached. Busy tabs keep their selected project until work and
 cleanup finish. Closing the app offers to cancel active work.
 
 Under **More**, add, locate or remove a registration, open **Accounts…** or
-**Test machines…**, or open [storage review](workflows.md#manage-build-storage).
+**Test machines…** (both pages of Manager settings), or open
+[storage review](workflows.md#manage-build-storage).
 **Check connections and settings…** prepares a plan you can inspect before
 running verification. **Project tooling…** appears for projects that support it.
-**App settings…** controls text size and local test worker limits.
+**Manager settings…** holds what every project shares: text size and local test
+worker limits, accounts and keys, test machines and physical test devices.
+Projects pick accounts, machines and devices from these lists.
 
 ## Choose work
 

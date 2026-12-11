@@ -166,7 +166,7 @@ class SettingsDialog(QDialog):
         self.empty_space = QWidget()
         layout.addWidget(self.empty_space, 1)
         self.empty_space.hide()
-        self.help_text = plain_label('More opens Accounts, Test machines, App settings and Manage build storage.')
+        self.help_text = plain_label('More opens Manager settings (accounts, test machines, devices) and Manage build storage.')
         layout.addWidget(self.help_text)
         self.buttons = buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.save)
@@ -463,6 +463,9 @@ class SettingsDialog(QDialog):
         row = QVBoxLayout()
         input_row = QHBoxLayout()
         input_row.addWidget(control, 1)
+        shared = self.shared_picker(name, entry, control, label)
+        if shared is not None:
+            input_row.addWidget(shared)
         if entry.get('kind') in ('reference', 'protected-file', 'directory') and name not in self.read_only:
             browse = QPushButton('Locate…')
             browse.setAccessibleName('Locate ' + label)
@@ -495,6 +498,43 @@ class SettingsDialog(QDialog):
                                 help_entry.text if help_entry else '')).casefold()
         self.field_rows[name] = group, heading, search_text
         self.update_field(name)
+
+    def shared_values(self):
+        if getattr(self, '_shared_values', None) is None:
+            from .settings import SettingsStore
+            directory = getattr(getattr(self.project, 'registry', None), 'directory', None)
+            try:
+                self._shared_values = SettingsStore(directory).read() if directory else {}
+            except (OSError, ValueError, RuntimeError):
+                self._shared_values = {}
+        return self._shared_values
+
+    def shared_picker(self, name, entry, control, label):
+        """Offer the Manager-wide accounts or test machines that can fill this field."""
+        from .shared_resources import choices, shared_source
+        source = shared_source(name, entry)
+        if not source or name in self.read_only or not isinstance(control, QLineEdit):
+            return None
+        options = choices(self.shared_values(), source)
+        picker = QComboBox()
+        picker.setAccessibleName('Manager entry for ' + label)
+        picker.addItem('Manager accounts…' if source[0] == 'accounts' else 'Manager test machines…', None)
+        for title, value in options:
+            picker.addItem(title, value)
+        if not options:
+            picker.setToolTip('Add one in Manager settings, then pick it here.')
+        def sync(*_):
+            index = picker.findData(control.text().strip()) if control.text().strip() else -1
+            with QSignalBlocker(picker):
+                picker.setCurrentIndex(max(index, 0))
+        def chosen(index):
+            value = picker.itemData(index)
+            if value:
+                control.setText(value)
+        picker.activated.connect(chosen)
+        control.textChanged.connect(sync)
+        sync()
+        return picker
 
     def open_help(self, label, help_entry):
         dialog = QDialog(self)
