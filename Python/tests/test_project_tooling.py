@@ -153,7 +153,7 @@ else:
     def test_missing_venv_status_and_preflight_use_only_current_isolated_host_python(self):
         self.remove_project_interpreter()
         value = self.api.tooling_status(self.key)
-        self.assertEqual(value['bootstrap_runtime']['interpreter'], sys.executable)
+        self.assertEqual(os.path.normpath(value['bootstrap_runtime']['interpreter']), os.path.normpath(sys.executable))
         self.assertEqual(value['bootstrap_runtime']['isolated'], 1)
         self.assertFalse(value['bootstrap_runtime']['loaded_sdk'])
         self.assertFalse((self.root / '.venv').exists())
@@ -172,7 +172,7 @@ else:
         with self.assertRaisesRegex(ValueError, 'confirmation'):
             self.api.update_tooling(self.key)
         value = self.api.update_tooling(self.key, confirmed=True)
-        self.assertEqual(value['bootstrap_runtime']['interpreter'], sys.executable)
+        self.assertEqual(os.path.normpath(value['bootstrap_runtime']['interpreter']), os.path.normpath(sys.executable))
         self.assertEqual(json.loads((self.root / 'repair-request.json').read_text()), {'confirmed': True})
         self.assertFalse((self.root / '.venv').exists())
         self.assertFalse(value['ready'])  # The fixture never invokes an installer.

@@ -361,7 +361,10 @@ class BlockerCardTests(unittest.TestCase):
             summary = panel.run_view.summary
             summary.setMinimumHeight(summary.height() + extra_summary_height)
             for _ in range(8): self.app.processEvents()
-        button = panel.run_view.results_workspace.blocker
+        # In Progress & results the repair is the run summary's action; the
+        # inspector's own "View blocking step" belongs to Review plan only.
+        button = panel.run_view.outcome_view.blocker
+        self.assertTrue(panel.run_view.results_workspace.blocker.isHidden())
         panel.run_view.results_workspace.details_scroll.ensureWidgetVisible(button)
         self.app.processEvents()
         self.assertTrue(button.isVisible())

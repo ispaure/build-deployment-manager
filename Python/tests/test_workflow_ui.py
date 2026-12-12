@@ -22,7 +22,7 @@ class WorkflowUITests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root=Path(directory);artifact=root/'artifact';effect=root/'effect'
             class Project:
-                interpreter=sys.executable;runner_directory=Path.cwd();results_directory=root/'results'
+                interpreter=sys.executable;runner_directory=Path(__file__).resolve().parents[2];results_directory=root/'results'
                 description='Workflow fixture';operations=('Prepare and review',);platforms=('fixture',)
                 def backend_options(self,*_):return ('Local',)
                 def make_plan(self,*_,**__):

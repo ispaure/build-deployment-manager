@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 import unittest
 from unittest.mock import patch
-from PySide6.QtCore import QProcess, QTimer
+from PySide6.QtCore import QProcess, Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from build_manager.approval_ui import EffectReviewDialog
@@ -102,21 +102,41 @@ class NoviceJourneyTests(unittest.TestCase):
         self.assertEqual(panel.result, original)
         self.assertEqual(first['phases'][2]['started_at'], report['phases'][2]['started_at'])
         self.capture('05-completed')
-        panel.past_runs.click()
-        self.wait_idle()
-        panel.history_view.filter.setCurrentIndex(2)
+        # Run history lives on Home; a saved run opens in a window of its own.
+        home = self.window.home
+        self.window.show_home()
+        # Home reads saved runs through the real bridge; the fixture registry
+        # has no descriptor, so read the run tab's own results folder. Registered
+        # roots are canonical (macOS /var is a link), so resolve the temp folder.
+        from types import SimpleNamespace
+        project = SimpleNamespace(root=Path(panel.project.root).resolve(),
+                                  results_directory=Path(panel.project.results_directory).resolve())
+        with patch('build_manager.bridge.ProjectBridge', lambda registry, key: project):
+            home.reload(panel.project_key)
+            deadline = time.monotonic() + 15
+            while not home.history.get(panel.project_key):
+                self.app.processEvents()
+                time.sleep(.005)
+                self.assertLess(time.monotonic(), deadline, home.errors)
+        home.show_project()
         self.capture('06-history')
-        panel.history.setCurrentItem(panel.history.topLevelItem(0))
-        panel.view_history_button.click()
-        self.panel = self.window.panel
+        tree = home.history_view.tree
+        saved = next(tree.topLevelItem(index) for index in range(tree.topLevelItemCount())
+                     if Path(tree.topLevelItem(index).data(0, Qt.ItemDataRole.UserRole)).resolve() == Path(original).resolve())
+        tree.setCurrentItem(saved)
+        home.open_saved()
+        reopened = next(dock.widget() for dock in self.window.run_workspace.all_docks
+                        if getattr(dock.widget(), 'saved_history_path', None) == saved.data(0, Qt.ItemDataRole.UserRole))
+        self.addCleanup(lambda: reopened.window().close())
+        self.panel = reopened
         self.wait_idle()
         self.assertIsNot(self.panel, panel)
         self.assertEqual(self.panel.run_view.outcome, 'passed')
         self.assertEqual(self.panel.run_view.results_workspace.flow.pages.currentIndex(), 0)
         self.assertFalse(self.panel.continue_run.isEnabled())
-        self.capture('07-reopened')
-        self.panel.current_run.click()
-        self.assertIs(self.window.panel, panel)
+        self.capture('07-reopened', self.panel.window())
+        # The original run tab is untouched.
+        self.assertIn(panel, [dock.widget() for dock in self.window.run_workspace.all_docks])
         self.assertEqual(panel.result, original)
 
     def test_failed_gate_leads_to_its_evidence_without_running_deliveries(self):

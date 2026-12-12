@@ -50,7 +50,10 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(result['status'],'passed')
         a,b=self.times('a'),self.times('b')
         self.assertTrue(a[1]<=b[0] or b[1]<=a[0])
-        waiting=[event for event in events if event['type']=='waiting']
+        # A brief wait on the shared configuration lock may come first; the
+        # contended slot is still the first declared resource in stable order.
+        waiting=[event for event in events if event['type']=='waiting'
+                 and event['resource']!='resource-configuration']
         self.assertTrue(waiting)
         self.assertEqual(waiting[0]['resource'],'device:fixture')
         self.assertEqual(waiting[0]['capacity'],1)
