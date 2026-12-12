@@ -5,6 +5,16 @@ Use the real pinned commonUtils submodule. POSIX bridge tests need working
 system process inventory through `ps`. The complete suite needs the locked
 Qt dependencies.
 
+## Lint the change
+
+```sh
+cd Python && uvx ruff@0.14.0 check build_manager tests
+```
+
+The pinned rules in `Python/pyproject.toml` cover correctness, such as unused
+imports and late-binding loop closures, not formatting. Lint is a quick
+first pass; it never replaces the contracts below.
+
 ## Run the relevant contracts
 
 ```sh
@@ -12,13 +22,23 @@ Qt dependencies.
 ```
 
 On Windows use `.venv\Scripts\python.exe`. The runner discovers `test*.py`
-under `Python/tests` and starts each module in a separate interpreter. It
+under `Python/tests` and starts each module in a separate interpreter.
+Name modules to run only those, with or without `.py`; an unknown name is an
+error. `--jobs N` runs up to N module interpreters at once and prints each
+module's output as one block when it finishes. A final line reports the
+elapsed time and every failed module.
+
+```sh
+.venv/bin/python -m build_manager.contracts test_cli test_executor
+.venv/bin/python -m build_manager.contracts --jobs 8
+```
+ It
 puts the checkout's `Python/` on the child import path and propagates failed
 or abnormal child exits. GUI fixtures use offscreen Qt by default. Explicit
 Qt platform choices are supported. Windows offscreen runs use system fonts
 when a font directory is available and no override was supplied.
 
-For one affected module, use unittest discovery with its exact filename.
+To run a single test module directly, use unittest discovery with its exact filename.
 
 ```sh
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s Python/tests -p test_documentation_ui.py -v
@@ -64,7 +84,8 @@ satisfy a project's release gate.
 ## Historical acceptance
 
 These are source-bound checkpoints. Later Manager or consumer changes require
-their own validation.
+their own validation. Receipt paths are relative to the checkout that ran
+each record, which may be a guest or the consumer project, not this checkout.
 
 | Scope | Recorded result |
 | --- | --- |

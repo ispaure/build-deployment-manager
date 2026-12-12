@@ -1,0 +1,203 @@
+# Module map
+
+Every module in `Python/build_manager/`, grouped by responsibility. Each
+module's docstring is the authoritative one-line summary; this page is the
+index. `test_module_map.py` fails when a module is added without a row here.
+
+**Headless** modules never import Qt, a project adapter or a project's
+dependencies; they run in the CLI, automation clients, relays and adapter
+subprocesses. **Qt** modules are the `*_ui.py` files plus `app.py`, `ui.py`,
+`ui_components.py`, `manager_style.py`, `run_session.py` and
+`workflow_icons.py`. See [architecture](architecture.md) for how a run flows
+through them.
+
+## Entry points
+
+| Module | Role |
+| --- | --- |
+| `__init__` | Package guard for the pinned commonUtils; lazily exports `Phase`, `Plan` and `Executor`. |
+| `__main__` | `python -m build_manager`: execute one selected trusted plan. |
+| `cli` | `build-manager` command-line interface; see [CLI](../user/cli.md). |
+| `api` | `ManagerAPI` automation facade; see [automation API](automation-api.md). |
+| `app` | `build-manager-gui` desktop window: Home, run tabs and windows. |
+| `run_relay` | Keeps a run going after the window that started it closes. |
+| `contracts` | Contract test runner: one interpreter per test module. |
+
+## Plans, execution and recording
+
+| Module | Role |
+| --- | --- |
+| `models` | `Phase` and `Plan` contracts and plan identity. |
+| `identifiers` | Shared identifier grammar for steps, fields, suites and owners. |
+| `executor` | Dependency-ordered execution, process ownership and cleanup. |
+| `scheduling` | Pure admission, skip and final-status decisions. |
+| `resources` | Host-wide resource slots across Manager processes. |
+| `test_workers` | Opt-in test worker reservations. |
+| `locking` | Workspace lock policy over commonUtils locks. |
+| `run_recording` | `result.json` persistence and attempt timing. |
+| `run_state` | Phase facts and event buffering for live and retained runs. |
+| `event_stream` | Versioned inventory event transport for CLI, API and UI. |
+| `cancellation` | Run-local cooperative cancellation requests. |
+| `workflows` | Durable step recovery and artifact-scoped effect review. |
+| `infrastructure_recovery` | One opted-in recovery of a repeatable test unit. |
+| `redaction` | Environment-aware log and report redaction. |
+| `identity` | Manager, commonUtils and checkout source identity. |
+| `process_identity` | Rechecks a persistent process before touching it. |
+| `native_commands` | Synchronous POSIX commands with descendant cleanup. |
+| `windows_process` | Windows child ownership through a job object. |
+| `versions` | Local monotonic version reservations. |
+
+## Projects, adapters and settings
+
+| Module | Role |
+| --- | --- |
+| `registry` | Private project registrations; descriptors are read, never imported. |
+| `bridge` | `ProjectBridge`: calls into a trusted adapter's own interpreter. |
+| `bridge_process` | Bounded bridge transport and process-group teardown. |
+| `adapter_sdk` | API-1 facade that adapters import. |
+| `onboarding` | Scaffolding and staged readiness diagnostics. |
+| `project_tooling` | Project-owned bootstrap status and repair. |
+| `interpreter_probe` | Local interpreter prerequisite inspection. |
+| `local` | Compatibility import for interpreter probing. |
+| `command_project` | Declarative command projects from `build-project.json`. |
+| `command_settings` | Settings for command projects. |
+| `command_journey` | Delivery journeys for command projects. |
+| `command_storage` | Retention of command-project workspace scratch. |
+| `settings` | Versioned non-secret settings layers and migration. |
+| `profiles` | Profile values, precedence and private JSON writes. |
+| `credentials` | Rejects secret values; credentials stay protected references. |
+| `configuration_files` | One-time publication of the editable configuration tree. |
+| `shared_resources` | Manager-wide accounts and test machines. |
+| `device_catalog` | Editable device labels. |
+| `hosts` | Host policy for targets and backends. |
+| `providers` | Delivery provider contract. |
+| `journeys` | Versioned journey intent and evidence contracts. |
+| `preparation` | Normalizes workflow choices into preparation requests. |
+| `proposed_workflow` | Non-executable workflow sketches from UI choices. |
+| `run_fields` | Declared non-secret per-run inputs. |
+| `test_route` | Opt-in Manager test route from `build-tests.json`. |
+| `test_manifest` | Declarative project test inventory. |
+
+## Tests and evidence
+
+| Module | Role |
+| --- | --- |
+| `test_results` | JUnit ingestion for declared reports. |
+| `test_progress` | Advisory test-runner progress events. |
+| `reporting` | Stdlib JUnit production for project runners. |
+| `evidence` | Compatibility imports for authenticated receipts. |
+| `evidence_cache` | Authenticated local test receipts. |
+| `attestations` | Publicly verifiable receipt exports. |
+| `diagnostics` | Bounded failure diagnosis and sharing projection. |
+| `manager_diagnostics` | Private GUI crash and error records. |
+| `consumer_acceptance` | Cross-consumer acceptance plans. |
+| `dependency_sources` | Exact committed dependency transfer. |
+| `retained_checks` | Read-only review of old checks. |
+| `retained_evidence` | Required gates and artifacts from a saved run. |
+
+## History, storage and retention
+
+| Module | Role |
+| --- | --- |
+| `history` | Saved-run discovery and report validation. |
+| `retention` | Bounded retention, holds and leases for owned directories. |
+| `run_retirement` | Reviewed retirement that releases a run's holds. |
+| `test_storage` | Result-folder inventory, run names and deletion. |
+| `storage_inventory` | Headless storage review. |
+| `storage_cleanup` | Reviewed cleanup orchestration. |
+| `project_space` | Disk-space breakdown for one project. |
+
+## Delivery and devices
+
+| Module | Role |
+| --- | --- |
+| `deployment_commands` | Interactive project deployment commands. |
+| `retained_delivery` | Fresh delivery from retained inputs. |
+| `device_install` | Installs one package on one iOS or Android device. |
+| `device_retry` | Reviewed device reinstallation. |
+| `apple_devices` | CoreDevice commands. |
+| `apple_simulators` | Simulator lifecycle. |
+| `android_emulators` | Disposable Android emulator lifecycle. |
+| `android_runner` | One supervised emulator session. |
+| `app_store_connect` | App Store Connect signing and HTTP transport. |
+| `testflight` | TestFlight upload and tester group assignment. |
+| `firebase` | Firebase CLI transport. |
+| `firebase_tools` | Pinned Node and Firebase CLI in the tools cache. |
+| `google_play` | Google Play internal testing. |
+| `github` | GitHub repository transport. |
+| `cpython_mobile` | CPython mobile preparation. |
+| `cpython_testbed` | Disposable CPython testbed setup. |
+
+## Guests, VMs and containers
+
+| Module | Role |
+| --- | --- |
+| `guest` | Owned Linux guest child lifetime. |
+| `guest_progress` | Transport heartbeats. |
+| `guest_tools` | Isolated guest tool preparation. |
+| `guest_workload` | Guest workload lifecycle over transports. |
+| `linux_stage` | Receipt-bound source transfer into a guest. |
+| `parallels` | Parallels guest transport. |
+| `vm` | Dedicated Parallels test machines. |
+| `vm_bootstrap` | First-boot resources for test guests. |
+| `windows_guest` | Owned Windows guest workspaces. |
+| `windows_signin` | Console sign-in for the Windows test account. |
+| `containers` | Rootless Podman commands and container cleanup. |
+
+## Presentation helpers (headless)
+
+| Module | Role |
+| --- | --- |
+| `workflow_graph` | Display-graph layout and connector routing. |
+| `workflow_presentation` | Workflow labels and predicted display states. |
+| `grouped_workflow` | Task grouping for the dormant nested card browser. |
+| `plan_summary` | Presentation data for a retained plan. |
+| `review_presentation` | Review data without Qt. |
+| `approval_summary` | Approval card data. |
+| `continuation_actions` | Continuation choices and guidance. |
+
+## Qt user interface
+
+| Module | Role |
+| --- | --- |
+| `ui` | Project panel: choose work, review, progress and results. |
+| `ui_components` | Shared buttons, headings and action strips. |
+| `manager_style` | Application style, splitter grips and palettes. |
+| `palette_ui` | Palette refresh after a theme change. |
+| `home_ui` | Home screen. |
+| `history_ui` | Saved-run list. |
+| `configuration_ui` | Choose work. |
+| `configuration_source_ui` | Source choice widgets. |
+| `configuration_delivery_ui` | Delivery groups in Choose work. |
+| `presets_ui` | Preset picker. |
+| `run_fields_ui` | Per-run inputs. |
+| `recipient_ui` | Run recipients. |
+| `review_ui` | Review plan and results inspector. |
+| `approval_ui` | Delivery approval. |
+| `continuation_review_ui` | Continuation verification. |
+| `preparation_ui` | Background plan preparation. |
+| `run_ui` | Progress & results board. |
+| `run_session` | One execution process and its output. |
+| `run_summary_ui` | Run summary. |
+| `run_inspector_ui` | Selected-step details. |
+| `run_output_ui` | Logs view. |
+| `run_test_results_ui` | Tests view. |
+| `test_tree_ui` | Test tree rows and timing cells. |
+| `workflow_ui` | Workflow browsers; re-exports card and map helpers. |
+| `workflow_cards_ui` | Workflow cards and connectors. |
+| `workflow_map_ui` | Map viewport. |
+| `workflow_icons` | Platform and service badges. |
+| `grouped_workflow_ui` | Dormant nested card browser; kept intentionally. |
+| `retained_delivery_ui` | Delivery from a saved run. |
+| `deployment_commands_ui` | Interactive deployment commands. |
+| `storage_ui` | Storage and cleanup. |
+| `space_ui` | Disk-space charts. |
+| `settings_ui` | Project settings editor. |
+| `application_settings_ui` | Manager settings window. |
+| `manager_settings_ui` | Accounts, test machines and devices. |
+| `accounts_ui` | Protected account references. |
+| `project_setup_ui` | Add-project dialog. |
+| `tooling_ui` | Project tooling readiness. |
+| `diagnostics_ui` | Diagnostics preview and saved reports. |
+| `selection_persistence_ui` | Remembered GUI choices. |
+| `vm_ui` | Test VM controls. |

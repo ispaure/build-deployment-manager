@@ -24,7 +24,9 @@ def checkout_identity(root):
             path = root / raw.decode('utf-8', errors='surrogateescape')
             digest.update(raw)
             if path.is_file() and not path.is_symlink():
-                digest.update(path.read_bytes())
+                with path.open('rb') as stream:  # Chunked: untracked files can be large.
+                    for chunk in iter(lambda: stream.read(1 << 20), b''):
+                        digest.update(chunk)
         return dict(commit=commit, dirty=bool(status), fingerprint=digest.hexdigest())
     except (OSError, subprocess.SubprocessError):
         return dict(commit=None, dirty=None, fingerprint=None, installed=True)

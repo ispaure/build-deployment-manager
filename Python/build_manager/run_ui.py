@@ -7,7 +7,6 @@ from pathlib import Path, PurePath
 
 from .diagnostics import MAX_LOG_BYTES, diagnose
 from .run_state import RunState
-from .run_test_results_ui import TimingBarDelegate  # Compatibility export.
 from .workflow_presentation import display_states, format_elapsed_time, plan_overview, title
 
 from PySide6.QtCore import Qt, Signal
@@ -707,8 +706,10 @@ class RunView(QWidget):
         self.attention_review.setText('Review GitHub checks…' if dispatch else 'Review delivery…')
         color = '#c54040' if problems else '#b37c12'
         # One coloured line under the outcome badge, not another boxed banner.
-        self.attention.setStyleSheet('QFrame#runAttention { border: none; border-left: 3px solid ' + color +
+        attention_style = ('QFrame#runAttention { border: none; border-left: 3px solid ' + color +
             '; background: transparent; } QLabel { color: ' + color + '; }')
+        if self.attention.styleSheet() != attention_style:  # Re-polishing on every flush is costly.
+            self.attention.setStyleSheet(attention_style)
         self.attention.setVisible(problems or needs_review)
         self.attention_changed.emit()
 

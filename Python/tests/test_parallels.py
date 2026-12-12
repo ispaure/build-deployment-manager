@@ -317,3 +317,14 @@ assert code==130, code
                 if adapter.poll() is None:
                     os.killpg(adapter.pid, signal.SIGKILL)
                 adapter.communicate(timeout=20)
+
+
+class StagingEnvelopeTests(unittest.TestCase):
+    def test_envelope_bytes_match_json_encoding(self):
+        import base64
+        from build_manager.parallels import staging_envelope
+        for payload, runner in ((b'', b''), (os.urandom(4099), os.urandom(77)), (b'"\\\n', b'#!python\n')):
+            expected = json.dumps(dict(archive=base64.b64encode(payload).decode(),
+                                       runner=base64.b64encode(runner).decode())).encode()
+            self.assertEqual(staging_envelope(payload, runner), expected)
+

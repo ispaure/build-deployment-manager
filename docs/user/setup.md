@@ -40,7 +40,8 @@ interpreter and toolchain in its own environment.
 | Linux | Run `bash LaunchBuildManager_LINUX.sh`. |
 | Windows | Open `LaunchBuildManager_WIN.bat`. |
 
-Use **Add your first project…** or **Add project…** above the run tabs. Choose a checkout
+On **Home**, use **Add project…** (or **+** beside the project search). An
+empty run tab offers **Add your first project…** instead. Choose a checkout
 containing `build-project.json` and inspect the preview before adding. Adding
 authorizes the adapter to run in its declared interpreter. Follow the project's
 setup instructions if its interpreter is missing. Use the [user guide](user.md)

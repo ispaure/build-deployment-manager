@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 """Pure display-graph calculations; executable dependencies remain unchanged."""
+from itertools import pairwise
+
 
 def layout_positions(phases, sections=None):
     """Keep each column near its parents, preserving stable sibling order.
@@ -115,7 +117,7 @@ def connection_groups(edges, positions, order_edges=(), states=None, completion_
             'blocked' if (states or {}).get(target, ('', ''))[0] in {'blocked', 'skipped'} else 'success')
         incoming.setdefault((target, positions[source][0], style), []).append(source)
     groups = {}
-    for (target, level, style), sources in incoming.items():
+    for (target, _level, style), sources in incoming.items():
         sources = tuple(sorted(set(sources)))
         signature = (sources, positions[target][0], style, target in completion_targets)
         groups.setdefault(signature, []).append(target)
@@ -173,6 +175,17 @@ def _free_intervals(blocked, low, high):
     return free
 
 
+def _corridor_cost(y, source_ys, target_ys, stubs, ideal, track):
+    """Score a corridor height: vertical travel first, then bends, crowding and drift.
+
+    A corridor level with one of its own cards needs no turn on that side.
+    """
+    travel = sum(max(0, min(ys) - y, y - max(ys)) for ys in (source_ys, target_ys))
+    bends = sum(not any(abs(y - value) < .5 for value in ys) for ys in (source_ys, target_ys))
+    crowded = any(abs(y - stub) < track for stub in stubs)
+    return travel + 2 * track * bends + 3 * track * crowded + .05 * abs(y - ideal)
+
+
 def route_connections(groups, boxes, levels, *, approach=18, margin=8, track=8, clearance=6):
     """Route every connection group orthogonally through nearby free space.
 
@@ -192,7 +205,7 @@ def route_connections(groups, boxes, levels, *, approach=18, margin=8, track=8, 
         column['left'], column['right'] = min(column['left'], left), max(column['right'], right)
         column['spans'].append((top, bottom))
     ordered = sorted(columns)
-    following = {column: next_column for column, next_column in zip(ordered, ordered[1:])}
+    following = dict(pairwise(ordered))
     low = min((top for _, top, _, _ in boxes.values()), default=0) - 2 * track
     high = max((bottom for _, _, _, bottom in boxes.values()), default=0) + 2 * track
 
@@ -223,14 +236,6 @@ def route_connections(groups, boxes, levels, *, approach=18, margin=8, track=8, 
         target_ys = [middle(key) for key in targets]
         ideal = sorted(source_ys + target_ys)[len(source_ys + target_ys) // 2]
 
-        def cost(y):
-            # Vertical travel first, then bends: a corridor level with one of
-            # its own cards needs no turn on that side.
-            travel = sum(max(0, min(ys) - y, y - max(ys)) for ys in (source_ys, target_ys))
-            bends = sum(not any(abs(y - value) < .5 for value in ys) for ys in (source_ys, target_ys))
-            crowded = any(abs(y - stub) < track for stub in stubs)
-            return travel + 2 * track * bends + 3 * track * crowded + .05 * abs(y - ideal)
-
         best = None
         for top, bottom in _free_intervals(blocked, low - 40 * track, high + 40 * track):
             if bottom - top < track:
@@ -244,7 +249,7 @@ def route_connections(groups, boxes, levels, *, approach=18, margin=8, track=8, 
             for y in candidates:
                 if any(abs(y - other) < track and min(x1, right) > max(x0, left) for other, left, right in used):
                     continue
-                score = cost(y)
+                score = _corridor_cost(y, source_ys, target_ys, stubs, ideal, track)
                 if best is None or score < best[0] - 1e-6 or (abs(score - best[0]) <= 1e-6 and y < best[1]):
                     best = (score, y)
         corridor = best[1] if best else high + track * (1 + len(used))

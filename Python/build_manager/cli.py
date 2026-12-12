@@ -137,9 +137,11 @@ def parser_for_cli():
     add.add_argument('path', type=Path)
     add.add_argument('--name', help='Unique local name for this checkout and its settings folder')
     for name in ('select', 'remove', 'trust', 'inspect'):
-        sub.add_parser(name, help={'trust': 'Explicitly record the reviewed current project descriptor',
-                                  'inspect': 'Inspect the current registration and descriptor without executing project code'}.get(name)).add_argument('project')
-    locate = sub.add_parser('locate')
+        sub.add_parser(name, help={'select': 'Make this registration the default for commands without --project',
+                                  'remove': 'Remove this registration without touching the checkout',
+                                  'trust': 'Explicitly record the reviewed current project descriptor',
+                                  'inspect': 'Inspect the current registration and descriptor without executing project code'}[name]).add_argument('project')
+    locate = sub.add_parser('locate', help='Point a registration at its moved checkout')
     locate.add_argument('project')
     locate.add_argument('path', type=Path)
     layout = sub.add_parser('set-results-layout', help='Choose where this registration writes fresh Manager runs')
@@ -165,7 +167,7 @@ def parser_for_cli():
     plan.add_argument('--operation')
     plan.add_argument('--target')
     plan.add_argument('--backend')
-    plan.add_argument('--pattern', default='')
+    plan.add_argument('--pattern', default='', help='Focused test pattern within the suite; blank runs the full suite')
     plan.add_argument('--suite', help='Project-declared test suite ID')
     journey = sub.add_parser('journey', help='Prepare multi-platform validation/delivery')
     journey.add_argument('--project')
@@ -175,7 +177,7 @@ def parser_for_cli():
     journey.add_argument('--execution', action='append', default=[], help='Platform=backend')
     for command in (plan, journey):
         command.add_argument('--revision', default='working-tree')
-        command.add_argument('--release-tag', default='')
+        command.add_argument('--release-tag', default='', help='Custom release identifier; blank keeps the project naming policy')
         command.add_argument('--run-value', action='append', default=[], help='Declared field=value for this run only')
         command.add_argument('--output', type=Path, required=True, help='Prepared plan JSON file')
     sub.choices['plan'].add_argument('--exclude-destination', action='append', default=[],

@@ -65,7 +65,7 @@ def main(argv=None):
 
 # Qt imports are isolated in this GUI-only module.
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
-    QMessageBox, QPushButton, QVBoxLayout, QWidget, QMenu, QToolButton, QGroupBox, QInputDialog)
+    QMessageBox, QPushButton, QVBoxLayout, QWidget, QMenu, QToolButton, QGroupBox)
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from .bridge import ProjectBridge
@@ -910,10 +910,8 @@ class ManagerWindow(QWidget):
             return
         if getattr(view, 'is_retained_view', False):
             return
-        from .project_setup_ui import interpreter_path
         row, descriptor = ((view.project.row, view.project.descriptor) if hasattr(view.project, 'descriptor')
                            else self.registry.resolve(view.project_key))
-        python = interpreter_path(row['root'], descriptor)
         from .onboarding import readiness
         ready = readiness(row['root'], descriptor)
         if not ready['ready']:

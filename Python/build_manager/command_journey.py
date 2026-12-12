@@ -204,7 +204,7 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
                 note = notes / (field + '.txt')
                 note.write_text(overrides.get(field, ''), encoding='utf-8')
                 receipt = receipts / (name + '.json')
-                needed = lambda *keys: [settings.get(key) or _missing(row['label'], key) for key in keys]
+                needed = lambda *keys, label=row['label']: [settings.get(key) or _missing(label, key) for key in keys]
                 prerequisites = needs
                 if provider == 'firebase':
                     app, group = needed('firebase.app_id', 'firebase.group')

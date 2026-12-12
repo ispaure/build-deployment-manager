@@ -88,7 +88,8 @@ class RunSummaryView(QWidget):
         text = ' · '.join(f'{value} {key.replace("_", " ")}' for key, value in visible_counts.items()) or 'No steps'
         label, color = BADGES.get('stopping' if cancelling else outcome, (outcome.replace('_', ' ').capitalize(), '#727272'))
         self.badge.setText(label)
-        self.badge.setStyleSheet(badge_style(color))
+        if self.badge.styleSheet() != badge_style(color):
+            self.badge.setStyleSheet(badge_style(color))
         self.badge.setVisible(bool(plan))
         self.summary.setText(f'{done} of {total_steps} steps finished · ' + text + run_timing)
         self.summary.setAccessibleName(label + ' · ' + self.summary.text())

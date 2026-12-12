@@ -953,7 +953,7 @@ class SettingsDialog(QDialog):
         QTimer.singleShot(0, action)
 
     def update_action_buttons(self):
-        for label, button in self.action_buttons.items():
+        for button in self.action_buttons.values():
             button.setEnabled(not self.busy and not self.dirty)
             button.setStatusTip('' if not self.dirty else 'Save or cancel your changes first.')
 

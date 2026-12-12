@@ -20,6 +20,7 @@ import shutil
 import sys
 from uuid import uuid4
 
+from .identifiers import is_identifier as _identifier
 from .models import Plan
 
 KEY = 'test_route'
@@ -28,10 +29,6 @@ FIELDS = {'group', 'runner', 'report_args', 'interpreters', 'environment', 'inve
           'source', 'platforms', 'operation', 'before', 'journeys', 'max_workers'}
 INVENTORY_LIMIT = 16 * 1024 * 1024
 MANAGER_SOURCE = Path(__file__).resolve().parents[1]
-
-
-def _identifier(value):
-    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', value) is not None
 
 
 def _arguments(value, field, *, empty=False):

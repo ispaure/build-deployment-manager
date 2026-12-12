@@ -63,7 +63,7 @@ def configure(values, directory=None):
                 unchanged = unchanged and saved.get('capacity') == values['host' if name == HOST else 'per_platform']
         if unchanged:
             return
-        for path, name in profiles:
+        for path, _name in profiles:
             for slot in range(64):
                 try:
                     held.enter_context(workspace_lock(directory / f'{path.stem}.{slot}.lock'))

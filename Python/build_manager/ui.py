@@ -12,15 +12,15 @@ from uuid import uuid4
 from PySide6.QtCore import Qt, QElapsedTimer, QProcess, QRunnable, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QInputDialog,
-    QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QTreeWidget, QProgressBar,
-    QTreeWidgetItem, QTabBar, QTabWidget, QStackedWidget, QSplitter, QSizePolicy, QFrame,
+    QDialog, QFileDialog, QHBoxLayout, QLabel, QInputDialog,
+    QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget, QProgressBar,
+    QTreeWidgetItem, QTabBar, QSizePolicy, QFrame,
     QMenu, QToolButton,
 )
 from .settings_ui import SettingsDialog
 from .approval_ui import EffectReviewDialog
-from .ui_components import style_button, style_dialog_buttons, ViewportStack, CurrentPageStack, HeadingLabel, WrappingLayout, install_font_refresh
-from .preparation_ui import PreparePlan, PreparationFailure, ReadRetainedRun
+from .ui_components import style_button, ViewportStack, CurrentPageStack, HeadingLabel, WrappingLayout, install_font_refresh
+from .preparation_ui import PreparePlan, ReadRetainedRun
 
 
 class StatusLine(QLabel):
@@ -1068,7 +1068,6 @@ class ManagerPanel(QWidget):
                                verification=True, retained_delivery=True)
 
     def resume_workflow(self, retained=None):
-        from pathlib import Path
         if self.closing or self.close_requested or self.preparing or self.reviewing or self.retained_job is not None or self.process.state() != QProcess.ProcessState.NotRunning:
             return
         if retained and not isinstance(retained, bool):

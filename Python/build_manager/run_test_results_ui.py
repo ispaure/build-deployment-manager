@@ -3,7 +3,7 @@
 
 """Test and timing presentation from explicit scoped run facts; no coordinator access."""
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QComboBox, QHeaderView, QLabel, QLineEdit,
     QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
     QStyle, QStyledItemDelegate, QStyleOptionProgressBar)
 from .test_results import stage_label

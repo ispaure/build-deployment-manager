@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: MIT
 
 """Per-platform execution, explicit remote effects and one-run inputs."""
-import json,os,sys,time
+import os,sys
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from PySide6.QtWidgets import QApplication,QPushButton,QScrollArea
+from PySide6.QtWidgets import QApplication,QPushButton
 from build_manager import Executor,Phase,Plan
 from build_manager.journeys import build_journey_intent,validate_plan
 from build_manager.workflows import approve,recover_phase_records

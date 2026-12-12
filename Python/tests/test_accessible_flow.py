@@ -178,7 +178,7 @@ class AccessibleFlowTests(unittest.TestCase):
                                 'schema','bridge_pid','session_id','stage','error_class','root_exit_code',
                                 'owned_process_count','truncated','session_verified_empty','ownership',
                                 'retry_safe','fallback_error_class') if key in receipt}
-                            members = getattr(load_errors[0], 'receipt').get('last_verified_owned_processes', [])
+                            members = load_errors[0].receipt.get('last_verified_owned_processes', [])
                             receipt['last_verified_owned_processes'] = members[:32]
                         state = dict(legacy=legacy, seconds=time.monotonic()-started, limits=limits,
                             load_finished=finished.is_set(), task_finished=task_finished is not None and task_finished.is_set(),

@@ -3,8 +3,7 @@
 
 """Compose workflow browsers; retained imports preserve existing view callers."""
 from PySide6.QtCore import Qt, Signal, QTimer
-from PySide6.QtWidgets import (QLabel, QPushButton, QHBoxLayout, QSizePolicy,
-    QVBoxLayout, QWidget, QHeaderView, QStackedWidget, QTreeWidget, QTreeWidgetItem)
+from PySide6.QtWidgets import (QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QWidget, QHeaderView, QStackedWidget, QTreeWidget, QTreeWidgetItem)
 from .workflow_graph import layout_positions, visible_dependencies, connection_groups
 from .workflow_presentation import (FAILED, PENDING, title, effect_label, stage_label,
     display_states, blocking_prerequisite, state_label, format_step_time, format_compact_duration)
@@ -13,6 +12,19 @@ from .test_tree_ui import (TimeShareDelegate, time_share, current_test_seconds,
 from .workflow_cards_ui import (SECTION_COLORS, section_tint, connection_color, FlowCard,
     CardActivityLabel, FlowCanvas, connection_path, dependency_path)
 from .workflow_map_ui import FitMapView, orientation_picker, pointer_follow_picker
+
+# Names defined elsewhere stay importable from here for existing callers and
+# tests; new code should import them from their defining modules.
+__all__ = [
+    'StageBrowser', 'WorkflowGraphView',
+    # Re-exports.
+    'layout_positions', 'visible_dependencies', 'connection_groups',
+    'FAILED', 'PENDING', 'title', 'effect_label', 'stage_label', 'display_states',
+    'blocking_prerequisite', 'state_label', 'format_step_time', 'format_compact_duration',
+    'TimeShareDelegate', 'time_share', 'current_test_seconds', 'visible_tree_rows', 'update_test_children',
+    'SECTION_COLORS', 'section_tint', 'connection_color', 'FlowCard', 'CardActivityLabel', 'FlowCanvas',
+    'connection_path', 'dependency_path', 'FitMapView', 'orientation_picker', 'pointer_follow_picker',
+]
 
 
 class StageBrowser(QTreeWidget):

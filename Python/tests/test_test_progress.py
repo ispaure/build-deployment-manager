@@ -3,7 +3,6 @@
 
 """Advisory case events cannot complete a phase or replace final test evidence."""
 import json
-import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory

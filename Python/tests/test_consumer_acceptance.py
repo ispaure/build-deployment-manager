@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 """Cross-consumer evidence binds explicit sources, interpreters and completion."""
-import json
 from pathlib import Path
 import subprocess
 import sys

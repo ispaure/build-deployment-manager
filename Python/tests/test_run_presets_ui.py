@@ -95,7 +95,7 @@ class RunPresetTests(unittest.TestCase):
                     self.assertEqual(expected['run_overrides'], {'phones': '["phone-1"]'})
                     panel.run_fields.results.put(({}, None))
                     panel.run_fields.loaded()
-                    with patch('build_manager.app.QInputDialog.getText', return_value=('Phones', True)):
+                    with patch('build_manager.presets_ui.QInputDialog.getText', return_value=('Phones', True)):
                         window.preset_actions['Save as new preset…'].trigger()
                     self.flush_selections(window)
                     self.assertIn('Phones', registry.read()['projects'][key]['presets'])
@@ -182,7 +182,7 @@ class RunPresetTests(unittest.TestCase):
                     self.assertEqual(registry.read()['projects'][key]['presets']['Phones'], choices)
                     window.panel.run_fields.results.put(({}, None))
                     window.panel.run_fields.loaded()
-                    with patch('build_manager.app.QInputDialog.getText', return_value=(' Phones ', True)):
+                    with patch('build_manager.presets_ui.QInputDialog.getText', return_value=(' Phones ', True)):
                         window.preset_actions['Save as new preset…'].trigger()
                     self.flush_selections(window)
                     self.assertIn('already exists', window.panel.status.text())
@@ -221,7 +221,7 @@ class RunPresetTests(unittest.TestCase):
                 try:
                     window.panel.run_fields.results.put(({}, None))
                     window.panel.run_fields.loaded()
-                    with patch('build_manager.app.QInputDialog.getText', return_value=('Phones', True)):
+                    with patch('build_manager.presets_ui.QInputDialog.getText', return_value=('Phones', True)):
                         window.preset_actions['Save as new preset…'].trigger()
                     self.flush_selections(window)
                 finally:

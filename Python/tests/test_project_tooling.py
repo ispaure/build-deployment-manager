@@ -12,7 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from build_manager.api import ManagerAPI
 from build_manager.bridge import ProjectBridge
@@ -191,7 +191,7 @@ else:
         descriptor = json.loads(path.read_text()); descriptor['adapter_actions'] = []
         path.write_text(json.dumps(descriptor))
         bridge = ProjectBridge(self.api.registry, self.key)
-        with patch('build_manager.bridge.subprocess.Popen') as launch:
+        with patch('subprocess.Popen') as launch:
             for action in ('tooling_status', 'tooling_update', 'settings', 'unknown-action'):
                 with self.assertRaisesRegex(ValueError, 'Project interpreter is missing'):
                     bridge.call(action)
@@ -200,7 +200,7 @@ else:
     def test_missing_venv_unavailable_or_frozen_host_is_not_replaced_from_path(self):
         self.remove_project_interpreter()
         bridge = ProjectBridge(self.api.registry, self.key)
-        with patch('build_manager.bridge.subprocess.Popen') as launch:
+        with patch('subprocess.Popen') as launch:
             for executable in (None, '', 'python', str(self.root / 'missing-host-python')):
                 with patch.object(sys, 'executable', executable), self.assertRaisesRegex(ValueError, 'running Python interpreter'):
                     bridge.tooling_status()
@@ -212,7 +212,7 @@ else:
         self.remove_project_interpreter()
         (self.root / 'bridge.py').unlink()
         from build_manager.onboarding import probe_adapter
-        with patch('build_manager.bridge.subprocess.Popen') as launch:
+        with patch('subprocess.Popen') as launch:
             with self.assertRaisesRegex(ValueError, 'Adapter bridge is missing'):
                 self.api.tooling_status(self.key)
             report = probe_adapter(self.api.registry, self.key)

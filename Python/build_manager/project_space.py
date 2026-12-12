@@ -13,6 +13,8 @@ from pathlib import Path, PurePosixPath
 DEPTH = 3          # levels kept below each category for the charts
 CHILDREN = 12      # largest entries kept per level; the rest are summed as "Other"
 
+_ROOT = PurePosixPath('/')
+
 
 @dataclass
 class SpaceNode:
@@ -22,7 +24,7 @@ class SpaceNode:
     note: str = ''
     children: list = field(default_factory=list)
 
-    def key(self, parent=PurePosixPath('/')):
+    def key(self, parent=_ROOT):
         """A unique path-like key for charts that label entries with .name."""
         return parent / self.label.replace('/', '∕')
 
@@ -32,10 +34,15 @@ def allocated(stat):
     return blocks * 512 if blocks is not None else stat.st_size
 
 
+class _Excluded(frozenset):
+    """Normalized excluded path strings, passed down the recursion unchanged."""
+
+
 def measure(path, *, exclude=(), depth=DEPTH, cancelled=lambda: False):
     """SpaceNode for a folder (or file), skipping any path in exclude and never following links."""
     path = Path(path)
-    excluded = {Path(item) for item in exclude}
+    # Compare scandir paths as strings: building a Path per file is the walk's main cost.
+    excluded = exclude if isinstance(exclude, _Excluded) else _Excluded(str(Path(item)) for item in exclude)
     node = SpaceNode(path.name or str(path), str(path))
     try:
         stat = path.lstat()
@@ -52,11 +59,10 @@ def measure(path, *, exclude=(), depth=DEPTH, cancelled=lambda: False):
     for entry in entries:
         if cancelled():
             break
-        child = Path(entry.path)
-        if child in excluded:
+        if entry.path in excluded:
             continue
         if entry.is_dir(follow_symlinks=False):
-            measured = measure(child, exclude=excluded, depth=depth - 1, cancelled=cancelled)
+            measured = measure(entry.path, exclude=excluded, depth=depth - 1, cancelled=cancelled)
         else:
             try:
                 measured = SpaceNode(entry.name, entry.path, allocated(entry.stat(follow_symlinks=False)))

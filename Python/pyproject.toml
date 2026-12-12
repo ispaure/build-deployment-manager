@@ -25,3 +25,25 @@ include = ["build_manager*"]
 
 [tool.setuptools.package-data]
 build_manager = ["assets/icons/*.svg", "assets/icons/*.txt"]
+
+# Lint with the pinned tool, without adding it to the locked environment:
+#   uvx ruff@0.14.0 check build_manager tests
+[tool.ruff]
+target-version = "py312"
+line-length = 160
+extend-exclude = ["build", "commonUtils"]
+
+[tool.ruff.lint]
+# Correctness-oriented rules. Style rules such as dict() literals (C408) and
+# nested with-statements (SIM117) follow the codebase's existing conventions.
+select = ["F", "E9", "B", "PIE", "PERF"]
+ignore = [
+    "B905",  # zip(strict=) is chosen per call site.
+    "B904",  # Raising SystemExit/ValueError inside except is deliberate here.
+    "PERF401",  # Loops that build detail lines read better than comprehensions.
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Fixtures keep Qt/application references alive (F841) and define per-iteration
+# callbacks that run inside the same iteration (B023).
+"tests/*" = ["F841", "B023", "B007"]

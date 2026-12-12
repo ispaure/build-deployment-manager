@@ -4,7 +4,6 @@
 """Minimal API-1 test adapter. See docs/development/adding-project-tests.md."""
 from dataclasses import replace
 import hashlib
-import json
 from pathlib import Path
 import sys
 from uuid import uuid4

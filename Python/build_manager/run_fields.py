@@ -5,6 +5,7 @@
 import re
 import json
 from .credentials import reject_secrets
+from .identifiers import IDENTIFIER
 
 
 def validate_fields(fields, capabilities, journey=None):
@@ -13,7 +14,7 @@ def validate_fields(fields, capabilities, journey=None):
     seen=set()
     for row in fields:
         if (not isinstance(row, dict) or not isinstance(row.get('id'), str)
-                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*',row['id']) or row['id'] in seen
+                or not IDENTIFIER.fullmatch(row['id']) or row['id'] in seen
                 or row.get('kind','text') not in {'text','multiline','multiselect','choice'}
                 or not isinstance(row.get('label'),str) or not row['label']):
             raise ValueError('Run fields need unique IDs, labels and supported input kinds.')

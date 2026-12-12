@@ -137,6 +137,8 @@ def update_test_children(row, key, fact, phase=None, *, force=False):
     tree = row.treeWidget()
     selected = tree.currentItem()
 
+    from .test_results import stage_label
+
     def sync(parent, nodes):
         total = sum(case.get('seconds') or 0 for case, _ in nodes)
         existing = {getattr(parent.child(i), '_test_identity', None): parent.child(i) for i in range(parent.childCount())}
@@ -147,7 +149,8 @@ def update_test_children(row, key, fact, phase=None, *, force=False):
             if child is None:
                 child = QTreeWidgetItem()
                 child._test_identity = identity
-            old_index = parent.indexOfChild(child)
+            # Rows usually stay in place; only search for moved ones (indexOfChild is linear).
+            old_index = index if parent.child(index) is child else parent.indexOfChild(child)
             if old_index != index:
                 if old_index >= 0:
                     parent.takeChild(old_index)
@@ -157,7 +160,6 @@ def update_test_children(row, key, fact, phase=None, *, force=False):
             child.setText(1, case['status'].capitalize())
             child.setData(0, Qt.ItemDataRole.UserRole, key)
             child.setData(0, Qt.ItemDataRole.UserRole + 1, case)
-            from .test_results import stage_label
             stage = 'Stage: ' + stage_label(case) if case.get('stage') else ''
             child.setToolTip(0, '\n'.join(filter(None, (stage, case.get('path'), case.get('file'), case.get('classname'), case.get('suite'), case.get('message')))))
             time_share(tree, child, case.get('seconds'), total, reused=fact.get('reused', False))

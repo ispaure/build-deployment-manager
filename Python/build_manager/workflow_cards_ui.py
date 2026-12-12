@@ -241,8 +241,10 @@ class FlowCanvas(QWidget):
             card.setStyleSheet(stylesheet)
         for child in card.findChildren(QLabel):
             if child.objectName() == 'approvalBadge':
-                child.setStyleSheet('border: 1px solid ' + (border if muted else '#b37c12') +
-                                   '; border-radius: 4px; padding: 2px 5px;')
+                badge_style = ('border: 1px solid ' + (border if muted else '#b37c12') +
+                               '; border-radius: 4px; padding: 2px 5px;')
+                if child.styleSheet() != badge_style:
+                    child.setStyleSheet(badge_style)
                 continue
             style = 'font-weight: 600;' if child.property('workflowHeading') else ''
             if child.styleSheet() != style:

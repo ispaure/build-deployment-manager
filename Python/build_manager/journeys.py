@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 
 """Versioned intent and evidence contracts for project-owned integrated plans."""
-import re
 from copy import deepcopy
 import sys
+
+from .identifiers import is_identifier as _identifier
 
 
 def resolve_host_backends(capability, host=None):
@@ -15,10 +16,6 @@ def resolve_host_backends(capability, host=None):
     for row in result['platforms'].values():
         row['backend'] = row.get('backends_by_host', {}).get(host or sys.platform, row['backend'])
     return result
-
-
-def _identifier(value):
-    return isinstance(value, str) and bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', value))
 
 
 def validate_capability(value, capabilities):

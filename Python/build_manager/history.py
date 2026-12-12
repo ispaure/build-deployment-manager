@@ -61,9 +61,38 @@ def read_report(path):
     return report
 
 
+# Parsed summary rows keyed by result path, reused while the file's stat signature
+# is unchanged. Reports are replaced atomically, so any rewrite changes the inode
+# or timestamps. Home re-lists every project's runs every few seconds while live.
+_SUMMARY_CACHE = {}
+_SUMMARY_CACHE_LIMIT = 4096
+
+
+def _signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _summary_row(path, signature):
+    cached = _SUMMARY_CACHE.get(path)
+    if cached is not None and cached[0] == signature:
+        return dict(cached[1])
+    report = read_report(path)
+    row = dict(path=str(path), started_at=str(report.get('started_at', '')),
+               operation=str(report.get('operation', '')), status=report['status'],
+               seconds=report.get('seconds'), retired=bool(report.get('retirement')),
+               holds=len(report.get('holds', [])),
+               preset=report['preset'] if isinstance(report.get('preset'), str) else '')
+    if len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_LIMIT:
+        _SUMMARY_CACHE.clear()
+    _SUMMARY_CACHE[path] = (signature, dict(row))
+    return row
+
+
 def recent_runs(directory, limit=100, cancelled=lambda: False, *, extra_directories=()):
+    """Summarize up to ``limit`` saved runs, newest first, from ``*/result.json`` one level down."""
     rows = []
     paths = {}
+    signatures = {}
     # One level only: no snapshot/build/cache traversal and no adapter invocation.
     for root in map(Path, (directory, *extra_directories)):
         if cancelled():
@@ -75,19 +104,15 @@ def recent_runs(directory, limit=100, cancelled=lambda: False, *, extra_director
                 return rows
             try:
                 if not linked(path.parent) and not linked(path) and path.is_file():
-                    paths[path] = path.stat().st_mtime_ns
+                    info = path.stat()
+                    paths[path], signatures[path] = info.st_mtime_ns, _signature(info)
             except OSError:
                 continue
     for path in sorted(paths, key=lambda path: (-paths[path], str(path)))[:limit]:
         if cancelled():
             break
         try:
-            report = read_report(path)
-            rows.append(dict(path=str(path), started_at=str(report.get('started_at', '')),
-                             operation=str(report.get('operation', '')), status=report['status'],
-                             seconds=report.get('seconds'), retired=bool(report.get('retirement')),
-                             holds=len(report.get('holds', [])),
-                             preset=report['preset'] if isinstance(report.get('preset'), str) else ''))
+            rows.append(_summary_row(path, signatures[path]))
         except (OSError, ValueError):
             rows.append(dict(path=str(path), status='unreadable', operation=path.parent.name))
     return rows

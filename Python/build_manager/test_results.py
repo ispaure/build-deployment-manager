@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
+from .identifiers import IDENTIFIER
+
 MAX_REPORT_BYTES = 8 * 1024 * 1024
 MAX_CASES = 20000
 STAGE_LABELS = {'smoke': 'Smoke', 'regression': 'Regression', 'extended': 'Extended'}
@@ -26,7 +28,7 @@ def validate_suites(suites, capabilities):
         if not isinstance(suite, dict):
             raise ValueError('Each test suite must be an object.')
         key = suite.get('id')
-        if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', key) or key in seen:
+        if not isinstance(key, str) or not IDENTIFIER.fullmatch(key) or key in seen:
             raise ValueError('Test suite IDs must be stable and unique.')
         seen.add(key)
         if (not isinstance(suite.get('label'), str) or not suite['label'].strip()

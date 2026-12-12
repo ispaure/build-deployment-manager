@@ -16,7 +16,6 @@ re-signing or downgrading, and reads the installed identity back. An attempt
 record precedes every install, so an interrupted one is reconciled, not repeated.
 """
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,20 +27,14 @@ import sys
 from tempfile import TemporaryDirectory
 import zipfile
 
+from commonUtils.runtime.streams import file_sha256
+
 UNAVAILABLE = 75
 DEVICE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}')
 
 
 class DeviceUnavailable(RuntimeError):
     """The device is not reachable yet; the step may be retried."""
-
-
-def digest(path):
-    sha = hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b''):
-            sha.update(chunk)
-    return sha.hexdigest()
 
 
 def write_json(path, data):
@@ -259,7 +252,7 @@ def install(platform, device, package, receipt, identity=None):
     steps = (ios_install if platform == 'ios' else android_install)(device, package, identity)
     # The first yield follows every read-only check; record the attempt before installing.
     prepared = next(steps)
-    record = dict(schema=1, device=device, package=str(package), package_sha256=digest(package), **prepared,
+    record = dict(schema=1, device=device, package=str(package), package_sha256=file_sha256(package), **prepared,
                   operation=os.environ.get('BUILD_MANAGER_OPERATION_ID'))
     write_json(attempt, dict(record, status='unknown'))
     record.update(next(steps))

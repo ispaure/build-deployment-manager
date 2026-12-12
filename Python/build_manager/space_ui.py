@@ -14,7 +14,7 @@ from commonUtils.filesystem import format_size
 from commonUtils.ui.file_browser.storage import Treemap
 from commonUtils.ui.file_browser.storage_view import RadialMap
 
-from .project_space import SpaceNode, chart_data, project_space, shared_locations
+from .project_space import SpaceNode, chart_data, project_space
 
 BYTES = Qt.ItemDataRole.UserRole + 1
 

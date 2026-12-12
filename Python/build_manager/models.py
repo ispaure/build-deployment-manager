@@ -8,11 +8,19 @@ import json
 import os
 from pathlib import Path
 import re
+from .identifiers import IDENTIFIER
 from .providers import TESTER_UPLOAD_PROVIDERS
 
 
 @dataclass(frozen=True)
 class Phase:
+    """One executable step: an argv run in ``cwd`` with a timeout, after its ``dependencies``.
+
+    ``kind``/``effect`` say what the step does (test, build, upload, ...), and
+    ``artifacts`` are files it must produce. ``always`` steps (such as cleanup)
+    run even when earlier steps fail. Adapters build phases; the Manager never
+    invents them.
+    """
     id: str
     argv: tuple[str, ...]
     cwd: str
@@ -75,7 +83,7 @@ class Phase:
             raise ValueError('Unsupported step effect.')
         if any(not isinstance(name,str) or not name or type(amount) is not int or amount<1 for name,amount in self.resources.items()):
             raise ValueError('Invalid step resources.')
-        if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', self.id) or not self.argv or not all(isinstance(v, str) and v for v in self.argv)
+        if (not IDENTIFIER.fullmatch(self.id) or not self.argv or not all(isinstance(v, str) and v for v in self.argv)
                 or not self.cwd or not 0 < self.timeout <= 14400 or not 0 < self.stop_grace <= 300):
             raise ValueError('A phase needs a name, structured command, working directory and bounded timeout.')
         if any('\x00' in v for v in (*self.argv, self.cwd)):
@@ -84,6 +92,12 @@ class Phase:
 
 @dataclass(frozen=True)
 class Plan:
+    """An ordered, reviewable set of phases for one project operation.
+
+    A plan is prepared by the project adapter, saved as ``plan.json`` and
+    identified by :attr:`identity`; execution and resume refuse a plan whose
+    identity changed after review.
+    """
     project: str
     operation: str
     source: dict
@@ -131,6 +145,7 @@ class Plan:
             validate_plan(self)
 
     def data(self):
+        """Serializable plan data; optional fields are dropped so older plan hashes stay stable."""
         data = asdict(self)
         # Keep legacy plan hashes stable when scheduling-only edges are absent.
         for phase in data['phases']:
@@ -155,16 +170,19 @@ class Plan:
 
     @property
     def identity(self):
+        """SHA-256 of the canonical plan data: the digest users review and pass to ``run``."""
         return hashlib.sha256(json.dumps(self.data(), sort_keys=True).encode()).hexdigest()
 
     def save(self, path):
+        """Write ``plan.json`` privately after rejecting secret values and inherited credentials."""
         from .credentials import reject_secrets
-        reject_secrets(self.data())
-        encoded = json.dumps(self.data(), indent=2) + '\n'
+        data = self.data()  # Serialize once; large plans carry thousands of test files.
+        reject_secrets(data)
+        encoded = json.dumps(data, indent=2) + '\n'
         if any(os.environ.get(name) and os.environ[name] in encoded for name in self.secret_environment):
             raise ValueError('Plan data contains an inherited secret; use protected credential references.')
         from .profiles import save_json
-        save_json(path, self.data())
+        save_json(path, data)
 
     @classmethod
     def load(cls, path):

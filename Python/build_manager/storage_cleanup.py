@@ -158,8 +158,11 @@ def prepare_preview(project, selected, action, *, cancelled=lambda: False,
         raise ValueError('Project changed while reviewing storage. Reopen it.')
     known = unknown = 0
     displayed = []
+    originals = {}
+    for item in selected:  # First match wins, as a linear search would; O(n) instead of O(n²).
+        originals.setdefault(item['key'], item)
     for row in rows:
-        original = next(item for item in selected if item['key'] == row['key'])
+        original = originals[row['key']]
         displayed.append(dict(row, **{key: original.get(key) for key in
                          ('allocated_bytes', 'logical_bytes', 'partial', 'stale', 'measurement', 'scanned_at')}))
         value = row['action'].get('bulky_bytes') if action == 'bulky' else original.get('allocated_bytes')

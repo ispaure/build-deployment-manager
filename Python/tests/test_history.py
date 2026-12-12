@@ -43,6 +43,22 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(len(recent_runs(self.root, 1)), 1)
         self.assertEqual(recent_runs(self.root / 'missing'), [])
 
+    def test_summary_cache_follows_rewrites_and_returns_independent_rows(self):
+        path = self.fixture()
+        from unittest import mock
+        from build_manager import history
+        first = recent_runs(self.root)
+        self.assertEqual(first[0]['status'], 'passed')
+        first[0]['status'] = 'mutated by caller'
+        with mock.patch.object(history, 'read_report', side_effect=AssertionError('unchanged file reparsed')):
+            self.assertEqual(recent_runs(self.root)[0]['status'], 'passed')
+        report = json.loads(path.read_text())
+        report['status'] = 'failed'
+        temporary = path.with_name('result.json.partial')
+        temporary.write_text(json.dumps(report))
+        temporary.replace(path)  # Atomic replacement, as the Manager writes reports.
+        self.assertEqual(recent_runs(self.root)[0]['status'], 'failed')
+
     def test_load_checks_plan_identity_without_executing(self):
         path = self.fixture()
         plan, report = load_run(path)

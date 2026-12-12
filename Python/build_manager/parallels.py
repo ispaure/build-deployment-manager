@@ -108,6 +108,15 @@ if record.exists():
 '''
 
 
+def staging_envelope(payload, runner):
+    """Encode ``{"archive": ..., "runner": ...}`` exactly as ``json.dumps`` would, without text copies.
+
+    Base64 needs no JSON escaping, so one join of the encoded bytes replaces the
+    decoded str, the JSON str and its re-encoding: two fewer full-size copies.
+    """
+    return b''.join((b'{"archive": "', base64.b64encode(payload), b'", "runner": "', base64.b64encode(runner), b'"}'))
+
+
 class ParallelsStartTimeout(subprocess.TimeoutExpired):
     """The exact guest was sent a start or resume request without acknowledgement."""
 
@@ -327,8 +336,7 @@ if ($exists) {
         payload = data.getvalue()
         digest = hashlib.sha256(payload).hexdigest()
         runner = Path(__file__).with_name('guest.py').read_bytes()
-        envelope = json.dumps(dict(archive=base64.b64encode(payload).decode(),
-                                   runner=base64.b64encode(runner).decode())).encode()
+        envelope = staging_envelope(payload, runner)
         arguments = [workspace, token, digest, str(uid), str(gid), hashlib.sha256(runner).hexdigest()]
         deadline = time.monotonic() + 210
         def remaining():

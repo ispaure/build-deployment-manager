@@ -5,7 +5,7 @@
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QScrollArea, QSpinBox, QSplitter, QToolButton, QVBoxLayout, QWidget, QTabWidget, QTableWidget, QHeaderView, QAbstractItemView, QButtonGroup, QStyle)
+    QLineEdit, QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout, QWidget, QTabWidget, QTableWidget, QHeaderView, QAbstractItemView, QButtonGroup, QStyle)
 from commonUtils.ui.pyside import resizable_scroll_area
 from .ui_components import SelectionSummary, ActionStrip, style_tabs, AdaptiveSplitter
 from .configuration_delivery_ui import DeliveryOptionsView, delivery_tab_label
@@ -461,6 +461,7 @@ class ConfigurationView(QWidget):
             if queue.empty():
                 return
             timer.stop()
+            timer.deleteLater()  # One timer per read; don't let them accumulate.
             self._facts_queue = None
             self.show_run_facts(queue.get())
         timer.timeout.connect(poll)
@@ -635,7 +636,7 @@ class ConfigurationView(QWidget):
                             platform = self.destination_platforms.get(name, '')
                             devices.setdefault(platform, set()).update(parse_multiselect_ids(field.text()))
                 count = sum(len(ids) for ids in devices.values())
-                for platform, (platform_page, _) in self.delivery_platform_pages[category].items():
+                for platform in self.delivery_platform_pages[category]:
                     title = 'Android' if platform == 'android' else 'iOS'
                     self.delivery_options.platform_headings[category, platform].setText(f'{title} · {len(devices.get(platform, ())) } devices selected')
             unit = 'devices' if category == 'Mobile dev devices' else 'destinations'

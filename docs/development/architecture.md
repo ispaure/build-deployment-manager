@@ -11,6 +11,8 @@ processes bind to the pinned real `Python/commonUtils` submodule. The bridge
 explicitly sets `BUILD_MANAGER_DEPENDENCIES=project` for project processes
 and clears inherited Python path overrides. The project controls its own
 imports and pin. Keep headless modules free of Qt and project imports.
+The [module map](module-map.md) lists every module and which ones are Qt;
+all others are headless.
 
 ## Follow a run
 

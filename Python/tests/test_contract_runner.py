@@ -25,6 +25,35 @@ class ContractRunnerTests(unittest.TestCase):
             self.assertEqual([argv[-2] for argv in calls], ['test_a.py', 'test_b.py', 'test_c.py'])
             self.assertTrue(all(argv[:4] == ['fixture-python', '-m', 'unittest', 'discover'] for argv in calls))
 
+    def test_parallel_jobs_keep_every_module_and_report_failures_in_name_order(self):
+        with TemporaryDirectory() as folder:
+            for name in ('test_c.py', 'test_a.py', 'test_b.py', 'test_d.py'):
+                (Path(folder) / name).write_text('')
+            calls = []
+            def execute(argv, *, env, stdout, stderr, text, errors):
+                calls.append(argv[-2])
+                return SimpleNamespace(returncode=1 if argv[-2] in ('test_d.py', 'test_b.py') else 0,
+                                       stdout=argv[-2] + ' output\n')
+            with patch('builtins.print'):
+                failed = run_modules(folder, runner=execute, python='fixture-python', jobs=3)
+            self.assertEqual(failed, [('test_b.py', 1), ('test_d.py', 1)])
+            self.assertEqual(sorted(calls), ['test_a.py', 'test_b.py', 'test_c.py', 'test_d.py'])
+
+    def test_named_modules_are_selected_and_unknown_names_are_rejected(self):
+        with TemporaryDirectory() as folder:
+            for name in ('test_a.py', 'test_b.py'):
+                (Path(folder) / name).write_text('')
+            calls = []
+            def execute(argv, *, env):
+                calls.append(argv[-2])
+                return SimpleNamespace(returncode=0)
+            self.assertEqual(run_modules(folder, runner=execute, names=('test_b',)), [])
+            self.assertEqual(calls, ['test_b.py'])
+            with self.assertRaisesRegex(ValueError, 'Unknown manager contract modules: test_z.py'):
+                run_modules(folder, runner=execute, names=('test_z.py',))
+            with self.assertRaisesRegex(ValueError, 'at least one'):
+                run_modules(folder, runner=execute, jobs=0)
+
     def test_missing_inventory_cannot_pass(self):
         with TemporaryDirectory() as folder:
             with self.assertRaisesRegex(ValueError, 'No manager contract'):

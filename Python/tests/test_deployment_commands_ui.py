@@ -7,7 +7,6 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from pathlib import Path
 import sys
-import unittest
 from unittest.mock import patch
 
 from PySide6.QtWidgets import QMessageBox

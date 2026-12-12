@@ -49,6 +49,8 @@ require `--confirm`.
 
 - For a combined workflow, use `journey` with `--goal validate` or `--goal deliver` and repeat the declared `--platform`, `--execution PLATFORM=BACKEND` and `--destination` values as applicable. Omit platforms for device-only delivery only when the project explicitly allows it.
 - For a preset, use `plan --preset NAME --output PLAN` to inspect before execution, or `start --preset NAME` to prepare and execute. `start` creates a run under the project's current result root unless you supply `--output`. Use an explicit declared Build operation for the GUI's Build-only workflow.
+- `--pattern TEXT` focuses the selected suite on the project's own test filter. Leave it blank to run the full declared suite. Projects that cannot honour a focused pattern reject it rather than broadening the run.
+- `--release-tag TEXT` on `plan` or `journey` overrides the project's automatic release identifier. Leave it blank to keep the project's naming policy.
 - Use repeated `--run-value NAME=VALUE` for declared non-secret inputs. Values are strings. A multi-value field can take a JSON array, for example `--run-value 'devices=["device-id"]'`.
 - For a delivery preset, `--exclude-destination NAME` omits that selected destination for one run while retaining platform checks.
 - To save a preset, use `save-preset NAME --file choices.json`. Use `--replace` to replace a private preset. See the [selection schema](../development/automation-api.md#saved-choices).
@@ -58,7 +60,7 @@ require `--confirm`.
 ```sh
 build-manager status /tmp/check-run
 build-manager logs /tmp/check-run --step check --tail-lines 40 --max-bytes 16384
-build-manager history --project REGISTRATION_ID --limit 20
+build-manager history --project REGISTRATION_ID --limit 20   # 1 to 100 runs
 ```
 
 Read `status` and its `failed_tests` sample first. For complete structured
@@ -157,9 +159,9 @@ incremental test inventories. See the [event protocol](../development/automation
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | The command succeeded. For run/resume, the workload passed. |
-| 1 | A request or run failed, or an external outcome is unknown. |
-| 2 | Invalid command syntax. |
+| 0 | The command succeeded. For `run`, `resume` and `start`, the workload passed. |
+| 1 | A request or run failed, or an external outcome is unknown. `check-project` also returns 1 when its status is failed, and `tooling` when the project tooling is not ready. |
+| 2 | Invalid arguments: command syntax, or an argument combination the command rejects before doing any work (`error.code` is `invalid_arguments`). |
 | 3 | Awaiting review. |
 | 130 | Cancelled. |
 

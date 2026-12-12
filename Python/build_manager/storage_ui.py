@@ -14,8 +14,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
     QTabWidget, QWidget, QFileDialog, QInputDialog, QPlainTextEdit, QHeaderView,
-    QToolButton, QProgressBar, QSplitter,
-    QSizePolicy,
+    QToolButton, QProgressBar, QSizePolicy,
     QAbstractButton,
 )
 

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from commonUtils.runtime.operations import OperationCancelled, check_cancelled
 from commonUtils.runtime.streams import file_sha256
+from .identifiers import IDENTIFIER
 from .profiles import save_json
 from .redaction import Redactor
 from .run_recording import timestamp
@@ -221,7 +222,7 @@ def execute(phase, output, run, *, cancelled, event):
     if budget.exists():
         admission = _read_record(budget)
         owner = admission.get('phase')
-        if (not isinstance(owner, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', owner)
+        if (not isinstance(owner, str) or not IDENTIFIER.fullmatch(owner)
                 or admission.get('status') not in ('admitted', 'recovered', 'failed')
                 or admission.get('target') != policy['target'] or admission.get('environment') != policy['environment']):
             raise ValueError('Invalid infrastructure recovery record: ' + str(budget))

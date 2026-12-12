@@ -127,6 +127,7 @@ class HomeView(QWidget):
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.collect)
         # While a project records a run in progress (from any process), read again regularly.
+        self.dots = {}  # colour -> QIcon; status dots are repainted on every update otherwise
         self.live_timer = QTimer(self)
         self.live_timer.setSingleShot(True)
         self.live_timer.setInterval(10000)
@@ -403,7 +404,10 @@ class HomeView(QWidget):
             item.setText(row.get('name', key) + '\n' + status)
             rows = self.history.get(key)
             state = 'running' if busy else 'failed' if key in self.errors else (rows[0]['status'] if rows else None)
-            item.setIcon(dot(DOT_COLOURS.get(state, DOT_COLOURS[None])))
+            colour = DOT_COLOURS.get(state, DOT_COLOURS[None])
+            if colour not in self.dots:
+                self.dots[colour] = dot(colour)
+            item.setIcon(self.dots[colour])
 
     def show_project(self, *_):
         key = self.key()

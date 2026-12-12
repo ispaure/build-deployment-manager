@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 """Recipient choices, compact navigation and fitted maps remain read-only."""
-import json
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from copy import deepcopy

@@ -8,7 +8,7 @@ from PySide6.QtCore import QElapsedTimer, QEvent, QSignalBlocker, Qt, Signal, QT
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QFormLayout, QGroupBox, QHeaderView, QHBoxLayout, QLabel, QPlainTextEdit,
     QPushButton, QSizePolicy, QSplitter, QStyle, QToolButton,
-    QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QStackedWidget, QButtonGroup)
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QStackedWidget, QButtonGroup)
 from commonUtils.ui.pyside import resizable_scroll_area
 from .grouped_workflow_ui import GroupedFlowView
 from .plan_summary import phase_title, destination_label_for_phase
@@ -696,6 +696,14 @@ class ReviewPlanView(QWidget):
             self.details_scroll.verticalScrollBar().setValue(0)
         self.phase_selected.emit(key)
 
+    def row_icon(self, problem):
+        """The shared step-row icon, created once per view instead of on every tick."""
+        icons = self.__dict__.setdefault('_row_icons', {})
+        if problem not in icons:
+            icons[problem] = self.style().standardIcon(
+                QStyle.StandardPixmap.SP_MessageBoxCritical if problem else QStyle.StandardPixmap.SP_FileIcon)
+        return icons[problem]
+
     def is_problem(self, key):
         fact = self.facts.get(key, {})
         return fact.get('status') in {'failed', 'error', 'timeout', 'unknown', 'interrupted', 'cancelled'} or any(
@@ -730,8 +738,9 @@ class ReviewPlanView(QWidget):
         elapsed = format_step_time(fact, state) or 'Not recorded'
         row.setText(2, '—' if elapsed in {'Not started', 'Not recorded'} else elapsed)
         row.setToolTip(1, reason)
-        row.setIcon(0, self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxCritical)
-            if self.is_problem(key) else self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
+        icon = self.row_icon(self.is_problem(key))
+        if row.icon(0).cacheKey() != icon.cacheKey():  # Setting an icon emits dataChanged each tick.
+            row.setIcon(0, icon)
         update_test_children(row, key, fact, self.phases[key], force=force_tests)
         reused = fact.get('reused', False)
         seconds = fact.get('reuse', {}).get('original_seconds') if reused else fact.get('seconds')

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 """Bounded workflow orchestration, dependency gates and owned process cleanup."""
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import errno
 import json
 import os
@@ -35,44 +35,45 @@ def signal_group(group, sig):
 
 
 def stop_process(process, *, grace=1):
+    """Ask the owned process tree to stop, wait up to ``grace`` seconds, then kill it."""
     if os.name == 'nt':
-        process.kill_tree()
+        _stop_windows_tree(process, grace)
     else:
+        _stop_posix_group(process, grace)
+    process.wait(timeout=5)
+
+
+def _stop_windows_tree(process, grace):
+    process.kill_tree()
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=grace)
+    # A parent can exit before its descendants, leaving inherited output pipes
+    # open. Always retire the owned tree, even after parent exit.
+    process.kill_tree()
+
+
+def _stop_posix_group(process, grace):
+    with suppress(ProcessLookupError):
+        signal_group(process.pid, signal.SIGTERM)
+    # The wrapper can exit before a descendant finishes cooperative guest
+    # cleanup. Its exit must not discard the declared process-group grace.
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        process.poll()  # Reap the wrapper so it doesn't keep the group alive.
         try:
-            signal_group(process.pid, signal.SIGTERM)
+            os.killpg(process.pid, 0)
         except ProcessLookupError:
+            break
+        except PermissionError:
+            # Darwin may report EPERM while terminated descendants are
+            # being reaped. Keep waiting within the declared grace; the
+            # final kill still exposes a persistent permission failure.
             pass
-    if os.name == 'nt':
-        try:
-            process.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            pass
-    else:
-        # The wrapper can exit before a descendant finishes cooperative guest
-        # cleanup. Its exit must not discard the declared process-group grace.
-        deadline = time.monotonic() + grace
-        while time.monotonic() < deadline:
-            process.poll()  # Reap the wrapper so it doesn't keep the group alive.
-            try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
-                break
-            except PermissionError:
-                # Darwin may report EPERM while terminated descendants are
-                # being reaped. Keep waiting within the declared grace; the
-                # final kill still exposes a persistent permission failure.
-                pass
-            time.sleep(min(.02, max(0, deadline - time.monotonic())))
+        time.sleep(min(.02, max(0, deadline - time.monotonic())))
     # A parent can exit before its descendants, leaving inherited output pipes
     # open. Always retire the owned process group, even after parent exit.
-    if os.name == 'nt':
-        process.kill_tree()
-    else:
-        try:
-            signal_group(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    process.wait(timeout=5)
+    with suppress(ProcessLookupError):
+        signal_group(process.pid, signal.SIGKILL)
 
 
 def report_signature(path):
@@ -84,6 +85,13 @@ def report_signature(path):
 
 
 class Executor:
+    """Run a Plan's phases in dependency order, recording ``result.json`` as it goes.
+
+    The executor owns child process groups, resource leases, cancellation and
+    resume; it never decides project policy. ``event`` receives progress
+    dictionaries on executor threads.
+    """
+
     def __init__(self, *, cancelled=None, event=None, event_format='snapshot',
                  resource_directory=None, evidence_directory=None):
         self.cancelled = cancelled if cancelled is not None else Event()
@@ -94,6 +102,11 @@ class Executor:
 
     def run(self, plan, output, *, confirmed=False, resume=False, approvals=(), reconcile=None, engine_review=None, retry_failed=True,
             preset=None):
+        """Execute ``plan`` into the ``output`` run directory and return the final report.
+
+        External effects need ``confirmed=True``; ``resume=True`` continues an existing run
+        directory. Every report write happens under the run's supervisor lock.
+        """
         from .identity import capture_engine_source_identity
         from .models import Plan
         from .workflows import EXTERNAL
@@ -287,12 +300,13 @@ class Executor:
                                 self.event(dict(type='phase', **row))
                             else:
                                 rows[phase.id]=dict(id=phase.id,required=phase.required,status='running',effect=effect,operation_id=str(uuid4()))
-                                report['phases']=[rows[p.id] for p in plan.phases if p.id in rows]
-                                # Persist intent before any child or remote request can start.
-                                recorder.save()
-                                running[pool.submit(execute,phase)]=(phase,effect)
                             report['phases']=[rows[p.id] for p in plan.phases if p.id in rows]
+                            # Persist the outcome or, for a started phase, its intent before
+                            # any child or remote request can start. One save per admission:
+                            # each save re-redacts and fsyncs the whole report.
                             recorder.save()
+                            if row is None:
+                                running[pool.submit(execute,phase)]=(phase,effect)
                         if running:
                             done,_=wait(running,timeout=.05,return_when=FIRST_COMPLETED)
                             for future in done:

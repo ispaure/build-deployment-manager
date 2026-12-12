@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt, QProcess
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel
 from build_manager import Phase, Plan
 from build_manager.plan_summary import captured_choices, describe_start_behavior, summary_rows
 from build_manager.run_ui import RunView

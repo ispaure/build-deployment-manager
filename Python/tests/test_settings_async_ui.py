@@ -73,9 +73,9 @@ class SettingsAsyncTests(unittest.TestCase):
             def settings_view(self): raise RuntimeError('synthetic adapter failure')
         project = Project(); dialog = SettingsDialog(project); self.wait(dialog)
         self.assertIn('Could not load', dialog.status.text()); self.assertFalse(dialog.retry.isHidden())
-        project.settings_view = lambda: []
+        project.settings_view = list
         dialog.load(); self.wait(dialog); self.assertIn('invalid settings', dialog.status.text())
-        project.settings_view = lambda: {}
+        project.settings_view = dict
         dialog.load(); self.wait(dialog); self.assertIn('no editable settings', dialog.status.text()); dialog.reject()
 
     def test_save_failure_preserves_input_and_unsaved_close_requires_explicit_discard(self):
@@ -161,7 +161,6 @@ class SettingsAsyncTests(unittest.TestCase):
 
     def test_group_approval_requires_selection_and_keeps_cancel_default(self):
         from build_manager.ui import EffectReviewDialog
-        from PySide6.QtWidgets import QPushButton
         dialog = EffectReviewDialog('Fixture evidence', steps=('firebase', 'testflight'))
         buttons = dialog.findChild(QDialogButtonBox)
         approve = next(button for button in buttons.buttons() if 'Approve' in button.text())

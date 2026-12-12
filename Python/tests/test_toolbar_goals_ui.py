@@ -176,7 +176,7 @@ class ToolbarGoalTests(unittest.TestCase):
         panel.plan = plan
         panel.start.setEnabled(True)
         expected = panel.choices()
-        with patch('build_manager.app.QInputDialog.getText', return_value=('Checks', True)):
+        with patch('build_manager.presets_ui.QInputDialog.getText', return_value=('Checks', True)):
             window.preset_actions['Save as new preset…'].trigger()
         self.flush_selections()
         self.assertIs(panel.plan, plan)
@@ -240,7 +240,7 @@ class ToolbarGoalTests(unittest.TestCase):
         window.preset_actions['Reset overrides'].trigger()
         self.assertTrue(panel.preset_note.isHidden())
         self.assertEqual({key: panel.choices()[key] for key in suggestion}, suggestion)
-        with patch('build_manager.app.QInputDialog.getText', return_value=('Package with checks', True)):
+        with patch('build_manager.presets_ui.QInputDialog.getText', return_value=('Package with checks', True)):
             window.preset_actions['Save as new preset…'].trigger()
         self.flush_selections(window)
         self.assertEqual(panel.project.workflow_presets['Package with checks'], suggestion)
@@ -253,7 +253,7 @@ class ToolbarGoalTests(unittest.TestCase):
 
     def test_busy_state_locks_new_controls_and_project_switch_isolates_presets(self):
         panel, window = self.panel, self.window
-        with patch('build_manager.app.QInputDialog.getText', return_value=('Only one', True)):
+        with patch('build_manager.presets_ui.QInputDialog.getText', return_value=('Only one', True)):
             window.preset_actions['Save as new preset…'].trigger()
         self.flush_selections()
         panel.set_busy(True)
@@ -270,7 +270,7 @@ class ToolbarGoalTests(unittest.TestCase):
 
     def test_sibling_preset_edit_keeps_existing_run_overrides_until_reselected(self):
         window, panel = self.window, self.panel
-        with patch('build_manager.app.QInputDialog.getText', return_value=('Checks', True)):
+        with patch('build_manager.presets_ui.QInputDialog.getText', return_value=('Checks', True)):
             window.preset_actions['Save as new preset…'].trigger()
         sibling = window.run_workspace.add_view(panel.project_key)
         sibling.revision.setText('HEAD')

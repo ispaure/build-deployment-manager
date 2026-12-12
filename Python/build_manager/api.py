@@ -18,6 +18,12 @@ API_VERSION = 1
 
 
 class ManagerAPI:
+    """One facade over the registry and project adapters for scripts and the CLI.
+
+    ``registry`` is an explicit private configuration directory, or None for the
+    default. Methods that take ``project`` use the selected registration when it is None.
+    """
+
     def __init__(self, registry=None):
         self.registry = Registry(registry)
 
@@ -50,20 +56,25 @@ class ManagerAPI:
         return self._project(project).update_tooling(confirmed=confirmed)
 
     def set_app_version(self, value, project=None):
+        """Ask the trusted adapter to edit its tracked app version."""
         return self._project(project).set_app_version(value)
 
     def prepare_plan(self, operation, target, backend, *, project=None, **values):
+        """Return a Plan for one declared operation; the adapter validates ``values``."""
         return self._project(project).make_plan(operation, target, backend, **values)
 
     def prepare_journey(self, goal, platforms, destinations, *, project=None, **values):
+        """Return a combined validate/deliver Plan across platforms and destinations."""
         return self._project(project).make_journey(goal, platforms, destinations, **values)
 
     def presets(self, project=None):
+        """Return the registration's saved presets and the adapter's suggested ones."""
         bridge = self._project(project)
         return dict(project=bridge.key, saved=bridge.row.get('presets', {}),
                     suggested=bridge.workflow_presets)
 
     def save_preset(self, name, choices, *, project=None, replace=False):
+        """Save validated choices as a private preset; replacing one needs ``replace=True``."""
         bridge = self._project(project)
         if name in bridge.row.get('presets', {}) and not replace:
             raise ValueError('Preset already exists; use explicit replacement after review.')
@@ -71,6 +82,7 @@ class ManagerAPI:
         return dict(project=bridge.key, preset=name.strip(), choices=choices)
 
     def prepare_preset(self, name, *, project=None, run_overrides=None, exclude_destinations=None):
+        """Prepare a Plan from a saved or suggested preset, with per-run inputs and exclusions."""
         bridge = self._project(project)
         saved = bridge.row.get('presets', {})
         if name not in saved and name not in bridge.workflow_presets:
@@ -115,6 +127,7 @@ class ManagerAPI:
         return self._project(project).retained_delivery_plan(run_directory, destinations, run_overrides)
 
     def retire_workflow(self, name, *, project=None, confirmed=False):
+        """Deprecated alias of :meth:`retire_run`, kept for existing callers."""
         return self.retire_run(name, project=project, confirmed=confirmed)
 
     def cancel_run(self, output, *, expected_identity, confirmed=False, expected_attempt=None):
@@ -124,6 +137,7 @@ class ManagerAPI:
             confirmed=confirmed, expected_attempt=expected_attempt)
 
     def retire_run(self, run_name, *, project=None, confirmed=False):
+        """Retire one retained run and release its holds; requires ``confirmed=True``."""
         from .run_retirement import retire_project_run
         return retire_project_run(self._project(project), run_name, confirmed=confirmed)
 
@@ -158,6 +172,7 @@ class ManagerAPI:
         return dict(status='unavailable')
 
     def delete_storage(self, selections, *, project=None, confirmed=False):
+        """Delete reviewed adapter-declared outputs: ``{group: [direct output name, ...]}``."""
         if not confirmed:
             raise ValueError('Explicit storage deletion requires --confirm after reviewing inventory.')
         if (not isinstance(selections, dict) or not selections
@@ -168,6 +183,7 @@ class ManagerAPI:
         return self._project(project).call('delete_storage', selections=selections, timeout=600)
 
     def history(self, project=None, limit=20):
+        """List up to ``limit`` (1-100) recent saved runs, newest first."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('History limit must be 1–100.')
         bridge = self._project(project)
@@ -178,6 +194,7 @@ class ManagerAPI:
 
 
 def plan_info(plan):
+    """The identity and serialized data printed for a prepared plan."""
     return dict(identity=plan.identity, plan=plan.data())
 
 

@@ -170,12 +170,14 @@ switch evidence for the selected card or step.
 
 | View | What to check |
 | --- | --- |
-| **Summary** | Final outcome, blocked prerequisites and the next action. For a failure, start here. |
-| **Workflow cards and step pane** | Live or saved state, dependencies, waiting reasons, step durations and scoped evidence. Select a card, then a step. |
+| **Summary** | Final outcome, blocked prerequisites and the next action. For a failure, start here. Its collapsible **Technical evidence** section holds the saved step record, run report, or the separate storage maintenance result, when available. |
 | **Tests** | Declared cases, outcomes and reported timings. Search or filter by outcome and, when the report includes stage metadata, by Smoke, Regression, Extended or Unspecified. Filters change the visible results only. |
 | **Logs** | Output captured for the selected step. A saved log can be missing after storage cleanup. |
 | **Artifacts / Deliveries** | Packages, recipients, action outcomes and available receipts, when present. |
-| **Technical evidence** | Saved step record, run report, or the separate storage maintenance result, when available. |
+
+The workflow cards beside these tabs show live or saved state, dependencies,
+waiting reasons and step durations. Switch between **List** and **Map**, then
+select a card or step to scope the evidence tabs to it.
 
 The progress count includes finished failed or skipped steps. Step durations can
 overlap. Active run time accumulates across attempts and excludes time between

@@ -6,11 +6,21 @@ import os
 from pathlib import Path
 import re
 
+# Compiled once: plans and settings are scanned value by value, recursively.
+_CREDENTIAL_VARIABLE = re.compile(r'(?:TOKEN|PASSWORD|SECRET|PRIVATE_KEY|API_KEY)$', re.I)
+_SECRET_KEY = re.compile(r'(^|_)(password|passwd|token|secret|private_key|api_key|client_secret)$')
+_SECRET_VALUES = (
+    re.compile(r'-----BEGIN [A-Z]'),
+    re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{30,})'),
+    re.compile(r'(?i)(?:bearer\s+\S+|https?://[^/\s:@]+:[^/\s@]+@)'),
+)
+
 
 def reject_secrets(values):
+    """Raise ValueError if ``values`` holds secret-named keys, credential-shaped strings or inherited secrets."""
     inherited_credentials = tuple(
         secret for name, secret in os.environ.items()
-        if re.search(r'(?:TOKEN|PASSWORD|SECRET|PRIVATE_KEY|API_KEY)$', name, re.I) and len(secret) >= 8
+        if _CREDENTIAL_VARIABLE.search(name) and len(secret) >= 8
     )
     _reject_secrets(values, inherited_credentials)
 
@@ -19,16 +29,14 @@ def _reject_secrets(values, inherited_credentials):
     if isinstance(values, dict):
         for key, value in values.items():
             name = str(key).lower().replace('-', '_').split('.')[-1]
-            if re.search(r'(^|_)(password|passwd|token|secret|private_key|api_key|client_secret)$', name):
+            if _SECRET_KEY.search(name):
                 raise ValueError('Store protected credential references, never secret values.')
             _reject_secrets(value, inherited_credentials)
     elif isinstance(values, (list, tuple)):
         for value in values:
             _reject_secrets(value, inherited_credentials)
     elif isinstance(values, str):
-        if (re.search(r'-----BEGIN [A-Z]', values) or
-                re.search(r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{30,})', values) or
-                re.search(r'(?i)(?:bearer\s+\S+|https?://[^/\s:@]+:[^/\s@]+@)', values)):
+        if any(pattern.search(values) for pattern in _SECRET_VALUES):
             raise ValueError('Credential contents cannot be saved; use a protected reference.')
         if any(secret in values for secret in inherited_credentials):
             raise ValueError('An inherited credential value cannot be saved; use its environment variable name.')

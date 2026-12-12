@@ -268,7 +268,7 @@ class WindowsGuest:
             if value <= 0:
                 raise RuntimeError('Windows source staging completion is unknown; preserve workspace for recovery.')
             return value
-        for attempt in range(3):
+        for _attempt in range(3):
             try:
                 state = json.loads(self.call(STAGE, values=values, data=payload, timeout=min(180, remaining())))
             except (RuntimeError, subprocess.TimeoutExpired) as error:

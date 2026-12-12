@@ -26,7 +26,23 @@ elif _context == 'manager':
 else:
     raise ImportError('BUILD_MANAGER_DEPENDENCIES must be manager or project.')
 
-from .models import Phase, Plan
-from .executor import Executor
-
 __all__ = ['Phase', 'Plan', 'Executor']
+
+
+def __getattr__(name):
+    """Load the public contracts on first use (PEP 562).
+
+    Importing any ``build_manager`` submodule runs this package first; deferring
+    the executor keeps relays and adapters from paying for it. The ``models``
+    and ``executor`` submodules stay reachable as attributes, as they were when
+    this package imported them eagerly.
+    """
+    if name in ('models', 'executor'):
+        return importlib.import_module(f'{__name__}.{name}')
+    if name in ('Phase', 'Plan'):
+        from . import models
+        return getattr(models, name)
+    if name == 'Executor':
+        from .executor import Executor
+        return Executor
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

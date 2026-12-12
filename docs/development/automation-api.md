@@ -48,6 +48,14 @@ the existing Registry for registration/selection changes. Facade methods:
 | `prepare_journey(goal, platforms, destinations, *, project=None, **values)` | Validated combined Plan; optional `backends` maps platform to execution host |
 | `retire_run(run_name, *, project=None, confirmed=False)` | Retire one retained run and release its holds after confirmation. `retire_workflow` remains available for existing callers. |
 | `history(project=None, limit=20)` | Project-owned recent report paths and statuses; limit 1–100 |
+| `set_app_version(value, project=None)` | Ask the trusted adapter to edit its tracked app version |
+| `cancel_run(output, *, expected_identity, confirmed=False, expected_attempt=None)` | Request cooperative cancellation of a run; the outcome stays in its saved result |
+| `storage_inventory(project=None)` | Adapter-declared generated outputs, including active and pinned holds |
+| `delete_storage(selections, *, project=None, confirmed=False)` | Delete reviewed `{group: [direct output name, ...]}` selections; requires confirmation |
+| `storage_maintenance(plan, *, output=None)` | Run the originating adapter's declared maintenance policy, only while its trusted identity is unchanged |
+
+The module-level `read_storage_maintenance(output)` reads the separate storage
+maintenance result saved for a run directory.
 
 Planning values include `revision`, `pattern`, `suite`, `release_tag` and
 `run_overrides`, as applicable to the adapter. The facade does not invent suites,

@@ -180,7 +180,7 @@ class CompilerTests(unittest.TestCase):
                 runtime.prepare_ios(cache, root / 'result.json', pin, target='caller-ios-target',
                     framework_relative='caller-framework', host_configure_args=['--caller-openssl'],
                     command=command, prepare_source=Mock(), prepare_wheels=Mock(),
-                    tree_digest=lambda folder: runtime.checksum(folder / 'Python'), current_toolchain=lambda: {})
+                    tree_digest=lambda folder: runtime.checksum(folder / 'Python'), current_toolchain=dict)
                 self.assertEqual(dict(os.environ), before)
             self.assertEqual(len(commands), 2)
 

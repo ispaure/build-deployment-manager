@@ -61,6 +61,7 @@ class WorkflowIcons(QWidget):
         super().__init__(parent)
         self.icons = icons
         self.renderers = [QSvgRenderer(svg_data(name), self) for name in icons]
+        self._pixmaps_key, self._pixmaps = None, []
         self.setFixedSize(22 * len(icons) - 4, 18)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
@@ -73,16 +74,25 @@ class WorkflowIcons(QWidget):
         elif self.parentWidget().property('state') in {'blocked', 'skipped'}:
             color.setAlphaF(.45)
         ratio = self.devicePixelRatioF()
-        for index, renderer in enumerate(self.renderers):
-            pixmap = QPixmap(round(18 * ratio), round(18 * ratio))
-            pixmap.setDevicePixelRatio(ratio)
-            pixmap.fill(Qt.GlobalColor.transparent)
-            ink = QPainter(pixmap)
-            bounds = renderer.viewBoxF()
-            width = 18 * bounds.width() / max(bounds.width(), bounds.height())
-            height = 18 * bounds.height() / max(bounds.width(), bounds.height())
-            renderer.render(ink, QRectF((18 - width) / 2, (18 - height) / 2, width, height))
-            ink.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-            ink.fillRect(QRectF(0, 0, 18, 18), color)
-            ink.end()
+        # Re-rendering SVGs on every paint is costly: cards repaint on each
+        # hover and live tick. Tinted pixmaps only change with colour or scale.
+        key = (color.rgba(), ratio)
+        if self._pixmaps_key != key:
+            self._pixmaps_key, self._pixmaps = key, [self.tinted(renderer, color, ratio) for renderer in self.renderers]
+        for index, pixmap in enumerate(self._pixmaps):
             painter.drawPixmap(index * 22, 0, pixmap)
+
+    @staticmethod
+    def tinted(renderer, color, ratio):
+        pixmap = QPixmap(round(18 * ratio), round(18 * ratio))
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        ink = QPainter(pixmap)
+        bounds = renderer.viewBoxF()
+        width = 18 * bounds.width() / max(bounds.width(), bounds.height())
+        height = 18 * bounds.height() / max(bounds.width(), bounds.height())
+        renderer.render(ink, QRectF((18 - width) / 2, (18 - height) / 2, width, height))
+        ink.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        ink.fillRect(QRectF(0, 0, 18, 18), color)
+        ink.end()
+        return pixmap

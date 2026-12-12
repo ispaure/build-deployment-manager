@@ -28,6 +28,9 @@ class HostResourceSlots:
             yield
             return
         started=time.monotonic();last_wait=None
+        # Back off while a slot stays busy: each probe takes the configuration
+        # lock and reads profiles. Waits can last hours; admission latency stays under 0.5 s.
+        delay=.05
         while True:
             if check_admission and cancelled.is_set():
                 raise RuntimeError('Resource wait cancelled or timed out.')
@@ -62,7 +65,8 @@ class HostResourceSlots:
                     last_wait=reason
                 if (cancelled.is_set() and not cleanup) or time.monotonic()-started>=timeout:
                     raise RuntimeError('Resource wait cancelled or timed out.') from None
-                time.sleep(.05)
+                time.sleep(min(delay, max(0, timeout-(time.monotonic()-started))))
+                delay=min(delay*1.5, .5)
             except BaseException:
                 held.close();raise
         with held:
