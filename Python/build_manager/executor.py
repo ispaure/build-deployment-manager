@@ -77,6 +77,96 @@ def _stop_posix_group(process, grace):
         signal_group(process.pid, signal.SIGKILL)
 
 
+def phase_environment(phase):
+    """The child environment: the host's, minus worker reservations, plus the phase's own."""
+    from .test_workers import ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED
+    environment = {key: value for key, value in os.environ.items()
+                   if key not in {ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED}}
+    environment.update(phase.environment)
+    # Logs and structured progress are decoded as UTF-8. Redirected Python
+    # output otherwise defaults to the Windows code page and loses Unicode.
+    environment.setdefault('PYTHONIOENCODING', 'utf-8')
+    environment['BUILD_MANAGER_TEST_PROGRESS'] = '1'
+    return environment
+
+
+def launch_phase_process(phase, environment, launch=None):
+    """Start the phase command in its own process group, recording launch intent and outcome."""
+    if launch is not None:
+        launch('launching')  # Durable intent must precede every constructor.
+    if os.name == 'nt':
+        from .windows_process import WindowsProcess
+        # This constructor may fail after ResumeThread. Without explicit
+        # backend proof, even a constructor exception remains uncertain.
+        process = WindowsProcess(list(phase.argv), cwd=phase.cwd, env=environment)
+    else:
+        try:
+            process = subprocess.Popen(list(phase.argv), cwd=phase.cwd, env=environment,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as error:
+            # Child exec/chdir rejection carries the requested filename.
+            # A generic parent pipe/descriptor error may follow fork, so
+            # an OSError alone is never evidence that no command ran.
+            rejected = (error.errno in {errno.ENOENT, errno.EACCES, errno.ENOEXEC, errno.ENOTDIR}
+                        and error.filename in {phase.argv[0], phase.cwd})
+            if rejected and launch is not None:
+                launch('not_started')
+            raise
+    if launch is not None:
+        launch('started')
+    return process
+
+
+def open_run_report(plan, output, *, engine, resume, engine_review, preset=None):
+    """The run report to continue (resume) or a fresh one, plus any reviewed engine migration."""
+    from .identity import engine_review_identity
+    if resume:
+        from .history import read_report
+        from .run_retirement import require_resumable
+        report = read_report(output/'result.json')
+        require_resumable(report)
+        if report.get('plan_identity') != plan.identity:
+            raise ValueError('Retained plan identity changed; preserve the original run.')
+    else:
+        report = dict(schema=1, engine=engine, project=plan.project, operation=plan.operation,
+                      plan_identity=plan.identity, source=plan.source, backend=plan.backend,
+                      started_at=timestamp(), status='queued', phases=[])
+        if preset is not None:
+            # Descriptive only: which saved or suggested preset the choices came from.
+            if not isinstance(preset, str) or not preset.strip() or len(preset) > 100:
+                raise ValueError('A preset label must be 1–100 characters.')
+            report['preset'] = preset.strip()
+    if not resume:
+        plan.save(output/'plan.json')
+    migration = None
+    if resume and report.get('engine') is not None and report['engine'] != engine:
+        digest = engine_review_identity(report['engine'], engine)
+        if engine_review != digest:
+            raise ValueError('Manager/dependency identity changed; inspect review and supply its engine review identity, or start a new run.')
+        migration = dict(previous=report['engine'], current=engine, identity=digest,
+                         reviewed_at=timestamp())
+    elif engine_review is not None:
+        raise ValueError('Engine review does not match a pending engine change.')
+    return report, migration
+
+
+def update_workflow_holds(plan, output, report):
+    """Hold the workspace and artifacts while a run awaits review or is uncertain; else release."""
+    from .retention import release_workflow_hold, set_workflow_hold
+    owner = str(output.resolve())
+    if report['status'] in {'awaiting_review','unknown'}:
+        paths = {str(Path(plan.workspace)), str(output)}
+        paths.update(str(Path(value).parent) for phase in plan.phases for value in phase.artifacts if Path(value).exists())
+        paths.update(str(Path(value).with_suffix('')) for value in plan.resource_locks if Path(value).with_suffix('').is_dir())
+        report['holds'] = sorted(set(report.get('holds', ())) | paths)
+        for path in report['holds']:
+            set_workflow_hold(path, owner)
+    else:
+        for path in report.get('holds', ()):
+            release_workflow_hold(path, owner)
+        report['holds'] = []
+
+
 def report_signature(path):
     try:
         stat = path.stat()
@@ -137,37 +227,11 @@ class Executor:
 
     def _run_locked(self, plan, output, *, engine, resume, approvals, reconcile, engine_review, retry_failed, preset=None):
         from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
-        from .identity import engine_review_identity
         from .resources import HostResourceSlots
         from .test_workers import admitted_environment
         from .workflows import EXTERNAL, recover_phase_records, retained_phase_records, review_identity, verify_artifacts
-        if resume:
-            from .history import read_report
-            from .run_retirement import require_resumable
-            report = read_report(output/'result.json')
-            require_resumable(report)
-            if report.get('plan_identity') != plan.identity:
-                raise ValueError('Retained plan identity changed; preserve the original run.')
-        else:
-            report = dict(schema=1, engine=engine, project=plan.project, operation=plan.operation,
-                          plan_identity=plan.identity, source=plan.source, backend=plan.backend,
-                          started_at=timestamp(), status='queued', phases=[])
-            if preset is not None:
-                # Descriptive only: which saved or suggested preset the choices came from.
-                if not isinstance(preset, str) or not preset.strip() or len(preset) > 100:
-                    raise ValueError('A preset label must be 1–100 characters.')
-                report['preset'] = preset.strip()
-        if not resume:
-            plan.save(output/'plan.json')
-        migration = None
-        if resume and report.get('engine') is not None and report['engine'] != engine:
-            digest = engine_review_identity(report['engine'], engine)
-            if engine_review != digest:
-                raise ValueError('Manager/dependency identity changed; inspect review and supply its engine review identity, or start a new run.')
-            migration = dict(previous=report['engine'], current=engine, identity=digest,
-                             reviewed_at=timestamp())
-        elif engine_review is not None:
-            raise ValueError('Engine review does not match a pending engine change.')
+        report, migration = open_run_report(plan, output, engine=engine, resume=resume,
+                                            engine_review=engine_review, preset=preset)
         recorder = RunRecorder(output, report, plan.secret_environment, resume=resume)
         resources = HostResourceSlots(getattr(self, 'resource_directory', None))
         def execute(phase):
@@ -349,19 +413,7 @@ class Executor:
                             report['phases']=[rows[p.id] for p in plan.phases if p.id in rows]
                             recorder.save()
                 report['status'] = final_status(plan, rows, cancelled=self.cancelled.is_set())
-                from .retention import release_workflow_hold, set_workflow_hold
-                owner = str(output.resolve())
-                if report['status'] in {'awaiting_review','unknown'}:
-                    paths = {str(Path(plan.workspace)), str(output)}
-                    paths.update(str(Path(value).parent) for phase in plan.phases for value in phase.artifacts if Path(value).exists())
-                    paths.update(str(Path(value).with_suffix('')) for value in plan.resource_locks if Path(value).with_suffix('').is_dir())
-                    report['holds'] = sorted(set(report.get('holds', ())) | paths)
-                    for path in report['holds']:
-                        set_workflow_hold(path, owner)
-                else:
-                    for path in report.get('holds', ()):
-                        release_workflow_hold(path, owner)
-                    report['holds'] = []
+                update_workflow_holds(plan, output, report)
                 recorder.record_attempt_completion(retry_failed=retry_failed)
                 recorder.save()
         except (OSError, ValueError, RuntimeError) as error:
@@ -375,6 +427,54 @@ class Executor:
         self.event(dict(type='finished', status=report['status'], seconds=report['seconds']))
         return report
 
+    def _ingest_artifacts(self, phase, row, output, streamed_cases, json_reports, redact, report_redactor):
+        """Copy and verify this attempt's declared artifacts; final JUnit replaces live tests."""
+        from .test_results import read_junit
+        # Final retained evidence replaces interim snapshots; it must
+        # never append duplicate tests or trust the live snapshot.
+        row.pop('tests', None)
+        row['live_tests'] = []
+        row['tests_provisional'] = False
+        row['artifacts'] = []
+        directory = output / 'artifacts'
+        directory.mkdir(exist_ok=True)
+        files_by_case = {}
+        for file, classname, name in streamed_cases:
+            files_by_case.setdefault((classname, name), set()).add(file)
+        for index, value in enumerate(phase.artifacts):
+            source = Path(value)
+            if not source.is_file():
+                if row['status'] == 'passed':
+                    row.update(status='failed', error=redact('Expected prepared artifact/report is missing: ' + source.name))
+                continue
+            kind = phase.artifact_types.get(value, 'file')
+            if kind == 'json' and report_signature(source) == json_reports[source]:
+                # Declared JSON sidecars can contain failure timing. A
+                # stale file is not evidence from this attempt.
+                if row['status'] == 'passed':
+                    row.update(status='failed', error=redact('Expected a fresh JSON report: ' + source.name))
+                continue
+            if row['status'] != 'passed' and kind not in ('junit', 'json'):
+                continue
+            destination = directory / f'{phase.id}-{index}{source.suffix}'
+            shutil.copyfile(source, destination)
+            cancelled = self.cancelled.is_set if not phase.always else lambda: False
+            row['artifacts'].append(dict(path=str(destination), original_path=str(source.resolve()), kind=kind,
+                                         sha256=file_sha256(destination, cancelled=cancelled)))
+            if kind == 'junit':
+                try:
+                    cases = sanitized_report(read_junit(destination), report_redactor)
+                except (OSError, ValueError) as error:
+                    row.update(status='failed', error=redact(str(error)))
+                    continue
+                for case in cases:
+                    files = files_by_case.get((case['classname'], case['name']), ())
+                    if len(files) == 1:
+                        case['file'] = next(iter(files))
+                row.setdefault('tests', []).extend(cases)
+                if any(case['status'] in {'failed', 'error'} for case in cases):
+                    row.update(status='failed', error='JUnit report contains failing tests.')
+
     def run_phase(self, phase, output, secret_environment, *, event=None, launch=None):
         emit = self.event if event is None else event
         row = dict(id=phase.id, required=phase.required, kind=phase.kind,
@@ -385,14 +485,7 @@ class Executor:
                            current_test=None, tests_provisional=True)
         emit(opening)
         started = time.monotonic()
-        from .test_workers import ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED
-        environment = {key: value for key, value in os.environ.items()
-                       if key not in {ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED}}
-        environment.update(phase.environment)
-        # Logs and structured progress are decoded as UTF-8. Redirected Python
-        # output otherwise defaults to the Windows code page and loses Unicode.
-        environment.setdefault('PYTHONIOENCODING', 'utf-8')
-        environment['BUILD_MANAGER_TEST_PROGRESS'] = '1'
+        environment = phase_environment(phase)
         secrets = [environment.get(name) for name in secret_environment]
         redact = Redactor(secrets)
         report_redactor = Redactor(secrets)
@@ -489,28 +582,8 @@ class Executor:
                                  [case for cases in live_cases.values() for case in cases])
 
         try:
-            if launch is not None:
-                launch('launching')  # Durable intent must precede every constructor.
-            if os.name == 'nt':
-                from .windows_process import WindowsProcess
-                # This constructor may fail after ResumeThread. Without explicit
-                # backend proof, even a constructor exception remains uncertain.
-                process = WindowsProcess(list(phase.argv), cwd=phase.cwd, env=environment)
-            else:
-                try:
-                    process = subprocess.Popen(list(phase.argv), cwd=phase.cwd, env=environment,
-                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-                except OSError as error:
-                    # Child exec/chdir rejection carries the requested filename.
-                    # A generic parent pipe/descriptor error may follow fork, so
-                    # an OSError alone is never evidence that no command ran.
-                    rejected = (error.errno in {errno.ENOENT, errno.EACCES, errno.ENOEXEC, errno.ENOTDIR}
-                                and error.filename in {phase.argv[0], phase.cwd})
-                    if rejected and launch is not None:
-                        launch('not_started')
-                    raise
-            if launch is not None:
-                launch('started')
+            process = launch_phase_process(phase, environment, launch)
+
             def read():
                 try:
                     while chunk := process.stdout.readline(16384):
@@ -575,49 +648,7 @@ class Executor:
                 row['status'] = 'passed' if process.returncode == 0 else 'failed'
             if phase.artifacts and (row['status'] in {'passed', 'failed'}
                     or phase.infrastructure_recovery and row['status'] == 'timeout'):
-                # Final retained evidence replaces interim snapshots; it must
-                # never append duplicate tests or trust the live snapshot.
-                row.pop('tests', None)
-                row['live_tests'] = []
-                row['tests_provisional'] = False
-                row['artifacts'] = []
-                directory = output / 'artifacts'
-                directory.mkdir(exist_ok=True)
-                files_by_case = {}
-                for file, classname, name in streamed_cases:
-                    files_by_case.setdefault((classname, name), set()).add(file)
-                for index, value in enumerate(phase.artifacts):
-                    source = Path(value)
-                    if not source.is_file():
-                        if row['status'] == 'passed':
-                            row.update(status='failed', error=redact('Expected prepared artifact/report is missing: ' + source.name))
-                        continue
-                    kind = phase.artifact_types.get(value, 'file')
-                    if kind == 'json' and report_signature(source) == json_reports[source]:
-                        # Declared JSON sidecars can contain failure timing. A
-                        # stale file is not evidence from this attempt.
-                        if row['status'] == 'passed':
-                            row.update(status='failed', error=redact('Expected a fresh JSON report: ' + source.name))
-                        continue
-                    if row['status'] != 'passed' and kind not in ('junit', 'json'):
-                        continue
-                    destination = directory / f'{phase.id}-{index}{source.suffix}'
-                    shutil.copyfile(source, destination)
-                    row['artifacts'].append(dict(path=str(destination), original_path=str(source.resolve()), kind=kind,
-                                                   sha256=file_sha256(destination, cancelled=self.cancelled.is_set if not phase.always else lambda: False)))
-                    if kind == 'junit':
-                        try:
-                            cases = sanitized_report(read_junit(destination), report_redactor)
-                        except (OSError, ValueError) as error:
-                            row.update(status='failed', error=redact(str(error)))
-                            continue
-                        for case in cases:
-                            files = files_by_case.get((case['classname'], case['name']), ())
-                            if len(files) == 1:
-                                case['file'] = next(iter(files))
-                        row.setdefault('tests', []).extend(cases)
-                        if any(case['status'] in {'failed', 'error'} for case in cases):
-                            row.update(status='failed', error='JUnit report contains failing tests.')
+                self._ingest_artifacts(phase, row, output, streamed_cases, json_reports, redact, report_redactor)
         except OperationCancelled as error:
             row.update(status='cancelled', error=redact(str(error)))
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

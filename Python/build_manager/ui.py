@@ -72,6 +72,63 @@ class ManagerPanel(QWidget):
         super().__init__(parent)
         from PySide6.QtWidgets import QApplication
         install_font_refresh(QApplication.instance())
+        self._build_state(project)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        self._build_header(project, layout)
+        self._build_choose(project)
+        self._build_review()
+        self._build_run()
+        self._build_history()
+        self._build_footer()
+        self.history_results = Queue()
+        self.history_job = None
+        self.closing = False
+        self.history_loading, self.history_refresh_pending = False, False
+        self.history_timer = QTimer(self)
+        self.history_timer.setInterval(50)
+        self.history_timer.timeout.connect(self.history_loaded)
+        self.retained_results = Queue()
+        self.retained_job = None
+        self.retained_timer = QTimer(self)
+        self.retained_timer.setInterval(25)
+        self.retained_timer.timeout.connect(self.retained_loaded)
+        self.status = StatusLine()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        settings_actions = QHBoxLayout()
+        self.app_settings = QPushButton('Manager settings…')
+        self.app_settings.clicked.connect(self.edit_app_settings)
+        settings_actions.addWidget(self.app_settings)
+        settings_actions.addWidget(self.settings)
+        layout.addLayout(settings_actions)
+        layout.addWidget(self.action_footer)
+        self.show_stage(0)
+        for control in (self.configuration.operation, self.configuration.platform, self.configuration.backend):
+            control.currentTextChanged.connect(self.invalidate)
+        self.configuration.build_override.valueChanged.connect(self.invalidate)
+        for control in (self.configuration.revision, self.configuration.pattern, self.configuration.release_tag):
+            control.textChanged.connect(self.invalidate)
+        self.refresh_operations()
+        self.refresh_backends()
+        self.refresh_suites()
+        self.refresh_history()
+        checks = next((name for name in ('Test', 'Check') if name in self.project.operations), None)
+        if checks:
+            self.configuration.operation.setCurrentText(checks)
+        else:
+            self.configuration.goal.setCurrentIndex(self.configuration.goal.findData('advanced'))
+        self.configuration.update_summary()
+        self.plan_feedback.setText('Select at least one platform above, then review your plan.'
+            if self.configuration.platform_checks else 'Choose the checks or workflow you want, then review your plan.')
+        self.status.clear()
+        self.update_run_actions()
+        from .presets_ui import PresetController
+        self.preset_controller = PresetController(None, None, self, lambda action, panel: action())
+
+    def _build_state(self, project):
+        """Background jobs, queues and timers the panel polls while work is outstanding."""
         self.project, self.plan, self.result = project, None, None
         self.preparing = False
         self.preparation_job = None
@@ -118,9 +175,9 @@ class ManagerPanel(QWidget):
         self.review_timer = QTimer(self)
         self.review_timer.setInterval(25)
         self.review_timer.timeout.connect(self.continuation_verified)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+
+    def _build_header(self, project, layout):
+        """Project identity, the three-step stage bar and the stage stack."""
         self.identity = QLabel(project.description)
         self.identity.setText(getattr(project, 'descriptor', {}).get('name', project.description))
         self.identity.setToolTip(project.description)
@@ -164,6 +221,9 @@ class ManagerPanel(QWidget):
         self.stage_tabs.currentChanged.connect(self.stages.setCurrentIndex)
         self.stages.setAccessibleName('Testing and delivery stages')
         layout.addWidget(self.stages, 1)
+
+    def _build_choose(self, project):
+        """Choose work: configuration choices plus plan preparation feedback."""
         from .configuration_ui import ConfigurationView
         self.configuration = ConfigurationView(project, self)
         configuration_layout = self.configuration.body_layout
@@ -236,6 +296,9 @@ class ManagerPanel(QWidget):
         self.storage_button.hide()
         self.prepare.setDefault(True)
         self.prepare.setToolTip('Check choices and prepare the plan. Tests start after the next review.')
+
+    def _build_review(self):
+        """Review plan: the reviewed plan workspace and its compatibility handles."""
         review = QWidget()
         review_layout = QVBoxLayout(review)
         review_layout.setContentsMargins(6, 4, 6, 4)
@@ -270,6 +333,9 @@ class ManagerPanel(QWidget):
         self.back = QPushButton('Back to choices')
         self.back.clicked.connect(lambda: self.stages.setCurrentIndex(0))
         self.stages.addWidget(review)
+
+    def _build_run(self):
+        """Progress & results: the live run view and its result actions."""
         from .run_ui import RunView
         run_page = QWidget()
         run_layout = QVBoxLayout(run_page)
@@ -304,6 +370,9 @@ class ManagerPanel(QWidget):
         self.run_view.results_workspace.flow.card_action_requested.connect(self.retry_device_install)
         self.run_view.attention_changed.connect(self.update_run_actions)
         self.stages.addWidget(run_page)
+
+    def _build_history(self):
+        """Project History: retained runs for this project."""
         history_page = QWidget()
         history_layout = QVBoxLayout(history_page)
         from .history_ui import RunHistoryView
@@ -318,6 +387,9 @@ class ManagerPanel(QWidget):
         self.view_history_button.clicked.connect(lambda: self.open_history(self.history.currentItem()))
         self.history.currentItemChanged.connect(self.history_selection_changed)
         self.stages.addWidget(history_page)
+
+    def _build_footer(self):
+        """The shared action footer: one page of actions per stage."""
         # One footer sits outside all stage content. ManagerWindow docks this
         # same widget below its workspace scrollbar; standalone panels retain it.
         self.action_footer = QFrame()
@@ -368,50 +440,6 @@ class ManagerPanel(QWidget):
             style_button(button, 'primary')
         for button in (self.refresh_history_button, self.resume):
             style_button(button, 'quiet')
-        self.history_results = Queue()
-        self.history_job = None
-        self.closing = False
-        self.history_loading, self.history_refresh_pending = False, False
-        self.history_timer = QTimer(self)
-        self.history_timer.setInterval(50)
-        self.history_timer.timeout.connect(self.history_loaded)
-        self.retained_results = Queue()
-        self.retained_job = None
-        self.retained_timer = QTimer(self)
-        self.retained_timer.setInterval(25)
-        self.retained_timer.timeout.connect(self.retained_loaded)
-        self.status = StatusLine()
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        settings_actions = QHBoxLayout()
-        self.app_settings = QPushButton('Manager settings…')
-        self.app_settings.clicked.connect(self.edit_app_settings)
-        settings_actions.addWidget(self.app_settings)
-        settings_actions.addWidget(self.settings)
-        layout.addLayout(settings_actions)
-        layout.addWidget(self.action_footer)
-        self.show_stage(0)
-        for control in (self.configuration.operation, self.configuration.platform, self.configuration.backend):
-            control.currentTextChanged.connect(self.invalidate)
-        self.configuration.build_override.valueChanged.connect(self.invalidate)
-        for control in (self.configuration.revision, self.configuration.pattern, self.configuration.release_tag):
-            control.textChanged.connect(self.invalidate)
-        self.refresh_operations()
-        self.refresh_backends()
-        self.refresh_suites()
-        self.refresh_history()
-        checks = next((name for name in ('Test', 'Check') if name in self.project.operations), None)
-        if checks:
-            self.configuration.operation.setCurrentText(checks)
-        else:
-            self.configuration.goal.setCurrentIndex(self.configuration.goal.findData('advanced'))
-        self.configuration.update_summary()
-        self.plan_feedback.setText('Select at least one platform above, then review your plan.'
-            if self.configuration.platform_checks else 'Choose the checks or workflow you want, then review your plan.')
-        self.status.clear()
-        self.update_run_actions()
-        from .presets_ui import PresetController
-        self.preset_controller = PresetController(None, None, self, lambda action, panel: action())
 
 
     # Compatibility handles for existing callers; configuration owns these widgets.
