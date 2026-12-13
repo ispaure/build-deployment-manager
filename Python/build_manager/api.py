@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 from threading import Event
 
+from .digests import digest_scope
 from .executor import Executor
 from .history import load_run, read_report, recent_runs
 from .models import Plan
@@ -264,6 +265,11 @@ def read_storage_maintenance(output):
 def review_run(output, *, cancelled=None):
     """Verify retained gates/artifacts and return identities, without executing."""
     cancelled = cancelled or Event()
+    with digest_scope():  # Each retained artifact is hashed once per review.
+        return _review_run(output, cancelled)
+
+
+def _review_run(output, cancelled):
     plan, report = load_run(Path(output) / 'result.json')
     recover_phase_records(plan, report, cancelled=cancelled.is_set, preserve_unknown=True)
     pending = {row['id'] for row in report['phases'] if row['status'] == 'awaiting_review'}

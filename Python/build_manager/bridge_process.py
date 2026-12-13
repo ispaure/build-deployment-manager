@@ -45,6 +45,24 @@ def session_groups(session, *, timeout=1):
     return groups
 
 
+# A successful inventory proves the host's ps works. Every adapter call checks
+# this before launching, which costs a ps run plus one getsid per host process
+# (about 20 ms). Reuse a recent success; teardown still reads a fresh inventory
+# every time, so a later failure still fails closed.
+INVENTORY_PROBE_SECONDS = 60
+_inventory_verified_at = None
+
+
+def require_inventory(*, clock=time.monotonic):
+    """Raise unless process inventory worked within the last INVENTORY_PROBE_SECONDS."""
+    global _inventory_verified_at
+    now = clock()
+    if _inventory_verified_at is not None and 0 <= now - _inventory_verified_at < INVENTORY_PROBE_SECONDS:
+        return
+    session_groups(os.getsid(0))
+    _inventory_verified_at = now
+
+
 def teardown_inventory(session, *, deadline):
     """Retry one timed-out read, never an operation or unverified signal."""
     original = None
@@ -160,7 +178,7 @@ def run(argv, payload, *, cwd, env, timeout, cancelled):
     if os.name == 'nt':
         return run_windows(argv, payload, cwd=cwd, env=env, timeout=timeout, cancelled=cancelled)
     try:
-        session_groups(os.getsid(0))
+        require_inventory()
     except (OSError, subprocess.SubprocessError) as error:
         raise ValueError('Cannot start project bridge: host process inventory is unavailable. '
                          'Install or repair the host ps utility before running project actions.') from error

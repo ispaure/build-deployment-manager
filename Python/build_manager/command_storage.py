@@ -12,11 +12,11 @@ import re
 import stat
 import time
 
-from commonUtils.runtime.streams import file_sha256
 
 from .history import MAX_RESULT_BYTES, load_run
 from .locking import WorkspaceBusy, operation_lock_path, workspace_lock
 from .profiles import save_json
+from .digests import digest_scope, file_digest
 from .retained_evidence import passed_phase_rows, select_artifact, verify_artifact
 from .retention import allocated_bytes, beyond_keep, linked, remove_tree, tree_protection_reason
 
@@ -206,7 +206,7 @@ def _saved_run(project, workspace, output, identity, *, discard_payload=False):
                     expected_originals.add(original)
                     expected_copies.add(Path(copy['path']))
                 else:
-                    verify_artifact(copy, file_sha256)
+                    verify_artifact(copy, file_digest)
         if discard_payload:
             for folder, expected in zip(_payload_paths(workspace, output)[1:], (expected_originals, expected_copies)):
                 _plain(folder)
@@ -329,6 +329,12 @@ def _review(project, workspace, *, due, removed=None, selected=None):
 
 
 def inventory(project, directory, cancelled):
+    # Read-only: reuse digests of unchanged retained artifacts across refreshes.
+    with digest_scope(listing=True):
+        return _inventory(project, directory, cancelled)
+
+
+def _inventory(project, directory, cancelled):
     rows = []
     candidates = _candidates(project, directory)
     for workspace in _workspaces(directory):

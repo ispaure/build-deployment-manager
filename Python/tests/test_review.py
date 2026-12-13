@@ -194,7 +194,7 @@ class ReviewTests(unittest.TestCase):
                 raise RuntimeError('test failed to release hashing')
             return file_sha256(path, **options)
         ticks = []
-        with patch('build_manager.workflows.file_sha256', side_effect=blocked), \
+        with patch('build_manager.digests.file_sha256', side_effect=blocked), \
                 patch.object(panel, 'confirm_continuation') as confirm:
             panel.resume_workflow(result)
             self.assertTrue(entered.wait(2))

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 import hashlib
 import json
-from commonUtils.runtime.streams import file_sha256
+from .digests import file_digest
 from commonUtils.runtime.operations import check_cancelled
 
 from .retained_evidence import verify_artifact
@@ -43,7 +43,7 @@ def apply_start_review_policy(plan):
 
 
 def verify_artifacts(row, *, cancelled=lambda: False):
-    digest = partial(file_sha256, cancelled=cancelled)
+    digest = partial(file_digest, cancelled=cancelled)
     for artifact in row.get('artifacts', ()):
         check_cancelled(cancelled)
         verify_artifact(artifact, digest)

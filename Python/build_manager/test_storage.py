@@ -158,10 +158,12 @@ def run_files(path):
             raise ValueError('Contains a source checkout')
         dirs[:] = [name for name in dirs if not linked(folder / name)]
         for name in files:
-            file = folder / name
-            info = file.lstat()
-            if stat.S_ISREG(info.st_mode) and not linked(file):
-                yield file, info
+            file = os.path.join(directory, name)
+            info = os.lstat(file)
+            # A regular file by lstat is never a symlink; junctions exist only on
+            # Windows. Skipping the extra link checks halves the cost per file.
+            if stat.S_ISREG(info.st_mode) and (os.name != 'nt' or not linked(Path(file))):
+                yield Path(file), info
 
 
 def run_state(path):

@@ -17,6 +17,7 @@ import time
 
 from commonUtils.runtime.streams import file_sha256
 from commonUtils.runtime.operations import OperationCancelled
+from .digests import digest_scope
 from .event_stream import CHECKPOINT_SECONDS, event_callback
 from .locking import workspace_lock
 from .redaction import Redactor
@@ -127,7 +128,9 @@ class Executor:
         # Admission, report reads, recovery and all report writes share one
         # supervisor lock. A rejected second controller must not save a stale
         # failure over the active controller's report.
-        with workspace_lock(output / 'supervisor.lock'):
+        # Dependencies' artifacts are re-verified whenever a dependent step is
+        # admitted; the digest scope hashes each unchanged file only once per run.
+        with workspace_lock(output / 'supervisor.lock'), digest_scope():
             return self._run_locked(plan, output, engine=engine, resume=resume,
                 approvals=approvals, reconcile=reconcile, engine_review=engine_review, retry_failed=retry_failed,
                 preset=preset)
@@ -516,6 +519,7 @@ class Executor:
                     messages.put(None)
             reader = Thread(target=read, daemon=True)
             reader.start()
+            from .test_progress import parse_test_progress
             finished = False
             # Preserve the child's CRLF rather than translating it a second
             # time on Windows (which would produce CRCRLF/blank log lines).
@@ -550,7 +554,6 @@ class Executor:
                         finished = True
                         continue
                     line = message.decode('utf-8', errors='replace')
-                    from .test_progress import parse_test_progress
                     # Redact field values after parsing. Filtering JSON text
                     # can eat its closing quote or miss escaped credentials.
                     progress = parse_test_progress(line)
@@ -559,7 +562,10 @@ class Executor:
                         continue
                     line = redact(line)
                     stream.write(line)
-                    stream.flush()
+                    if messages.empty():
+                        # Flush once per burst rather than per line; an idle
+                        # child's output is still on disk immediately.
+                        stream.flush()
                     tail = (tail + line.splitlines())[-6:]
                     emit(dict(type='output', phase=phase.id, text=line))
             reader.join(timeout=5)

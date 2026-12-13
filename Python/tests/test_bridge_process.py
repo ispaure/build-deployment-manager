@@ -249,12 +249,30 @@ class BridgeInventoryRetryTests(unittest.TestCase):
 class BridgeOwnershipUnitTests(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'POSIX host prerequisite')
     def test_missing_host_inventory_prevents_any_adapter_launch(self):
-        with patch.object(bridge_process, 'session_groups', side_effect=OSError('missing ps')), \
+        with patch.object(bridge_process, '_inventory_verified_at', None), \
+                patch.object(bridge_process, 'session_groups', side_effect=OSError('missing ps')), \
                 patch.object(bridge_process.subprocess, 'Popen') as launch:
             with self.assertRaisesRegex(ValueError, 'host ps utility'):
                 bridge_process.run(['project-python', 'bridge.py'], '{}', cwd='.', env={},
                                    timeout=1, cancelled=lambda: False)
             launch.assert_not_called()
+    @unittest.skipIf(os.name == 'nt', 'POSIX host prerequisite')
+    def test_inventory_probe_is_reused_briefly_then_repeated(self):
+        now = [1000.0]
+        with patch.object(bridge_process, '_inventory_verified_at', None), \
+                patch.object(bridge_process, 'session_groups', return_value={}) as inventory:
+            bridge_process.require_inventory(clock=lambda: now[0])
+            now[0] += bridge_process.INVENTORY_PROBE_SECONDS - 1
+            bridge_process.require_inventory(clock=lambda: now[0])
+            self.assertEqual(inventory.call_count, 1)
+            now[0] += 2
+            bridge_process.require_inventory(clock=lambda: now[0])
+            self.assertEqual(inventory.call_count, 2)
+            inventory.side_effect = OSError('ps removed')
+            now[0] += bridge_process.INVENTORY_PROBE_SECONDS
+            with self.assertRaises(OSError):
+                bridge_process.require_inventory(clock=lambda: now[0])
+
     def windows_accounting(self, values):
         from build_manager.windows_process import WindowsProcess
         process = object.__new__(WindowsProcess)
