@@ -130,14 +130,10 @@ class FontRefresh(QObject):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
-        app.installEventFilter(self)
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.ApplicationFontChange:
-            self.timer.start(0)
-        elif event.type() == QEvent.Type.Polish:
-            self.refresh_entry(watched)
-        return False
+        from .app_events import application_events
+        events = application_events(app)
+        events.connect(QEvent.Type.ApplicationFontChange, lambda watched, event: self.timer.start(0))
+        events.connect(QEvent.Type.Polish, lambda watched, event: self.refresh_entry(watched))
 
     @staticmethod
     def refresh_entry(widget):

@@ -16,7 +16,7 @@ from .workflow_map_ui import FitMapView, orientation_picker, pointer_follow_pick
 # Names defined elsewhere stay importable from here for existing callers and
 # tests; new code should import them from their defining modules.
 __all__ = [
-    'StageBrowser', 'WorkflowGraphView',
+    'StageBrowser', 'WorkflowGraphView', 'offscreen_in_shown_window',
     # Re-exports.
     'layout_positions', 'visible_dependencies', 'connection_groups',
     'FAILED', 'PENDING', 'title', 'effect_label', 'stage_label', 'display_states',
@@ -25,6 +25,15 @@ __all__ = [
     'SECTION_COLORS', 'section_tint', 'connection_color', 'FlowCard', 'CardActivityLabel', 'FlowCanvas',
     'connection_path', 'dependency_path', 'FitMapView', 'orientation_picker', 'pointer_follow_picker',
 ]
+
+
+def offscreen_in_shown_window(widget):
+    """True when the widget's window is on screen but the widget itself is hidden.
+
+    Periodic refreshes can defer work for such widgets until their showEvent.
+    A window that was never shown (such as a test fixture) refreshes as before.
+    """
+    return widget.window().isVisible() and not widget.isVisible()
 
 
 class StageBrowser(QTreeWidget):
@@ -184,6 +193,9 @@ class WorkflowGraphView(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._materialize_canvas()
+        if getattr(self, '_refit_when_shown', False):
+            self._refit_when_shown = False
+            self.center_timer.start(0)
 
     def reset(self, plan, preview=False):
         self.plan, self.facts, self.selected, self.preview = plan, {}, '', preview
@@ -264,6 +276,10 @@ class WorkflowGraphView(QWidget):
         self.scroll.setToolTip(self.guidance.text() + '\nShared junctions mean every incoming prerequisite is required.\n' + self.legend.text())
 
     def center_map(self):
+        if offscreen_in_shown_window(self):
+            # A hidden map (another stage or tab) refits when it is shown.
+            self._refit_when_shown = True
+            return
         self.scroll.fit_map()
 
     def fit_map(self):

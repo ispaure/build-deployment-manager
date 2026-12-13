@@ -102,15 +102,16 @@ def update_test_children(row, key, fact, phase=None, *, force=False):
             children[name].append((case, []))
         else:
             roots.append((case, []))
+    from pathlib import PurePosixPath
+    folders = {}  # path -> folder node; each folder path is unique within the tree
     for name, info in files.items():
-        from pathlib import PurePosixPath
         parts = PurePosixPath(name.replace('\\', '/')).parts
         container = roots
         for index, part in enumerate(parts[:-1]):
             path = '/'.join(parts[:index + 1])
-            folder = next((node for node in container if node[0].get('kind') == 'folder' and node[0].get('path') == path), None)
+            folder = folders.get(path)
             if folder is None:
-                folder = (dict(name=part, path=path, kind='folder', status='planned'), [])
+                folder = folders[path] = (dict(name=part, path=path, kind='folder', status='planned'), [])
                 container.append(folder)
             container = folder[1]
         container.append((dict(info, name=parts[-1] if parts else name, file=name), children[name]))
@@ -138,10 +139,14 @@ def update_test_children(row, key, fact, phase=None, *, force=False):
     selected = tree.currentItem()
 
     from .test_results import stage_label
+    reused = fact.get('reused', False)
 
     def sync(parent, nodes):
         total = sum(case.get('seconds') or 0 for case, _ in nodes)
-        existing = {getattr(parent.child(i), '_test_identity', None): parent.child(i) for i in range(parent.childCount())}
+        existing = {}
+        for i in range(parent.childCount()):
+            item = parent.child(i)
+            existing[getattr(item, '_test_identity', None)] = item
         keep = set()
         for index, (case, nested) in enumerate(nodes):
             identity = (case.get('kind', 'test'), case.get('path'), case.get('file'), case.get('classname'), case['name'])
@@ -156,17 +161,24 @@ def update_test_children(row, key, fact, phase=None, *, force=False):
                     parent.takeChild(old_index)
                 parent.insertChild(index, child)
             keep.add(id(child))
-            child.setText(0, case['name'])
-            child.setText(1, case['status'].capitalize())
-            child.setData(0, Qt.ItemDataRole.UserRole, key)
-            child.setData(0, Qt.ItemDataRole.UserRole + 1, case)
-            stage = 'Stage: ' + stage_label(case) if case.get('stage') else ''
-            child.setToolTip(0, '\n'.join(filter(None, (stage, case.get('path'), case.get('file'), case.get('classname'), case.get('suite'), case.get('message')))))
-            time_share(tree, child, case.get('seconds'), total, reused=fact.get('reused', False))
+            # While a test runs, the whole tree is re-synced every second but
+            # only the running test and its ancestors change. Skip rows whose
+            # case data and sibling total are unchanged (dict equality is cheap).
+            rendered = (key, case, total, reused)
+            if force or getattr(child, '_test_rendered', None) != rendered:
+                child.setText(0, case['name'])
+                child.setText(1, case['status'].capitalize())
+                child.setData(0, Qt.ItemDataRole.UserRole, key)
+                child.setData(0, Qt.ItemDataRole.UserRole + 1, case)
+                stage = 'Stage: ' + stage_label(case) if case.get('stage') else ''
+                child.setToolTip(0, '\n'.join(filter(None, (stage, case.get('path'), case.get('file'), case.get('classname'), case.get('suite'), case.get('message')))))
+                time_share(tree, child, case.get('seconds'), total, reused=reused)
+                child._test_rendered = rendered
             sync(child, nested)
-        for index in range(parent.childCount() - 1, -1, -1):
-            if id(parent.child(index)) not in keep:
-                parent.takeChild(index)
+        if parent.childCount() != len(keep):
+            for index in range(parent.childCount() - 1, -1, -1):
+                if id(parent.child(index)) not in keep:
+                    parent.takeChild(index)
 
     sync(row, roots)
     if selected is not None and selected.treeWidget() is tree:

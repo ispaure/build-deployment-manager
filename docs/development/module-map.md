@@ -63,6 +63,7 @@ through them.
 | `command_settings` | Settings for command projects. |
 | `command_journey` | Delivery journeys for command projects. |
 | `command_storage` | Retention of command-project workspace scratch. |
+| `digests` | Scoped artifact digest reuse keyed by file identity and change time. |
 | `settings` | Versioned non-secret settings layers and migration. |
 | `profiles` | Profile values, precedence and private JSON writes. |
 | `credentials` | Rejects secret values; credentials stay protected references. |
@@ -164,6 +165,7 @@ through them.
 | `ui_components` | Shared buttons, headings and action strips. |
 | `manager_style` | Application style, splitter grips and palettes. |
 | `palette_ui` | Palette refresh after a theme change. |
+| `app_events` | One application event filter shared by font, palette and theme refreshers. |
 | `home_ui` | Home screen. |
 | `history_ui` | Saved-run list. |
 | `configuration_ui` | Choose work. |

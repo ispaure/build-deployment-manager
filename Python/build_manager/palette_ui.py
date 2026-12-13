@@ -15,15 +15,11 @@ class PaletteRefresh(QObject):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
-        app.installEventFilter(self)
+        from .app_events import application_events
+        events = application_events(app)
+        events.connect(QEvent.Type.ApplicationPaletteChange, lambda watched, event: self.schedule())
+        events.connect(QEvent.Type.ThemeChange, lambda watched, event: self.schedule(force=True))
         app.styleHints().colorSchemeChanged.connect(lambda _: self.schedule(force=True))
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.ApplicationPaletteChange:
-            self.schedule()
-        elif event.type() == QEvent.Type.ThemeChange:
-            self.schedule(force=True)
-        return False
 
     def schedule(self, force=False):
         if self.refreshing or self.timer.isActive() or (not force and self.palette == self.app.palette()):

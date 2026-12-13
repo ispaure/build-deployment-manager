@@ -805,6 +805,12 @@ class RunView(QWidget):
         if self.pending_refresh:
             self.flush_updates()
             return
+        from .workflow_ui import offscreen_in_shown_window
+        if offscreen_in_shown_window(self):
+            # Another stage or run tab is in front: skip the clock-only
+            # refresh and catch up in showEvent.
+            self._tick_when_shown = True
+            return
         for key, started in self.started.items():
             elapsed = format_elapsed_time(self.state.clock() - started)
             self.rows[key].setText(2, elapsed)
@@ -814,6 +820,13 @@ class RunView(QWidget):
         self.flow.set_facts(facts)
         self.results_workspace.set_facts(facts)
         self.refresh_inspector()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, '_tick_when_shown', False):
+            self._tick_when_shown = False
+            if self.plan is not None:
+                self.tick()
 
     def refresh_summary(self):
         self.summary_view.present(self.plan, self.facts, outcome=self.outcome,

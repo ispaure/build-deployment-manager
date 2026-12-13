@@ -154,6 +154,20 @@ class ManagerStyleTests(unittest.TestCase):
         self.assertEqual(self.app.palette().color(role.Highlight), dark.color(role.Highlight))
         self.assertEqual(self.app.palette().color(role.PlaceholderText), dark.color(role.PlaceholderText))
 
+    def test_splitters_get_grip_width_unless_they_choose_one(self):
+        from PySide6.QtWidgets import QLabel, QSplitter
+        install_manager_style(self.app)
+        default, chosen = QSplitter(), QSplitter()
+        chosen.setHandleWidth(3)
+        for splitter in (default, chosen):
+            self.addCleanup(splitter.close)
+            splitter.addWidget(QLabel('left'))
+            splitter.addWidget(QLabel('right'))
+            splitter.show()
+        self.app.processEvents()
+        self.assertEqual(default.handleWidth(), 7)
+        self.assertEqual(chosen.handleWidth(), 3)
+
     def test_home_divider_is_thin_and_outcome_chip_follows_theme(self):
         from build_manager.home_ui import HomeView
         from build_manager.ui_components import status_colors

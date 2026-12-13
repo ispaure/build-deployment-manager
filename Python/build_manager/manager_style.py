@@ -27,7 +27,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import QProxyStyle, QStyle
+from PySide6.QtWidgets import QProxyStyle, QSplitter, QStyle
 
 STYLESHEET = '''
 QToolTip { color: palette(text); background: palette(base); border: 1px solid palette(mid); padding: 5px; }
@@ -261,10 +261,26 @@ class GripStyle(QProxyStyle):
         painter.drawPath(path)
         painter.restore()
 
-    def pixelMetric(self, metric, option=None, widget=None):
-        if metric == QStyle.PixelMetric.PM_SplitterWidth:
-            return 7
-        return super().pixelMetric(metric, option, widget)
+    HANDLE_WIDTH = 7
+
+    def polish(self, target):
+        # One Python method receives every polish overload (widget, palette,
+        # application); only widgets need the splitter width.
+        result = super().polish(target)
+        if isinstance(target, QSplitter):
+            self.widen_splitter(target)
+        return result
+
+    @classmethod
+    def widen_splitter(cls, splitter):
+        """Give a splitter the grip's handle width unless it chose its own.
+
+        Done once per splitter when the style polishes it, rather than by overriding
+        pixelMetric: a Python override runs on every metric query Qt makes,
+        roughly doubling the cost of layout-heavy updates.
+        """
+        if splitter.handleWidth() == splitter.style().pixelMetric(QStyle.PixelMetric.PM_SplitterWidth, None, splitter):
+            splitter.setHandleWidth(cls.HANDLE_WIDTH)
 
 
 class ManagerStyle(QObject):
@@ -286,6 +302,9 @@ class ManagerStyle(QObject):
             # widgets back to plain Fusion while the Python proxy still exists.
             atexit.register(_release_grip_style)
             app.aboutToQuit.connect(_release_grip_style)
+            for widget in app.allWidgets():  # Splitters polished before this style existed.
+                if isinstance(widget, QSplitter):
+                    GripStyle.widen_splitter(widget)
         import atexit, shutil, tempfile
         # Per-process chevron images; removed when the application exits.
         self.assets = tempfile.mkdtemp(prefix='build-manager-style-')
