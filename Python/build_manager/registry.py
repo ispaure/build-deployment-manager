@@ -17,6 +17,7 @@ from .profiles import load_profile, save_profile
 
 
 def config_directory():
+    """Return the per-user BuildDeploymentManager configuration folder for this OS."""
     if sys.platform == 'darwin':
         base = Path.home() / 'Library/Application Support'
     elif os.name == 'nt':
@@ -57,6 +58,12 @@ def project_tools_directory(project_id):
 
 
 def read_project_descriptor(root):
+    """Read and validate a checkout's build-project.json; return it with its SHA-256 digest.
+
+    Only JSON is read; no project code is imported. Declared paths must stay inside the checkout,
+    and an oversized, non-API-1 or invalid descriptor raises ValueError. Command projects are
+    returned normalized.
+    """
     root = Path(root).expanduser().resolve()
     path = root / 'build-project.json'
     if not path.is_file():
@@ -120,6 +127,7 @@ def read_project_descriptor(root):
 
 
 class Registry:
+    """The user's private project registrations, stored under the configuration folder."""
     def __init__(self, directory=None):
         self.directory = Path(directory) if directory else config_directory()
         self.path = self.directory / 'configuration' / 'projects' / 'index.json'
@@ -159,9 +167,15 @@ class Registry:
         return data
 
     def read(self):
+        """Return the validated index with every project's registration loaded in place."""
         return self._registrations(self._index())
 
     def mutate(self, action):
+        """Apply action to a copy of the registrations under the registry lock, then save changes.
+
+        Folder names must be unique and stay fixed for existing projects. A compound change writes
+        fresh registration files before publishing one new index. Return the action's result.
+        """
         ensure_named_projects(self.directory)
         with workspace_lock(self.directory / 'registry.lock'):
             index = self._index()
@@ -196,6 +210,11 @@ class Registry:
             return result
 
     def add(self, root, *, name=None):
+        """Register a checkout, or re-trust its existing registration, and return its key.
+
+        A changed project identity or a conflicting name raises ValueError. A new registration is
+        selected when no project is.
+        """
         root = str(Path(root).expanduser().resolve())
         descriptor, descriptor_digest = read_project_descriptor(root)
         def update(data):
@@ -218,6 +237,7 @@ class Registry:
         return self.mutate(update)
 
     def locate(self, key, root):
+        """Point a registration at a moved checkout with the same project identity and trust it."""
         descriptor, descriptor_digest = read_project_descriptor(root)
         def update(data):
             row = data['projects'][key]
@@ -230,6 +250,7 @@ class Registry:
         self.mutate(update)
 
     def trust(self, key, *, expected_digest=None):
+        """Trust a registration's current descriptor; a given expected_digest must match it."""
         def update(data):
             row = data['projects'][key]
             descriptor, descriptor_digest = read_project_descriptor(row['root'])
@@ -266,6 +287,7 @@ class Registry:
         return self.mutate(update)
 
     def select(self, key, *, run_active=False, active=False):
+        """Select a registration; refuse while a run is active or when the key is unknown."""
         # Older automation calls use active for the same active-run guard.
         if run_active or active:
             raise ValueError('Wait for the active run to finish before switching projects.')
@@ -277,6 +299,7 @@ class Registry:
 
     @staticmethod
     def validate_selections(choices):
+        """Raise ValueError unless choices hold only known, well-typed fields and no secrets."""
         from .credentials import reject_secrets
         lists = {'selected_platforms', 'selected_destinations'}
         mappings = {'platform_backends', 'run_overrides', 'run_options'}
@@ -296,6 +319,7 @@ class Registry:
         reject_secrets(choices)
 
     def save_selections(self, key, choices):
+        """Validate and store a project's workflow selections."""
         self.validate_selections(choices)
         def update(data):
             data['projects'][key]['selections'] = dict(choices)
@@ -304,6 +328,7 @@ class Registry:
     selections = save_selections  # Compatibility for ManagerAPI.registry callers.
 
     def save_preset(self, key, name, choices):
+        """Validate and store selections as a named project preset, replacing any of that name."""
         validate_preset_name(name)
         self.validate_selections(choices)
         def update(data):
@@ -311,11 +336,13 @@ class Registry:
         self.mutate(update)
 
     def delete_preset(self, key, name):
+        """Remove a named preset from a project; a missing preset is ignored."""
         def update(data):
             data['projects'][key].setdefault('presets', {}).pop(name, None)
         self.mutate(update)
 
     def remove(self, key):
+        """Drop a registration; when it was selected, select the first remaining one, if any."""
         def update(data):
             data['projects'].pop(key)
             if data.get('selected') == key:
@@ -323,6 +350,10 @@ class Registry:
         self.mutate(update)
 
     def project_key(self, selector=None):
+        """Return the registration key matching a key, project ID, name or checkout path.
+
+        Without a selector the selected project is used; anything but one match raises ValueError.
+        """
         data = self.read()
         selector = selector or data.get('selected')
         if selector in data['projects']:

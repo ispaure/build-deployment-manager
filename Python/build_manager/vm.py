@@ -65,6 +65,7 @@ class VM:
         self.ownership_receipt_path = self.root / (self.kind.lower() + '.json')
 
     def run(self, *args, timeout=120):
+        """Run a prlctl command and return stdout; a failed exit raises a redacted RuntimeError."""
         self.event(' '.join(args[:2]))
         result = subprocess.run([self.client.executable, *map(str, args)],
                                 capture_output=True, text=True, timeout=timeout)
@@ -73,6 +74,11 @@ class VM:
         return result.stdout
 
     def read_ownership_receipt(self):
+        """Return this checkout's validated ownership receipt, or None when none is recorded.
+
+        Raise ValueError for a linked receipt or bundle, a schema, name or UUID mismatch, or a
+        bundle path other than this checkout's VM/<name>.pvm.
+        """
         if linked(self.ownership_receipt_path):
             raise ValueError('VM ownership receipt cannot be a symlink.')
         if not self.ownership_receipt_path.exists():
@@ -87,6 +93,11 @@ class VM:
         return data
 
     def resolve_owned_guest(self):
+        """Return (receipt, inventory row) for the owned guest; row is None when it is unregistered.
+
+        Fail closed with ValueError when a same-named or same-UUID guest conflicts with the
+        receipt, or when Parallels reports the recorded guest's home outside its recorded bundle.
+        """
         record = self.read_ownership_receipt()
         rows = self.client.inventory()
         matches = [r for r in rows if r['name'] == self.name or
@@ -110,9 +121,16 @@ class VM:
 
     @property
     def record(self):
+        """Path of the ownership receipt JSON file in this checkout's VM folder."""
         return self.ownership_receipt_path
 
     def ensure(self, *, restore=True):
+        """Create, register or recover the owned guest's hardware on macOS and return its status.
+
+        With restore, a receipt carrying a restore recipe reinstalls the OS from its retained media
+        through the matching initializer, which re-verifies the checksum, and the recipe is then
+        dropped. A recipe for another OS raises ValueError. A same-named guest is never adopted.
+        """
         result = self._ensure_hardware()
         record = self.read_ownership_receipt()
         recipe = record.get('restore_recipe') if record else None
@@ -166,6 +184,10 @@ class VM:
             return self.status()
 
     def configure(self, uid):
+        """Apply fixed guest hardware and isolation: 4 CPUs, the class memory size, isolated VM.
+
+        Shared folders, profile, clipboard and cloud are all turned off.
+        """
         self.run('set', uid, '--cpus', '4', '--memsize', str(self.memory))
         self.run('set', uid, '--isolate-vm', 'on')
         self.run('set', uid, '--shf-host', 'off', '--shf-guest', 'off')
@@ -193,6 +215,12 @@ class VM:
         return self.status()
 
     def power(self, action):
+        """Start, resume or ACPI-stop the owned guest under the provisioning lock.
+
+        A guest already in the requested state is left alone. Other states the action cannot handle
+        raise ValueError, and an unacknowledged start raises ParallelsStartTimeout. Starting records
+        ever_started in the receipt. Return the guest's status.
+        """
         if action not in ('start', 'stop'):
             raise ValueError('Unsupported VM power action.')
         with workspace_lock(self.root / '.provision.lock'):
@@ -218,6 +246,7 @@ class VM:
         return self.status()
 
     def status(self):
+        """Return the owned guest's identity, storage, power state, setup stage and requirements."""
         record, row = self.resolve_owned_guest()
         return dict(name=self.name, kind=self.kind, uuid=record['uuid'] if record else None,
                     storage=str(self.root), state=row['status'] if row else 'missing',
@@ -240,6 +269,7 @@ class VM:
         return self.status()
 
     def open_console(self):
+        """Open the registered owned guest's bundle in Parallels Desktop and return its status."""
         record, row = self.resolve_owned_guest()
         if not row:
             raise ValueError('Create or recover this dedicated guest before opening its console.')
@@ -247,6 +277,12 @@ class VM:
         return self.status()
 
     def readiness(self):
+        """Verify the running owned guest reports its OS, Python 3.12+ and Git, then mark it ready.
+
+        The probe proof, with Android host capabilities for the guest added, is saved to
+        <kind>-readiness.json and returned with the status; the receipt becomes test-tools-ready.
+        A guest that is not running, or any failed check, raises ValueError.
+        """
         record, row = self.resolve_owned_guest()
         if not row or row['status'] != 'running':
             raise ValueError('Start the installed dedicated guest before checking readiness.')
@@ -263,16 +299,20 @@ class VM:
         return dict(self.status(), readiness=proof)
 
     def requirements(self):
+        """Describe the OS and tools the operator must install; defined by subclasses."""
         raise NotImplementedError
 
     def probe(self, uid):
+        """Return the guest's system, architecture, Python and Git facts; defined by subclasses."""
         raise NotImplementedError
 
 
 class LinuxVM(VM):
+    """This checkout's dedicated Fedora ARM64 test guest, owned through its VM folder receipt."""
     kind, distribution = 'Linux', 'fedora-core'
 
     def initialize(self, media, sha256):
+        """Attach a checksum-verified installer ISO to the stopped owned guest, as the base does."""
         return super().initialize(media, sha256)
 
     def initialize_cloud(self, media, sha256):
@@ -311,14 +351,20 @@ class LinuxVM(VM):
         return self.status()
 
     def requirements(self):
+        """Describe the Fedora guest prerequisites; Android acceleration is checked separately."""
         return 'Fedora ARM64, Parallels Tools, Python ≥3.12, Git, venv/pip and a desktop session. Android needs a separate acceleration check.'
 
     def probe(self, uid):
+        """Run python3 in the guest and return its system, architecture, Python and Git facts.
+
+        The result also reports whether /dev/kvm is readable and writable.
+        """
         code = "import json,platform,shutil,sys;print(json.dumps(dict(system=platform.system(),architecture=platform.machine(),python=sys.version,python_version=list(sys.version_info[:3]),git=shutil.which('git'),kvm=__import__('os').access('/dev/kvm',6))))"
         return json.loads(self.client.execute(uid, ['python3', '-c', code]))
 
 
 class WindowsVM(VM):
+    """This checkout's dedicated Windows 11 ARM64 test guest, owned through its VM receipt."""
     kind, distribution, memory = 'Windows', 'win-11', 6144
 
     def ensure_test_session(self, selector):
@@ -343,6 +389,11 @@ class WindowsVM(VM):
                 raise RuntimeError('The dedicated Windows guest did not complete automatic sign-in.')
 
     def power(self, action):
+        """Power the owned guest as the base does and return its status.
+
+        After starting a test-tools-ready guest set up unattended, also ensure its interactive
+        test session.
+        """
         result = super().power(action)
         if action == 'start' and result['setup'] == 'test-tools-ready':
             record = self.read_ownership_receipt()
@@ -351,6 +402,10 @@ class WindowsVM(VM):
         return result
 
     def symlink_policy(self):
+        """Return whether Developer Mode is approved in windows-policy.json, outside the bundle.
+
+        A missing policy means False; a linked or malformed policy raises ValueError.
+        """
         path = self.root / 'windows-policy.json'
         if linked(path):
             raise ValueError('Windows policy cannot be a symlink.')
@@ -377,9 +432,17 @@ class WindowsVM(VM):
         return dict(self.status(), developer_mode=True, recreation_policy_saved=True)
 
     def initialize(self, media, sha256):
+        """Attach a checksum-verified installer ISO to the stopped owned guest, as the base does."""
         return super().initialize(media, sha256)
 
     def initialize_unattended(self, media, sha256):
+        """Attach verified Windows media and an unattended-setup seed to a new owned guest.
+
+        Only a stopped, never-started guest qualifies, rechecked after the media is attached;
+        an initialized guest returns its status unchanged. The seed enables Developer Mode only
+        under the saved policy, the installer boots first, and the receipt records the recreation
+        recipe.
+        """
         from .vm_bootstrap import windows_seed
         self.ensure(restore=False)
         with workspace_lock(self.root / '.provision.lock'):
@@ -403,9 +466,14 @@ class WindowsVM(VM):
         return self.status()
 
     def requirements(self):
+        """Describe the Windows guest prerequisites; nested Android acceleration is separate."""
         return 'Windows 11 ARM64, completed Windows setup/license, Parallels Tools, Python ≥3.12, Git and an interactive test user. Nested Android acceleration is a separate gate.'
 
     def probe(self, uid):
+        """Return the guest's system, architecture, Python and Git as reported through PowerShell.
+
+        A guest set up unattended first has its interactive test session ensured.
+        """
         record = self.read_ownership_receipt()
         if record and record.get('windows_initialized'):
             self.ensure_test_session(uid)
@@ -414,6 +482,10 @@ class WindowsVM(VM):
 
 
 def main(argv=None):
+    """Run one dedicated-VM action from the command line and print its JSON result.
+
+    Return 0 on success; errors are printed redacted to stderr and return 1.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('kind', choices=('linux', 'windows'))
     parser.add_argument('action', choices=('status', 'ensure', 'initialize', 'initialize-cloud', 'initialize-windows', 'start', 'stop', 'readiness', 'enable-guest-commands', 'enable-symlink-testing', 'open-console', 'ensure-test-session'))

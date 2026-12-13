@@ -13,6 +13,11 @@ from .test_storage import check_storage_registration, checked_writer, layout_roo
 
 
 class ProjectBridge:
+    """Manager-side handle on one registered project: descriptor, results folder and adapter calls.
+
+    The registry owns the registration; adapter code runs in the project's own process, never in
+    the Manager interpreter.
+    """
     def __init__(self, registry, key=None):
         self.registry, self.key = registry, registry.project_key(key)
         self.row, self.descriptor = registry.resolve(self.key)
@@ -34,6 +39,11 @@ class ProjectBridge:
         self.journey_capability = resolve_host_backends(self.descriptor.get('journey'))
 
     def supports_action(self, action):
+        """Return whether this project supports an adapter action.
+
+        Command projects support a fixed set plus their declared storage and journey actions; other
+        projects use declared adapter_actions, else plan, settings, save_settings and verification.
+        """
         if 'commands' in self.descriptor:
             if action in {'storage_inventory', 'delete_storage', 'run_storage_maintenance'}:
                 return 'command_storage' in self.descriptor
@@ -43,12 +53,17 @@ class ProjectBridge:
         return action in declared if declared is not None else action in {'plan', 'settings', 'save_settings', 'verification'}
 
     def tooling_status(self, *, cancelled=lambda: False):
+        """Return the adapter's validated tooling status; raise ValueError if none is declared."""
         if not self.supports_action('tooling_status'):
             raise ValueError('This project does not declare a tooling bootstrap check. Follow its setup guide.')
         from .project_tooling import validate_status
         return validate_status(self.call('tooling_status', cancelled=cancelled, timeout=30))
 
     def update_tooling(self, *, confirmed=False, cancelled=lambda: False):
+        """Run the adapter's declared tooling update and return its validated status.
+
+        Raise ValueError unless confirmed is exactly True and the project declares the update.
+        """
         if confirmed is not True:
             raise ValueError('Project tooling update requires explicit confirmation.')
         if not self.supports_action('tooling_update'):
@@ -57,23 +72,28 @@ class ProjectBridge:
         return validate_status(self.call('tooling_update', confirmed=True, cancelled=cancelled, timeout=600))
 
     def storage_inventory(self):
+        """Return the adapter's storage inventory; raise ValueError when it is not declared."""
         if not self.supports_action('storage_inventory'):
             raise ValueError('This adapter does not declare storage inventory.')
         return self.call('storage_inventory', timeout=600)
 
     def delete_storage(self, selections):
+        """Ask the adapter to delete the reviewed selections; raise ValueError when undeclared."""
         if not self.supports_action('delete_storage'):
             raise ValueError('This adapter does not declare storage deletion.')
         return self.call('delete_storage', selections=selections, timeout=600)
 
     def enroll_storage(self, kind, location):
+        """Ask the adapter to enroll a storage location of the given kind and return its result."""
         return self.call('enroll_storage', kind=kind, location=location, timeout=60)
 
     def operations_for(self, target):
+        """Return the operations the descriptor offers for this target."""
         from .adapter_sdk import operations_for
         return operations_for(self.descriptor, target)
 
     def backend_options(self, target, operation='Test'):
+        """Return the execution backends the descriptor offers for this target and operation."""
         from .adapter_sdk import backend_options
         return backend_options(self.descriptor, target, operation)
 
@@ -122,10 +142,24 @@ class ProjectBridge:
         return dict(removed=removed, skipped=skipped)
 
     def checked_results_directory(self):
+        """Return the results folder after confirming the registration is unchanged.
+
+        Raise ValueError if the folder leaves the checkout, crosses a link or is not a directory.
+        """
         check_storage_registration(self)
         return checked_writer(self.root, self.results_directory)
 
     def call(self, action, *, cancelled=None, timeout=300, **values):
+        """Send one action to the project and return the result of its schema-1 response.
+
+        The registration is rechecked first and any change raises ValueError. Command projects
+        are served by the Manager's command runner and command storage. Other projects run their
+        bridge in their own interpreter without PYTHONPATH or PYTHONHOME, after secret-shaped
+        values are rejected; only a declared tooling bootstrap may fall back to the running
+        Python, isolated. Cancellation is honoured before launch. Failures raise ValueError with
+        redacted stderr and stdout is never echoed; storage-inventory lock contention raises
+        WorkspaceBusy.
+        """
         cancelled = cancelled or getattr(self, '_request_cancelled', lambda: False)
         if cancelled():
             raise ValueError('Project request cancelled.')
@@ -229,6 +263,12 @@ class ProjectBridge:
         return data['result']
 
     def make_plan(self, operation, target, backend, **values):
+        """Prepare a validated Plan for an operation, target and backend, stamped with its identity.
+
+        Unsupported combinations or suites raise ValueError. A Manager-served test route builds the
+        plan without the adapter. Declared test gates are added, and a fresh command workspace is
+        removed if that fails. Command projects with storage record the preparation.
+        """
         platform = target  # API-1 adapter requests use the target key.
         self.normalize_run_overrides(values)
         if operation not in self.operations_for(platform) or platform not in self.platforms or backend not in self.backend_options(platform, operation):
@@ -268,9 +308,15 @@ class ProjectBridge:
         return plan
 
     def settings_view(self):
+        """Return the project's settings rows, allowing the adapter up to 300 seconds."""
         return self.load_settings(timeout=300)
 
     def make_journey(self, goal, platforms, destinations, **options):
+        """Prepare a validated journey Plan for a goal across platforms and destinations.
+
+        Each platform's backend must be available, and the plan must match the intent and this
+        project. Declared journey test gates are added before the adapter identity is stamped.
+        """
         from dataclasses import replace
         from .journeys import build_journey_intent, validate_plan
         self.normalize_run_overrides(options)
@@ -301,22 +347,29 @@ class ProjectBridge:
         return with_gates(self, plan, getattr(self, '_request_cancelled', lambda: False))
 
     def normalize_run_overrides(self, options):
+        """Validate options['run_overrides'] in place against the declared run fields."""
         if 'run_overrides' in options:
             from .run_fields import validate_overrides
             options['run_overrides'] = validate_overrides(self.run_fields, options['run_overrides'])
 
     def retained_delivery_plan(self, run_directory, destinations, run_overrides=None):
+        """Prepare delivery of a saved run to destinations, asking the adapter for its plan."""
         from .retained_delivery import prepare
         return prepare(self, run_directory, destinations, run_overrides,
             request=lambda **values: self.call('retained_delivery_plan', timeout=600, **values))
 
     def run_defaults(self, *, cancelled=lambda: False):
+        """Return run-field defaults, from the adapter for dynamic inputs or else from settings."""
         if self.descriptor.get('dynamic_run_inputs') is True:
             return self.call('run_defaults', cancelled=cancelled, timeout=30)
         rows = self.load_settings(cancelled=cancelled)
         return {field['id']:rows[field['id']]['value'] for field in self.run_fields if field['id'] in rows}
 
     def run_choices(self, *, cancelled=lambda: False):
+        """Return the adapter's choices for multiselect run fields, or {} when there are none.
+
+        Recipient fields are merged with the Manager's device catalog.
+        """
         if not any(row.get('kind') == 'multiselect' for row in self.run_fields):
             return {}
         from .device_catalog import recipient_platforms_by_field, merge_recipient_choices
@@ -331,15 +384,21 @@ class ProjectBridge:
         return self.call('set_app_version', version=value, timeout=30)
 
     def store_settings(self, values, *, resets=(), cancelled=lambda: False):
+        """Save settings changes through save_settings, passing resets only when there are some."""
         if resets:
             return self.save_settings(values, resets=resets, cancelled=cancelled)
         return self.save_settings(values, cancelled=cancelled)
 
     def load_settings(self, *, cancelled=lambda: False, timeout=30):
+        """Return the adapter's settings rows plus read-only rows for unimplemented distribution."""
         from .providers import unimplemented_distribution_rows
         return dict(self.call('settings', cancelled=cancelled, timeout=timeout), **unimplemented_distribution_rows(self.platforms))
 
     def save_settings(self, values, *, resets=(), cancelled=lambda: False):
+        """Validate changes and resets against the declared settings, then ask the adapter to save.
+
+        Secret-shaped values are rejected before any adapter call.
+        """
         from .credentials import reject_secrets, validate_settings_changes
         from .settings import validate_settings_resets
         reject_secrets(values)
@@ -353,4 +412,5 @@ class ProjectBridge:
         return self.call('save_settings', cancelled=cancelled, timeout=30, **request)
 
     def verification_plan(self):
+        """Return the adapter's verification Plan."""
         return Plan.from_data(self.call('verification'))

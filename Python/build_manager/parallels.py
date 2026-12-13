@@ -127,15 +127,21 @@ class ParallelsStartTimeout(subprocess.TimeoutExpired):
 
 
 class Parallels:
+    """Host-side prlctl client: guest inventory, power and ownership-checked transport.
+
+    Project adapters own the suites and VM policy that use it.
+    """
     def __init__(self, executable=None):
         self.executable = executable or shutil.which('prlctl')
         if not self.executable:
             raise ValueError('Parallels command-line tools are unavailable. No hosted fallback was selected.')
 
     def inventory(self):
+        """Return every registered guest as prlctl lists it in JSON."""
         return json.loads(subprocess.check_output([self.executable, 'list', '--all', '--json'], timeout=30))
 
     def selected(self, selector):
+        """Return the one inventory guest matching a name or UUID; otherwise raise ValueError."""
         matches = [item for item in self.inventory() if selector and
                    (selector == item['name'] or selector.strip('{}') == item['uuid'].strip('{}'))]
         if len(matches) != 1:
@@ -143,6 +149,11 @@ class Parallels:
         return matches[0]
 
     def start(self, selector):
+        """Start a stopped guest or resume a suspended owned one; return its prior inventory row.
+
+        A running guest is left alone. Only this checkout's recorded dedicated guest is resumed; a
+        guest in transition raises ValueError and an unacknowledged start ParallelsStartTimeout.
+        """
         original = self.selected(selector)
         if original['status'] == 'suspended':
             from .vm import resume_dedicated_guest
@@ -157,6 +168,11 @@ class Parallels:
         return original
 
     def command(self, selector, argv):
+        """Build the prlctl exec argv for a guest UUID, shell-quoting every literal argument.
+
+        An empty argv, a non-string or NUL-containing argument, or a non-UUID selector raises
+        ValueError.
+        """
         # prlctl joins Linux exec arguments for the guest shell. Quote *every*
         # literal argument at this transport boundary; UI strings are not scripts.
         if not argv or any(not isinstance(value, str) or '\x00' in value for value in argv):
@@ -165,6 +181,10 @@ class Parallels:
         return [self.executable, 'exec', selector, *(shlex.quote(value) for value in argv)]
 
     def powershell_command(self, selector):
+        """Build the prlctl exec argv for a fixed PowerShell loader run as the signed-in user.
+
+        Only the loader is in argv; it reads the script, values and data from the stdin envelope.
+        """
         UUID(selector)
         # A large -EncodedCommand crosses cmd.exe's command-line limit inside
         # guest tools. Only this fixed loader is in argv. The authenticated
@@ -178,9 +198,15 @@ class Parallels:
 
     @staticmethod
     def powershell_payload(script, values=None, data=None):
+        """Encode a script, its values and base64 data as the loader's JSON stdin envelope."""
         return json.dumps(dict(script=script, values=values or {}, data=base64.b64encode(data or b'').decode())).encode()
 
     def powershell(self, selector, script, values=None, *, data=None, timeout=60):
+        """Run a PowerShell script in the signed-in Windows guest session and return stdout bytes.
+
+        Failures raise RuntimeError with redacted stderr. An empty failure is diagnosed read-only
+        as a missing interactive user; the script is never retried or run as SYSTEM.
+        """
         result = subprocess.run(self.powershell_command(selector),
                                 input=self.powershell_payload(script, values, data), capture_output=True, timeout=timeout)
         if result.returncode:
@@ -245,6 +271,10 @@ if ($exists) {
         return record
 
     def execute(self, selector, argv, *, data=None, timeout=60):
+        """Run argv in the guest with optional stdin data and return stdout bytes.
+
+        A non-zero exit raises RuntimeError with redacted stderr; nothing is retried.
+        """
         result = subprocess.run(self.command(selector, argv), input=data, capture_output=True, timeout=timeout)
         if result.returncode:
             detail = Redactor()(result.stderr.decode('utf-8', errors='replace')[-3000:])
@@ -272,6 +302,11 @@ if ($exists) {
             filename, str(uid), str(gid)], data=base64.b64encode(data))
 
     def run_owned(self, vm, workspace, token, uid, argv, environment, cancelled, *, timeout, progress=None):
+        """Run argv through the token-owned workspace's guest helper and return its exit code.
+
+        Cancellation or timeout cancels the owned process tree and returns 130 or 124. A transport
+        exit 255 is reconciled through the same invocation, never rerun, for up to three attempts.
+        """
         payload = base64.b64encode(json.dumps(dict(argv=argv, environment=environment)).encode()).decode()
         invocation = uuid4().hex
         command = ['python3', workspace + '/.manager-guest.py', workspace, token, str(uid),
@@ -323,6 +358,12 @@ if ($exists) {
                     process.wait(timeout=2)
 
     def stage(self, selector, snapshot, workspace, token, uid, gid, *, members=None):
+        """Transfer snapshot members and the guest helper to the owned workspace; return the digest.
+
+        Members must stay inside the snapshot. A lost or timed-out transfer is reconciled against
+        the staging receipt within one time budget instead of being re-extracted; a changed
+        identity or unknown completion raises.
+        """
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode='w:gz') as archive:
             if members is None:
@@ -387,6 +428,7 @@ if ($exists) {
         raise RuntimeError('Source staging did not complete.')
 
     def collect(self, selector, workspace, token, destination):
+        """Extract the owned workspace's reports and source test results into a new local folder."""
         raw = self.execute_idempotent(selector, ['python3', '-c', COLLECT, workspace, token], timeout=120)
         data = base64.b64decode(raw.strip(), validate=True)
         destination = Path(destination)
@@ -395,17 +437,28 @@ if ($exists) {
             archive.extractall(destination, filter='data')
 
     def cancel(self, selector, workspace, token):
+        """Terminate the owned workspace's recorded process tree, TERM then KILL, after checks."""
         self.execute(selector, ['python3', '-c', CANCEL, workspace, token], timeout=30)
 
     def cleanup(self, selector, argv, *, timeout=60):
+        """Run a caller's idempotent, ownership-checked cleanup command with transient retries."""
         # Only callers supplying idempotent, ownership-checked cleanup scripts
         # use this path. Never retry tests, uploads or arbitrary mutations.
         return self.execute_idempotent(selector, argv, timeout=timeout)
 
     def remove(self, selector, workspace, token):
+        """Delete the token-owned workspace once active invocations release their locks.
+
+        A missing workspace succeeds. The ownership marker is removed last and is restored when the
+        folder cannot be removed, so a failed removal can be inspected and retried.
+        """
         self.cleanup(selector, ['python3', '-c', REMOVE, workspace, token], timeout=30)
 
     def owned_exists(self, selector, workspace, token):
+        """Return whether the workspace exists in the guest.
+
+        An existing workspace that fails the ownership check makes the command raise RuntimeError.
+        """
         code = '''import pathlib,sys
 path=pathlib.Path(sys.argv[1])
 if not path.exists(): print('false'); raise SystemExit(0)
@@ -413,4 +466,5 @@ if not path.exists(): print('false'); raise SystemExit(0)
         return self.execute_idempotent(selector, ['python3', '-c', code, workspace, token], timeout=30).strip() == b'true'
 
     def shutdown(self, selector):
+        """Ask prlctl to stop the selected guest, waiting up to 120 seconds."""
         subprocess.run([self.executable, 'stop', selector], check=True, timeout=120)

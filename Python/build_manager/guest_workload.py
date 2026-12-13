@@ -37,6 +37,12 @@ class GuestResultLifecycle:
         return self.collect_and_verify_report(collect, evidence, cleanup)
 
     def collect_and_verify_report(self, retrieve_results, report_path, cleanup_workspace):
+        """Retrieve guest results, verify the report against this run, then clean up the workspace.
+
+        The report must match the source, backend and any expected plan, and a passing run needs
+        every required phase passed. Failures mark the result failed instead of raising. Cleanup
+        runs only after a successful retrieval; otherwise the workspace is marked preserved.
+        """
         try:
             retrieve_results()
             self.collected = True
@@ -74,12 +80,14 @@ class GuestResultLifecycle:
             self.result[self.workspace_key + '_preserved_for_recovery'] = True
 
     def finish(self):
+        """Record elapsed seconds, save result.json and print the result as one JSON line."""
         self.result['seconds'] = time.monotonic() - self.started
         save_json(self.directory / 'result.json', self.result)
         print(json.dumps(self.result), flush=True)
 
 
 def waiting_progress(backend, stage):
+    """Return a progress callback that prints headless waiting or reconciling lines for a stage."""
     def present(event):
         state = 'reconciling worker receipt' if event['state'] == 'reconciling' else 'waiting for worker result'
         print(f"{backend} · {stage} · {state} · {event['seconds']:.0f}s (headless)", flush=True)
@@ -171,28 +179,38 @@ class LinuxSession:
         self.staged = False
 
     def prepare_environment(self, execute, parameters):
+        """Run the Linux bootstrap in the workspace with the given toolchain parameters."""
         from .guest_tools import LINUX_BOOTSTRAP, linux_parameters
         execute(['python3', '-c', LINUX_BOOTSTRAP, self.workspace,
                  json.dumps(linux_parameters(**parameters))], {}, 1020)
 
     def stage(self, snapshot, members):
+        """Transfer the snapshot members into the token-owned workspace and mark it staged."""
         self.client.stage(self.vm, snapshot, self.workspace, self.token, self.uid, self.gid, members=members)
         self.staged = True
 
     def exists(self):
+        """Return whether the workspace was staged here or exists and passes this token's check."""
         return self.staged or self.client.owned_exists(self.vm, self.workspace, self.token)
 
     def execute(self, argv, environment, cancelled, timeout):
+        """Run argv in the owned workspace as the session account and return its exit code.
+
+        Cancellation and timeout cancel the owned process and return 130 and 124.
+        """
         return self.client.run_owned(self.vm, self.workspace, self.token, self.uid, argv, environment, cancelled,
             timeout=timeout, progress=waiting_progress('Linux', 'guest command'))
 
     def write(self, data):
+        """Write the plan bytes to plan.json in the owned workspace as the session account."""
         self.client.write_owned(self.vm, self.workspace, self.token, 'plan.json', data, self.uid, self.gid)
 
     def collect(self, destination):
+        """Copy the workspace's reports and source test results into a new local destination."""
         self.client.collect(self.vm, self.workspace, self.token, destination)
 
     def cleanup(self):
+        """Remove the token-owned workspace once no guest invocation still holds its locks."""
         self.client.remove(self.vm, self.workspace, self.token)
 
 
@@ -231,29 +249,39 @@ class WindowsSession:
         self.attempted = False
 
     def prepare_environment(self, execute, parameters):
+        """Create this operation's venv from the prepared base Python.
+
+        Toolchain parameters raise ValueError: the prepared tool receipt selects the runtime.
+        """
         if parameters:
             raise ValueError('Windows runtime is selected by its prepared tool receipt.')
         execute([self.base_python, '-m', 'venv', str(PureWindowsPath(self.workspace) / self.environment_name)], {}, 300)
 
     def stage(self, snapshot, members):
+        """Zip the snapshot members and stage them as this operation's source folder."""
         payload = source_zip(snapshot, members)
         self.attempted = True
         self.guest.stage(self.source_name, payload)
 
     def exists(self):
+        """Return whether staging was attempted, so collection reconciles an uncertain transfer."""
         return self.attempted  # Collection reconciles uncertain staging; never replay commands.
 
     def execute(self, argv, environment, cancelled, timeout):
+        """Run argv in this operation's source folder through the guest; return its exit code."""
         return self.guest.run(argv[0], argv[1:], self.source_name, self.reports_name,
             environment, cancelled, timeout=timeout, progress=waiting_progress('Windows', 'guest command'))
 
     def write(self, data):
+        """Write the plan bytes to this operation's plan file in the owned workspace."""
         self.guest.write(self.plan_name, data)
 
     def collect(self, destination):
+        """Retrieve this operation's reports into a new local folder after a digest check."""
         self.guest.collect([self.reports_name], destination)
 
     def cleanup(self):
+        """Remove only this operation's files, leaving the prepared tool workspace in place."""
         self.guest.remove_paths([self.source_name, self.source_name + '.zip', self.reports_name,
             self.environment_name, self.plan_name, 'operation-' + self.operation,
             'cancel-' + self.operation, 'evidence-' + self.operation + '.zip'])
