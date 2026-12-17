@@ -3,8 +3,11 @@
 
 """Workflow cards, dependency paths and canvas rendering."""
 from PySide6.QtCore import Qt, QPointF, Signal, QRectF, QEvent, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTransform, QTextLayout, QTextOption
-from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget, QProgressBar, QToolTip
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTransform, QTextLayout, QTextOption
+from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget, QProgressBar
+from commonUtils.ui.card_graph.geometry import port
+from commonUtils.ui.card_graph.qt import CardButton, arrow_polygon, paint_connection
+
 from .review_presentation import phase_category
 from .workflow_icons import NAMES, WorkflowIcons, step_icons
 from .workflow_graph import (layout_positions, visible_dependencies, connection_groups,
@@ -54,46 +57,10 @@ def connection_color(palette, *, muted=False):
     return QColor(Qt.GlobalColor.white) if dark else palette.text().color()
 
 
-class FlowCard(QPushButton):
-    focused = Signal()
-    hovered = Signal(bool)
-    keyboard_trace = Signal(bool)
-
-    def event(self, event):
-        # Floating help windows can steal hover from a graphics proxy. Card
-        # details remain available through selection and accessibility text.
-        if event.type() == QEvent.Type.ToolTip:
-            QToolTip.hideText()
-            return True
-        return super().event(event)
-
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        self.hovered.emit(True)
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        self.hovered.emit(False)
-
-    def focusInEvent(self, event):
-        super().focusInEvent(event)
-        self.focused.emit()
-        if event.reason() in {Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason,
-                              Qt.FocusReason.ShortcutFocusReason}:
-            self.keyboard_trace.emit(True)
-
-    def focusOutEvent(self, event):
-        super().focusOutEvent(event)
-        self.keyboard_trace.emit(False)
-
-    def sizeHint(self):
-        hint = super().sizeHint()
-        if self.layout() is not None:
-            hint.setHeight(max(hint.height(), self.layout().totalHeightForWidth(self.width())))
-        return hint
-
-    def minimumSizeHint(self):
-        return self.sizeHint()
+class FlowCard(CardButton):
+    def __init__(self):
+        # A floating tooltip would interrupt graph hover tracing.
+        super().__init__(suppress_tooltips=True)
 
 
 class CardActivityLabel(QLabel):
@@ -228,17 +195,8 @@ class FlowCanvas(QWidget):
         if muted:
             background, text, border = (('#343434', '#c0c0c0', '#777777') if dark else
                                         ('#e4e4e4', '#626262', '#999999'))
-        stylesheet = f'''
-            QPushButton#workflowCard {{ background: {background}; color: {text};
-                border: 2px solid {border}; border-radius: 8px; text-align: left; }}
-            QPushButton#workflowCard:hover, QPushButton#workflowCard:checked {{ border: 2px solid palette(highlight); }}
-            QPushButton#workflowCard:focus {{ border: 2px dashed palette(highlight); }}
-            QPushButton#workflowCard QLabel {{ color: {text}; background: transparent; }}
-        '''
-        if muted:
-            stylesheet += f'QProgressBar::chunk {{ background: {border}; }}'
-        if card.styleSheet() != stylesheet:
-            card.setStyleSheet(stylesheet)
+        card.set_chrome(background=background, foreground=text, border=border, radius=8,
+                        additional_style=f'QProgressBar::chunk {{ background: {border}; }}' if muted else '')
         for child in card.findChildren(QLabel):
             if child.objectName() == 'approvalBadge':
                 badge_style = ('border: 1px solid ' + (border if muted else '#b37c12') +
@@ -351,8 +309,6 @@ class FlowCanvas(QWidget):
         for phase in phases:
             card = FlowCard()
             card.setObjectName('workflowCard')
-            card.setCheckable(True)
-            card.setCursor(Qt.CursorShape.PointingHandCursor)
             card.focused.connect(lambda key=phase.id: self.focused.emit(key))
             card.hovered.connect(lambda active, key=phase.id: self.trace_card(key, active))
             card.keyboard_trace.connect(lambda active, key=phase.id: self.trace_card(key, active, keyboard=True))
@@ -640,8 +596,8 @@ class FlowCanvas(QWidget):
         if self.vertical:
             painter.setTransform(QTransform(0, 1, 1, 0, 0, 0))
         for (sources, targets, style), route in zip(groups, routes):
-            starts = [QPointF(boxes[key][2], (boxes[key][1] + boxes[key][3]) / 2) for key in sources]
-            ends = [QPointF(boxes[key][0] - 4, (boxes[key][1] + boxes[key][3]) / 2) for key in targets]
+            starts = [_flow_port(boxes[key], 'right') for key in sources]
+            ends = [_flow_port(boxes[key], 'left') - QPointF(4, 0) for key in targets]
             pen.setStyle(Qt.PenStyle.DotLine if style == 'completion' else
                          Qt.PenStyle.DashLine if style == 'blocked' else Qt.PenStyle.SolidLine)
             pen.setColor(connection_color(self.palette(), muted=bool(self.trace_keys)))
@@ -659,17 +615,7 @@ class FlowCanvas(QWidget):
                     self.draw_connection(painter, pen, path, arrows, junctions)
                     pen.setWidthF(1.6)
 
-    @staticmethod
-    def draw_connection(painter, pen, path, arrows, junctions):
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(path)
-        painter.setPen(QPen(pen.color(), 1))
-        painter.setBrush(pen.color())
-        for arrow in arrows:
-            painter.drawPolygon(arrow)
-        for point in junctions:
-            painter.drawEllipse(point, 2.5, 2.5)
-        painter.setPen(pen)
+    draw_connection = staticmethod(paint_connection)
 
     def flow_boxes(self):
         """Card bounds along the flow (x) and across it (y) in either orientation."""
@@ -690,6 +636,11 @@ class FlowCanvas(QWidget):
             levels = {key: level for key, (level, _) in self.positions.items()}
             self._routes = (identity, route_connections(groups, boxes, levels))
         return groups, self._routes[1], boxes
+
+
+def _flow_port(box, side):
+    left, top, right, bottom = box
+    return QPointF(*port((left, top, right - left, bottom - top), side))
 
 
 def _rail_junctions(rail, attachments, span):
@@ -746,7 +697,7 @@ def connection_path(starts, ends, *, long_edge=False, gutter=0, rail_fraction=No
             path.moveTo(rail, end.y())
             path.lineTo(end)
         junctions = _rail_junctions(rail, source_ys + end_ys, exit_span)
-    arrows = [QPolygonF([end, end - QPointF(8, -4), end - QPointF(8, 4)]) for end in ends]
+    arrows = [arrow_polygon(end - QPointF(1, 0), end) for end in ends]
     return path, arrows, junctions
 
 
@@ -764,5 +715,5 @@ def dependency_path(start, end, *, long_edge=False, gutter=0):
         middle = (start.x() + approach.x()) / 2
         path.cubicTo(QPointF(middle, start.y()), QPointF(middle, end.y()), approach)
     path.lineTo(end)
-    return path, QPolygonF([end, end - QPointF(8, -4), end - QPointF(8, 4)])
+    return path, arrow_polygon(end - QPointF(1, 0), end)
 

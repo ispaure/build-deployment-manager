@@ -43,7 +43,7 @@ PROVIDERS = {
                         notes='google_play.release_notes',
                         description='Uploads the signed release bundle to the configured Play testing track.'),
     'testflight': dict(label='TestFlight · iOS testers', category='Mobile tester platforms', notes='testflight.what_to_test',
-                       description='Uploads the App Store IPA, then gives it to the external tester group.'),
+                       description='Uploads the App Store IPA to the configured TestFlight tester groups.'),
 }
 NOTES_LABELS = {'firebase.release_notes': 'Release notes for Firebase testers',
                 'google_play.release_notes': 'Release notes for Google Play testers',
@@ -227,11 +227,16 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
                 else:
                     app, bundle, group, auth = needed('testflight.app_id', 'testflight.bundle_id',
                                                       'testflight.group_id', 'auth.testflight_reference')
+                    external = settings.get('testflight.external_group', '').strip()
+                    internal = settings.get('testflight.internal_group', '').strip()
                     argv = ('-m', 'build_manager.testflight', 'deliver', '--ipa', artifact, '--auth',
                             str(Path(auth).expanduser()), '--app-id', app, '--bundle-id', bundle, '--group-id', group,
-                            '--notes-file', str(note), '--receipt', str(receipt))
-                    evidence['identity'] = (f'App Store Connect app {app}, group '
-                                            f"{settings.get('testflight.external_group') or group}")
+                            '--notes-file', str(note), '--receipt', str(receipt),
+                            *(('--external-group', external) if external else ()),
+                            *(('--internal-group', internal) if internal else ()))
+                    external = external or group
+                    groups = f'groups {external} and {internal}' if internal else f'group {external}'
+                    evidence['identity'] = f'App Store Connect app {app}, {groups}'
                 upload = Phase('upload-' + name, (python, '-B', *argv), str(snapshot), timeout=3600,
                                dependencies=prerequisites, environment=manager, effect='upload', kind='distribution',
                                provider=provider, approval_required=False, label=row['label'], section='delivery',

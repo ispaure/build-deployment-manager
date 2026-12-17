@@ -82,6 +82,11 @@ SETTING_HELP = {
         'existing external group’s displayed name, such as Beta testers.',
         'testflight', 'Apple external testing groups',
         'https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers'),
+    'testflight.internal_group': SettingHelp(
+        'Enter the name of an existing group under Internal Testing for this app. New builds go to '
+        'this group as well as the external tester group. Leave blank for external testing only.',
+        'testflight', 'Apple internal testing groups',
+        'https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers'),
     'firebase.app_id': SettingHelp(
         'In Firebase Console, select the project, then open Project settings → General → Your apps. '
         'Select the Android app with the matching package name and copy its App ID, in the form '

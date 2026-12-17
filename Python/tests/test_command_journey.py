@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
-from build_manager import device_install
+from build_manager import device_install, testflight
 from build_manager.firebase import FirebaseCLI
 from build_manager.journeys import validate_plan
 
@@ -88,10 +88,21 @@ class CommandJourneyTests(unittest.TestCase):
         self.assertEqual(json.loads(phases['compile'].environment['BUILD_MANAGER_IOS_DEVICES']), json.loads(DEVICES))
         upload = phases['upload-testflight']
         self.assertEqual((upload.provider, upload.approval_required), ('testflight', False))
+        self.assertNotIn('--internal-group', upload.argv)
         notes = Path(upload.argv[upload.argv.index('--notes-file') + 1])
         self.assertEqual(notes.read_text(), 'Try it')
         self.assertIn('firebase-cli', phases['upload-firebase'].dependencies)
         self.assertEqual(plan.capacities, {'test-route:org.example.route-commands': 1})
+
+    def test_testflight_project_setting_names_both_recipients_in_the_plan(self):
+        data = self.descriptor()
+        data['settings'] = dict(SETTINGS, **{'testflight.internal_group': 'Internal QA'})
+        (self.root / 'build-project.json').write_text(json.dumps(data))
+        plan = self.bridge().make_journey('deliver', ['host'], ['testflight'])
+        upload = next(phase for phase in plan.phases if phase.id == 'upload-testflight')
+        self.assertEqual(upload.argv[upload.argv.index('--external-group') + 1], 'Friends')
+        self.assertEqual(upload.argv[upload.argv.index('--internal-group') + 1], 'Internal QA')
+        self.assertIn('Friends and Internal QA', plan.journey['destinations']['testflight']['identity'])
 
     def test_device_only_journey_skips_tests_and_requires_recipients(self):
         self.descriptor()
@@ -170,6 +181,39 @@ class FirebaseCommandTests(unittest.TestCase):
         command = cli.distribution_command('app.apk', app_id='1:1:android:ab', group='friends', release_notes='n.txt')
         self.assertEqual(command[:3], ['/tools/node', '/tools/firebase.js', 'appdistribution:distribute'])
         self.assertEqual(FirebaseCLI('/usr/bin/firebase', '/tmp').prefix, ['/usr/bin/firebase'])
+
+
+class TestFlightCommandTests(unittest.TestCase):
+    def test_only_groups_of_the_expected_type_on_this_app_are_accepted(self):
+        api = mock.Mock()
+        external = {'id': 'friends', 'attributes': {'name': 'Friends', 'isInternalGroup': False}}
+        internal = {'id': 'qa', 'attributes': {'name': 'Internal QA', 'isInternalGroup': True}}
+        api.list.return_value = [external, internal]
+        self.assertEqual(testflight.tester_groups(api, '123', 'friends', 'Internal QA'), (external, internal))
+        api.list.assert_called_once_with('/v1/apps/123/betaGroups')
+        with self.assertRaisesRegex(ValueError, 'external TestFlight group'):
+            testflight.tester_groups(api, '123', 'qa', '')
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            testflight.tester_groups(api, '123', 'friends', '', external_group_name='A different group')
+        with self.assertRaisesRegex(ValueError, 'internal TestFlight group'):
+            testflight.tester_groups(api, '123', 'friends', 'Friends')
+
+    def test_distribution_links_the_same_build_to_both_groups_once(self):
+        api = mock.Mock()
+        linked = {f'/v1/betaGroups/{group}/relationships/builds': [] for group in ('friends', 'qa')}
+
+        def request(method, path, **kwargs):
+            if path.endswith('/buildBetaDetail'):
+                return {'data': {'attributes': {'externalBuildState': 'IN_BETA_TESTING'}}}
+            if method == 'POST':
+                linked[path].extend(kwargs['body']['data'])
+            return {'data': list(linked[path])}
+
+        api.request.side_effect = request
+        for _ in range(2):
+            testflight.distribute(api, 'build-1', 'friends', '', internal_group_id='qa')
+        self.assertEqual(list(linked.values()), [[{'type': 'builds', 'id': 'build-1'}]] * 2)
+        self.assertEqual([call.args[1] for call in api.request.call_args_list if call.args[0] == 'POST'], list(linked))
 
 
 if __name__ == '__main__':

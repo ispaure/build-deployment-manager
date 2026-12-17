@@ -1,15 +1,15 @@
 # Copyright (c) 2026 ispaure
 # SPDX-License-Identifier: MIT
 
-"""Upload one prepared IPA to TestFlight and give it to an external tester group.
+"""Upload one prepared IPA to TestFlight and assign it to the configured tester groups.
 
     python -m build_manager.testflight deliver --ipa App.ipa --auth testflight-auth.json \\
         --app-id 123 --bundle-id org.example.app --group-id UUID --notes-file notes.txt --receipt r.json
 
 The project builds and signs the App Store IPA. This step checks the IPA matches
 the app, refuses a build number App Store Connect already has, uploads with
-`xcrun altool`, waits for processing, then adds the tester notes, the external
-group and the beta review submission. The auth file is a protected reference
+`xcrun altool`, waits for processing, then adds tester notes, group assignments
+and the beta review submission. The auth file is a protected reference
 holding key_id, issuer_id and key_path; its contents never reach logs.
 """
 import argparse
@@ -71,7 +71,24 @@ def upload(ipa, identity, app_id, auth):
         raise RuntimeError('Apple rejected the upload' + (': ' + message[:800] if message else '.'))
 
 
-def distribute(api, build_id, group_id, notes):
+def tester_groups(api, app_id, external_group_id, internal_group_name, *, external_group_name=''):
+    groups = api.list(f'/v1/apps/{app_id}/betaGroups')
+    external = next((group for group in groups if group['id'] == external_group_id
+                     and group['attributes']['isInternalGroup'] is False), None)
+    if external is None:
+        raise ValueError('The configured external TestFlight group does not belong to this app.')
+    if external_group_name and external['attributes']['name'] != external_group_name:
+        raise ValueError('The external TestFlight group name does not match its configured ID.')
+    if not internal_group_name:
+        return (external,)
+    internal = [group for group in groups if group['attributes']['isInternalGroup'] is True
+                and group['attributes']['name'] == internal_group_name]
+    if len(internal) != 1:
+        raise ValueError(f'Expected exactly one internal TestFlight group named {internal_group_name} for this app.')
+    return external, internal[0]
+
+
+def distribute(api, build_id, group_id, notes, *, internal_group_id=None):
     if notes:
         localizations = api.list(f'/v1/builds/{build_id}/betaBuildLocalizations')
         english = [row for row in localizations if row['attributes']['locale'] == 'en-US']
@@ -82,9 +99,12 @@ def distribute(api, build_id, group_id, notes):
             api.request('POST', '/v1/betaBuildLocalizations', body={'data': {
                 'type': 'betaBuildLocalizations', 'attributes': {'locale': 'en-US', 'whatsNew': notes},
                 'relationships': {'build': {'data': {'type': 'builds', 'id': build_id}}}}})
-    path = f'/v1/betaGroups/{group_id}/relationships/builds'
-    if not includes(api, path, build_id):
-        api.request('POST', path, body={'data': [{'type': 'builds', 'id': build_id}]})
+    for recipient in filter(None, (group_id, internal_group_id)):
+        path = f'/v1/betaGroups/{recipient}/relationships/builds'
+        if not includes(api, path, build_id):
+            api.request('POST', path, body={'data': [{'type': 'builds', 'id': build_id}]})
+            if not includes(api, path, build_id):
+                raise RuntimeError('Apple has not confirmed the TestFlight group assignment. Reconcile this build before retrying.')
     state = api.request('GET', f'/v1/builds/{build_id}/buildBetaDetail')['data']['attributes']
     result = dict(external_state=state['externalBuildState'])
     if state['externalBuildState'] == 'READY_FOR_BETA_SUBMISSION':
@@ -111,14 +131,14 @@ def deliver(args):
     app = api.request('GET', f'/v1/apps/{args.app_id}')['data']
     if app['attributes']['bundleId'] != args.bundle_id:
         raise ValueError('App Store Connect app ' + args.app_id + ' is not ' + args.bundle_id + '.')
-    group = api.request('GET', f'/v1/betaGroups/{args.group_id}')['data']
-    if group['attributes'].get('isInternalGroup'):
-        raise ValueError('The configured TestFlight group is internal; choose the external tester group.')
+    groups = tester_groups(api, args.app_id, args.group_id, args.internal_group.strip(),
+                           external_group_name=args.external_group.strip())
     if builds(api, args.app_id, identity):
         raise ValueError(f"Build {identity['build']} of {identity['version']} is already on App Store Connect. "
                          'Increase the build number and rebuild.')
     notes = args.notes_file.read_text(encoding='utf-8').strip() if args.notes_file else ''
-    record = dict(schema=1, app_id=args.app_id, group=group['attributes']['name'], **identity)
+    group_names = [group['attributes']['name'] for group in groups]
+    record = dict(schema=1, app_id=args.app_id, group=group_names[0], groups=group_names, **identity)
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     attempt.write_text(json.dumps(dict(record, status='unknown')))
     upload(args.ipa, identity, args.app_id, auth)
@@ -126,10 +146,12 @@ def deliver(args):
     build = wait_for_processed_build(api, app_id=args.app_id, number=identity['build'], version=identity['version'],
                                      platform='IOS', timeout=args.wait_minutes * 60, interval=30,
                                      progress=lambda: print('Apple is still processing the build.', flush=True))
-    record.update(build_id=build['id'], **distribute(api, build['id'], args.group_id, notes))
+    internal_id = groups[1]['id'] if len(groups) > 1 else None
+    record.update(build_id=build['id'], **distribute(api, build['id'], args.group_id, notes, internal_group_id=internal_id))
     args.receipt.write_text(json.dumps(dict(record, status='delivered'), indent=2))
     attempt.unlink()
-    print(f"Build {identity['build']} is in TestFlight for {record['group']} ({record['external_state']}).", flush=True)
+    recipients = ' and '.join(group_names)
+    print(f"Build {identity['build']} is in TestFlight for {recipients} ({record['external_state']}).", flush=True)
 
 
 def main(argv=None):
@@ -140,6 +162,8 @@ def main(argv=None):
     parser.add_argument('--app-id', required=True)
     parser.add_argument('--bundle-id', required=True)
     parser.add_argument('--group-id', required=True)
+    parser.add_argument('--external-group', default='', help='Expected name for the external group ID.')
+    parser.add_argument('--internal-group', default='', help='Optional internal group name for this app.')
     parser.add_argument('--notes-file', type=Path)
     parser.add_argument('--receipt', type=Path, required=True)
     parser.add_argument('--wait-minutes', type=int, default=45)

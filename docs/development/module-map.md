@@ -186,7 +186,7 @@ through them.
 | `run_test_results_ui` | Tests view. |
 | `test_tree_ui` | Test tree rows and timing cells. |
 | `workflow_ui` | Workflow browsers; re-exports card and map helpers. |
-| `workflow_cards_ui` | Workflow cards and connectors. |
+| `workflow_cards_ui` | Workflow content, dependency rails and tracing. Card chrome, ports and connector painting use commonUtils `ui.card_graph`. |
 | `workflow_map_ui` | Map viewport. |
 | `workflow_icons` | Platform and service badges. |
 | `grouped_workflow_ui` | Dormant nested card browser; kept intentionally. |

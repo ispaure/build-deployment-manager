@@ -158,7 +158,11 @@ gates, runs each selected build operation once and then the provider steps:
 | `android-device` | `build_manager.device_install`: USB or paired wireless debugging, `adb install -r` | `firebase.package_name` or `google_play.package_name` |
 | `firebase` | pinned CLI from `build_manager.firebase_tools`, then `build_manager.firebase distribute` | `firebase.app_id`, `firebase.group`, `firebase.project_id` |
 | `google-play` | `build_manager.google_play upload` | `google_play.package_name`, `google_play.track`, `auth.google_play_reference` |
-| `testflight` | `build_manager.testflight deliver`: upload, wait for processing, notes, external group | `testflight.app_id`, `testflight.bundle_id`, `testflight.group_id`, `auth.testflight_reference` |
+| `testflight` | `build_manager.testflight deliver` uploads once, waits for processing and assigns to the configured groups | `testflight.app_id`, `testflight.bundle_id`, `testflight.group_id`, optional `testflight.internal_group`, `auth.testflight_reference` |
+
+Declare `testflight.internal_group` under `settings` to show it in Project
+settings → Delivery → TestFlight. Use the exact name of an existing internal
+group for this app. The delivery plan lists both groups when configured.
 
 Uploads run with `provider_interpreter` and the Manager source on `PYTHONPATH`;
 that environment needs `cryptography` for App Store Connect and Google Play.
