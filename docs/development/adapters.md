@@ -432,6 +432,40 @@ observation, inventory errors or readiness failures propagate the original boot
 timeout. Unnamed callers retain their original initial-timeout behavior.
 This portable contract requires separate exact-source native acceptance.
 
+### Simulator ownership ledger
+
+Create project simulators only through `AppleSimulators.create`; never call
+`simctl create` from a project script. `create` reserves a record in the
+Manager's simulator ledger before `simctl create` runs, then adds the returned
+UDID. A record holds the project ID and name, UDID, device name, purpose
+(`disposable` unless the caller passes `purpose=`), device type, runtime and
+creation time. `remove` drops the record only after `simctl delete` succeeds or
+the exact device is already gone. A refused ownership check keeps it.
+
+- If simctl reports a failed create, the record is dropped.
+- If the outcome is uncertain, such as a timeout or an unreadable UDID, the
+  record stays pending under the device name. `remove(udid, name)` releases it.
+- If the ledger cannot be written, `create` raises before simctl runs. A ledger
+  error after a verified delete is only a warning: the device is already gone.
+
+The bridge sets `BUILD_MANAGER_PROJECT_ID` and `BUILD_MANAGER_PROJECT` for adapter
+processes. The executor sets `BUILD_MANAGER_PROJECT` to the plan's project for
+run phases. `AppleSimulators()` reads these by default. Pass `project_id=` or
+`project=` to override them. Callers outside the Manager are recorded as
+unattributed. When an adapter accepts **Adopt disposable simulator…**, the
+bridge records the adopted UDID too. The ledger only records; it never creates,
+boots, erases or deletes a device.
+
+Command projects and agents without a Python bridge use
+[`build-manager simulator`](../user/cli.md#manage-project-ios-simulators)
+(`list`, `create`, `adopt`, `delete`), through `ManagerAPI`. `create` and
+`adopt` need an explicit `--project`. `delete` needs `--confirm`, a ledger
+record and the record's exact name.
+
+The ledger is `simulators/ledger.json` under the host's default application data
+folder, guarded by `simulators/ledger.lock`. Simulators belong to the whole Mac,
+so a different `--registry` shares the same ledger.
+
 ## Boundaries when adding another project
 
 Keep generic execution, subprocess ownership, result/review UI, presets, retained

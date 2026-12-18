@@ -43,6 +43,35 @@ and optional commonUtils treemap use the same disjoint category totals. A
 bounded chart sample cannot supply the inventory total. Actual reclaimed space
 depends on filesystem behavior, including compression, clones and hard links.
 
+## Project disk space and shared locations
+
+The headless `project_space.py` measures the **Disk space…** window. It reads
+folders without following links and never deletes anything. `shared_locations`
+lists what every project on the Mac shares. Each location is measured only:
+
+- iOS simulators, from CoreSimulator's `Devices` folder
+- Android emulators (`~/.android/avd`)
+- Xcode DerivedData and iOS DeviceSupport
+- `~/.gradle`
+- the Manager's own `storage-index.sqlite3`
+
+`simulator_space` reads each device's `device.plist` and the device set's
+`device_set.plist`. It never runs simctl. It sorts devices into three groups:
+
+- **Recorded by projects**: the UDID, or a pending record's name, is in the
+  [simulator ledger](adapters.md#simulator-ownership-ledger).
+- **Xcode default simulators**: the device is in `DefaultDevices`, or paired
+  with one in `DevicePairs`.
+- **Unowned simulators**: everything else. These are always listed in full,
+  never folded into "other items".
+
+If the ledger cannot be read, every non-default simulator shows as unowned and
+the note says why. Each simulator's size is its whole device folder.
+`data/Library/Caches/com.apple.containermanagerd/Dead` is a separate child
+named **Dead app copies**, not counted twice. These copies are left behind when
+an app is reinstalled. Group and simulator notes total them. The window's
+summary line repeats the count and size of unowned simulators.
+
 ## Preview and deletion authority
 
 A cleanup preview binds the selected project and inventory identities, intended

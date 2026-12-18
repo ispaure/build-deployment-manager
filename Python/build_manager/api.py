@@ -4,6 +4,7 @@
 """Headless automation API. Project policy remains in isolated adapter processes."""
 from collections import Counter
 from pathlib import Path
+from uuid import UUID
 from threading import Event
 
 from .digests import digest_scope
@@ -183,6 +184,57 @@ class ManagerAPI:
                        for group, names in selections.items())):
             raise ValueError('Select declared storage groups and direct output names.')
         return self._project(project).call('delete_storage', selections=selections, timeout=600)
+
+    def simulators(self):
+        """The simulator ledger and every simulator's owner; reads plists only, never runs simctl."""
+        from .simulator_ledger import SimulatorLedger, inventory
+        records = SimulatorLedger().records()
+        return dict(records=records, simulators=inventory(records))
+
+    def _simulator_owner(self, project):
+        if not project:
+            raise ValueError('Name the project that owns this simulator with --project.')
+        _, descriptor = self.registry.resolve(self.registry.project_key(project))
+        return descriptor['project_id'], descriptor['name']
+
+    def create_simulator(self, name, device_type, runtime, *, project, purpose=None):
+        """Create a simulator recorded in the ledger for ``project``; return its UDID and owner."""
+        from .apple_simulators import AppleSimulators
+        project_id, label = self._simulator_owner(project)
+        udid = AppleSimulators(project_id=project_id, project=label).create(name, device_type, runtime, purpose=purpose)
+        return dict(udid=udid, name=name, project_id=project_id, project=label)
+
+    def adopt_simulator(self, udid, *, project, purpose='adopted'):
+        """Record an existing unowned simulator as ``project``'s; Xcode defaults and recorded ones are refused."""
+        from .simulator_ledger import SimulatorLedger, inventory
+        project_id, label = self._simulator_owner(project)
+        ledger = SimulatorLedger()
+        rows = [row for row in inventory(ledger.records()) if row['udid'] == str(UUID(udid)).upper()]
+        if not rows:
+            raise ValueError('No simulator with that UDID exists in the default device set.')
+        if rows[0]['owner'] != 'unowned':
+            raise ValueError(f"That simulator is already {rows[0]['owner'].replace('-', ' ')}; it cannot be adopted.")
+        ledger.adopt(rows[0]['udid'], project_id=project_id, project=label, purpose=purpose, name=rows[0]['name'])
+        return dict(udid=rows[0]['udid'], name=rows[0]['name'], project_id=project_id, project=label)
+
+    def delete_simulator(self, udid, *, name, confirmed=False):
+        """Shut down and delete one recorded simulator, then forget its record.
+
+        Only simulators in the ledger can be deleted, and ``name`` must match the
+        device, so Xcode defaults and unrecorded devices are never touched.
+        """
+        from .apple_simulators import AppleSimulators
+        from .simulator_ledger import SimulatorLedger, owner_index
+        if confirmed is not True:
+            raise ValueError('Deleting a simulator erases its apps and data; repeat with --confirm.')
+        udid = str(UUID(udid)).upper()
+        by_udid, _ = owner_index(SimulatorLedger().records())
+        if udid not in by_udid:
+            raise ValueError('Only simulators recorded in the ledger can be deleted here; adopt it first.')
+        if by_udid[udid].get('name') != name:
+            raise ValueError('The name does not match the recorded simulator; refusing to delete.')
+        AppleSimulators().remove(udid, name)
+        return dict(udid=udid, name=name, status='deleted')
 
     def history(self, project=None, limit=20):
         """List up to ``limit`` (1-100) recent saved runs, newest first."""

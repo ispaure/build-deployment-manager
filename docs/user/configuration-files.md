@@ -14,6 +14,7 @@ data folder is `~/Library/Application Support/BuildDeploymentManager` on macOS,
 | `configuration/projects/index.json` | Stable registration IDs and current selection. |
 | `configuration/shared-settings.json` | Named account references, project bindings and machine settings. |
 | `appearance.json` | Manager text size. |
+| `simulators/ledger.json` | Simulators projects created or adopted through the Manager, under the host's default application data folder. The disk-space view uses it to find unowned simulators. |
 | `resources/test-workers.json` | Local worker ceilings under the host's default application data folder, shared even with other registries. |
 
 Use **Project settings…** for validated project edits. Use **Manager settings…

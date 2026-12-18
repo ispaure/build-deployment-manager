@@ -205,6 +205,7 @@ class Executor:
         self.compact_events = event is not None and event_format == 'compact'
         self.resource_directory = resource_directory
         self.evidence_directory = evidence_directory
+        self.project = None
 
     def run(self, plan, output, *, confirmed=False, resume=False, approvals=(), reconcile=None, engine_review=None, retry_failed=True,
             preset=None):
@@ -217,6 +218,8 @@ class Executor:
         from .models import Plan
         from .workflows import EXTERNAL
         plan = Plan.from_data(plan.data())
+        # Phases inherit the project name so Manager helpers can label what they create.
+        self.project = plan.project
         if not resume and not retry_failed:
             raise ValueError('Retaining failed phases requires resuming an existing run.')
         requires_confirmation = plan.effect in EXTERNAL or plan.settings.get('authorize_deliveries_at_start') is True
@@ -501,6 +504,9 @@ class Executor:
         emit(opening)
         started = time.monotonic()
         environment = phase_environment(phase)
+        if self.project:
+            from .simulator_ledger import PROJECT_ENVIRONMENT
+            environment.setdefault(PROJECT_ENVIRONMENT, self.project)
         secrets = [environment.get(name) for name in secret_environment]
         redact = Redactor(secrets)
         report_redactor = Redactor(secrets)

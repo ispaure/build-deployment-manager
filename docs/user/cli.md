@@ -140,6 +140,29 @@ beside the workload result. A maintenance warning has its own outcome. Use
 [command scratch retention](../development/project-integration.md#command-scratch-retention)
 for the command-project policy.
 
+## Manage project iOS simulators
+
+Create a simulator for a project with this command instead of
+`xcrun simctl create`. The command records the simulator as the project's, and
+the **Disk space…** window lists any simulator without a record as unowned.
+Reuse an Xcode default simulator when you need no special device.
+
+| Task | Command |
+| --- | --- |
+| List the ledger and every simulator's owner | `simulator list` |
+| Create a recorded simulator | `simulator create NAME --device-type TYPE --runtime RUNTIME --project PROJECT [--purpose TEXT]` |
+| Record an existing unowned simulator as a project's | `simulator adopt UDID --project PROJECT [--purpose TEXT]` |
+| Shut down and delete a recorded simulator | `simulator delete UDID --name NAME --confirm` |
+
+`simulator list` reads CoreSimulator's files and does not run simctl. Each
+simulator's owner is `recorded`, `xcode-default` or `unowned`. Adopting refuses
+Xcode defaults and simulators that already have a record.
+
+`delete` erases the simulator's apps and data, which cannot be undone. It deletes
+only simulators in the ledger, and NAME must match the record. Take the device
+type and runtime identifiers from `xcrun simctl list devicetypes` and
+`xcrun simctl list runtimes`.
+
 ## Scaffold and check a project
 
 Use [Command projects](../development/project-integration.md#command-projects)
