@@ -22,7 +22,7 @@ from .profiles import load_profile, save_json
 
 PROJECT_ID_ENVIRONMENT = 'BUILD_MANAGER_PROJECT_ID'
 PROJECT_ENVIRONMENT = 'BUILD_MANAGER_PROJECT'
-FIELDS = ('project_id', 'project', 'udid', 'name', 'purpose', 'created', 'device_type', 'runtime')
+FIELDS = ('project_id', 'project', 'udid', 'name', 'purpose', 'created', 'device_type', 'runtime', 'pool')
 _LOCK_WAIT = 30
 
 
@@ -137,16 +137,20 @@ class SimulatorLedger:
             save_json(self.path, dict(schema=1, values=dict(records=rows)))
             return result
 
-    def reserve(self, name, *, project_id=None, project=None, purpose=None, device_type=None, runtime=None):
+    def reserve(self, name, *, project_id=None, project=None, purpose=None, device_type=None, runtime=None,
+                pool=None):
         """Record an intended create before simctl runs; return the record ID.
 
         A pending record (no UDID yet) still marks its name as owned, so a
         create that timed out after allocating the device is not called unowned.
+        ``pool`` names a shared-pool slot (see ``simulator_pool``).
         """
         row = dict(project_id=_text(project_id), project=_text(project), udid=None, name=_text(name),
                    purpose=_text(purpose or 'disposable'), device_type=_text(device_type),
                    runtime=_text(runtime),
                    created=datetime.now(timezone.utc).isoformat(timespec='seconds'))
+        if pool is not None:
+            row['pool'] = _text(pool, limit=400)
         if not row['name']:
             raise ValueError('A simulator record needs the device name.')
         key = uuid4().hex

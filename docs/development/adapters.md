@@ -460,13 +460,85 @@ boots, erases or deletes a device.
 
 Command projects and agents without a Python bridge use
 [`build-manager simulator`](../user/cli.md#manage-project-ios-simulators)
-(`list`, `create`, `adopt`, `delete`), through `ManagerAPI`. `create` and
+(`list`, `lease`, `create`, `adopt`, `delete`), through `ManagerAPI`. `create` and
 `adopt` need an explicit `--project`. `delete` needs `--confirm`, a ledger
 record and the record's exact name.
 
 The ledger is `simulators/ledger.json` under the host's default application data
 folder, guarded by `simulators/ledger.lock`. Simulators belong to the whole Mac,
 so a different `--registry` shares the same ledger.
+
+### Shared simulator leases
+
+Tests that need a simulator of some device type and runtime, but no state of
+their own, borrow one from the Manager instead of creating a disposable device
+per run:
+
+```python
+from build_manager.apple_simulators import AppleSimulators
+
+with AppleSimulators().lease(family='iphone') as lease:   # or device_type=, runtime=
+    run_tests(lease.udid)
+```
+
+Project tooling on its own interpreter does not import the Manager. It asks the
+running Manager's command instead. Every phase the executor runs gets
+`BUILD_MANAGER_CLI`, the `build-manager` launcher beside the Manager's
+interpreter, unless the phase sets it itself:
+
+```sh
+"$BUILD_MANAGER_CLI" simulator lease --family ipad --purpose "XCTests" -- \
+    xcodebuild test -destination "platform=iOS Simulator,id={udid}" ...
+```
+
+Tooling that needs the device for a stretch of its own code holds the lease
+instead: `simulator lease --hold` prints the lease as one JSON line (`udid`,
+`name`, `device_type`, `runtime`, `erased`) and keeps it until its stdin reaches
+end of file. Start it with a pipe for stdin, read the line, use the device, then
+close the pipe and wait for the command to exit. If the borrower dies, the pipe
+closes and the Manager still resets the device.
+
+By hand, set `BUILD_MANAGER_CLI` to the Manager checkout's
+`.venv/bin/build-manager`. Tooling without it should say so and stop, rather
+than fall back to Xcode's default simulators. Projects that run against a
+pinned Manager snapshot reach the running Manager this way too, because the
+snapshot can predate leases.
+
+`simulator_pool.SimulatorPool` keeps up to `capacity` simulators per
+(device type, runtime) profile. The default capacity is the Manager's
+per-platform [test worker](project-integration.md) limit, so a phase that
+reserved N workers can hold N leases without waiting. Each slot is one
+simulator named like `Shared · iPhone 17 · iOS 27.3 · 1`, recorded in the
+ledger for `Shared simulators` with a `pool` field. It is created on first use
+and reused afterwards. If it was deleted outside the Manager, its record is
+released and a new one created.
+
+- A slot is held by an exclusive lock under `simulators/pool/`, which the OS
+  releases when the process dies. A lease file beside it names the project,
+  purpose, PID and start time; `simulator list` shows it as `active` or
+  `interrupted`.
+- A lease boots the device and yields a `Lease` with `udid`, `name`,
+  `device_type`, `runtime`, `slot`, `erased` and `environment()`. It waits up to
+  `timeout` seconds for a free slot and raises `TimeoutError` after that.
+- Leaving the block, even through an exception, uninstalls every app in the
+  device, resets its keychain and shuts it down. It erases instead when
+  left-over app copies reach 1 GiB. Only a successful reset removes the lease
+  file.
+- The next lease erases the device first when a lease file remains (a killed
+  run or a failed reset) or when the device was not shut down.
+- A `fresh=True` lease is erased before and after. Use it for tests that change
+  device-wide settings, such as appearance, content size or a Duo pose, so the
+  next borrower does not inherit them.
+- Without a device type, `family` (`iphone`, `ipad`, `duo`) picks the newest
+  plain model the runtime supports. Without a runtime, the newest available iOS
+  runtime that supports the device type is used. Pin a runtime when the project
+  pins one, so leases share devices instead of each project landing elsewhere.
+- `simulator delete` refuses a shared simulator while a lease holds it.
+
+Keep project-created simulators (`create`) for devices whose state must
+survive between runs, such as one a person reviews by hand. Never install
+project apps on Xcode's default simulators: nothing resets them, and they show
+in Bulk clean up as Xcode defaults to erase.
 
 ## Boundaries when adding another project
 

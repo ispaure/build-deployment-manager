@@ -92,11 +92,27 @@ def copy_artifact(source, destination):
     shutil.copyfile(source, destination)
 
 
+MANAGER_CLI_ENVIRONMENT = 'BUILD_MANAGER_CLI'
+
+
+def manager_cli(executable=None):
+    """The running Manager's ``build-manager`` launcher, beside its interpreter, or None."""
+    launcher = Path(executable or sys.executable).with_name('build-manager.exe' if os.name == 'nt' else 'build-manager')
+    return str(launcher) if launcher.is_file() else None
+
+
 def phase_environment(phase):
-    """The child environment: the host's, minus worker reservations, plus the phase's own."""
+    """The child environment: the host's, minus worker reservations, plus the phase's own.
+
+    ``BUILD_MANAGER_CLI`` names the running Manager's command, so project tooling
+    can ask it for services, such as ``simulator lease``, without importing it.
+    """
     from .test_workers import ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED
     environment = {key: value for key, value in os.environ.items()
                    if key not in {ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED}}
+    cli = manager_cli()
+    if cli:
+        environment[MANAGER_CLI_ENVIRONMENT] = cli
     environment.update(phase.environment)
     # Logs and structured progress are decoded as UTF-8. Redirected Python
     # output otherwise defaults to the Windows code page and loses Unicode.

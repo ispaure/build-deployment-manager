@@ -146,17 +146,39 @@ for the command-project policy.
 
 ## Manage project iOS simulators
 
-Create a simulator for a project with this command instead of
-`xcrun simctl create`. The command records the simulator as the project's, and
-the **Disk space…** window lists any simulator without a record as unowned.
-Reuse an Xcode default simulator when you need no special device.
+Run a test on a shared simulator the Manager lends instead of creating one per
+run. `simulator lease` picks or creates the simulator, boots it, runs the
+command, then uninstalls what the command installed, resets the keychain and
+shuts it down. Projects share these simulators, so they stay few and small.
+Create a simulator for a project only when it must keep its state between
+runs, such as one a person reviews by hand; never use `xcrun simctl create`, and
+don't install project apps on Xcode's default simulators.
 
 | Task | Command |
 | --- | --- |
-| List the ledger and every simulator's owner | `simulator list` |
+| Run a command on a shared simulator | `simulator lease [--family iphone\|ipad\|duo] [--device-type TYPE] [--runtime RUNTIME] [--fresh] [--project PROJECT] -- COMMAND…` |
+| Hold a shared simulator until stdin closes | `simulator lease --hold [--family …] [--device-type TYPE] [--runtime RUNTIME] [--fresh]` |
+| List the ledger, every simulator's owner and the active leases | `simulator list` |
 | Create a recorded simulator | `simulator create NAME --device-type TYPE --runtime RUNTIME --project PROJECT [--purpose TEXT]` |
 | Record an existing unowned simulator as a project's | `simulator adopt UDID --project PROJECT [--purpose TEXT]` |
 | Shut down and delete a recorded simulator | `simulator delete UDID --name NAME --confirm` |
+
+The leased command gets the device in `BUILD_MANAGER_SIMULATOR_UDID`, and
+`{udid}` in any argument becomes the UDID. `--family` picks the newest plain
+model, such as iPhone 17 or iPad (A16), on the newest available iOS runtime;
+pass `--runtime` when a project pins one. `--fresh` erases the simulator before
+the command and again after it, for tests that change device settings.
+`--hold` takes no command: it prints the lease as one JSON line and keeps it
+until its standard input closes, for tooling that uses the device from its own
+process.
+When every shared simulator of that profile is busy, the lease waits up to
+`--timeout` seconds (30 minutes by default). The command's exit code is the
+lease's exit code.
+
+Commands the Manager runs find it in `BUILD_MANAGER_CLI`, so project test
+scripts call `"$BUILD_MANAGER_CLI" simulator lease … -- …` without knowing where
+the Manager is installed. When you run such a script by hand, set
+`BUILD_MANAGER_CLI` to this checkout's `.venv/bin/build-manager`.
 
 `simulator list` reads CoreSimulator's files and does not run simctl. Each
 simulator's owner is `recorded`, `xcode-default` or `unowned`. Adopting refuses

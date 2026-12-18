@@ -5,7 +5,9 @@
 
 Every create is recorded in the Manager's simulator ledger before ``simctl
 create`` runs and forgotten after a verified delete, so project-made devices
-never pile up unseen (see ``simulator_ledger``).
+never pile up unseen (see ``simulator_ledger``). Tests that need any simulator
+of a profile should ``lease`` a shared one instead of creating their own (see
+``simulator_pool``).
 """
 import json
 import os
@@ -63,6 +65,17 @@ class AppleSimulators:
             self._ledger = SimulatorLedger()
         return self._ledger
 
+    def lease(self, device_type=None, runtime=None, **options):
+        """Borrow a booted shared simulator; see ``simulator_pool.SimulatorPool.lease``.
+
+        Use it as ``with AppleSimulators().lease(family='iphone') as lease:``;
+        ``lease.udid`` is the device. The Manager resets it afterwards.
+        """
+        from .simulator_pool import SimulatorPool
+        pool_options = {name: options.pop(name) for name in ('directory', 'devices_root', 'capacity')
+                        if name in options}
+        return SimulatorPool(self, **pool_options).lease(device_type, runtime, **options)
+
     def invoke(self, *arguments, timeout=60):
         result = self.runner(['xcrun', 'simctl', *arguments], env=self.environment,
                              capture_output=True, text=True, timeout=timeout)
@@ -83,15 +96,16 @@ class AppleSimulators:
     def devices(self, *, timeout=60):
         return json.loads(self.invoke('list', 'devices', '--json', timeout=timeout))
 
-    def create(self, name, device_type, runtime, *, purpose=None):
+    def create(self, name, device_type, runtime, *, purpose=None, project_id=None, project=None, pool=None):
         """Create a device and return its UDID, recording it in the ledger first.
 
         The record is reserved before simctl runs. If simctl reports failure the
         record is dropped; if the outcome is uncertain (a timeout or unreadable
         UDID) the pending record keeps the name owned until ``remove``.
+        project_id/project override this client's owner, as the shared pool does.
         """
-        key = self.ledger.reserve(name, project_id=self.project_id, project=self.project, purpose=purpose,
-                                  device_type=device_type, runtime=runtime)
+        key = self.ledger.reserve(name, project_id=project_id or self.project_id, project=project or self.project,
+                                  purpose=purpose, device_type=device_type, runtime=runtime, pool=pool)
         try:
             device = self.invoke('create', name, device_type, runtime)
         except RuntimeError:

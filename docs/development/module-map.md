@@ -119,6 +119,7 @@ through them.
 | `apple_devices` | CoreDevice commands. |
 | `apple_simulators` | Simulator lifecycle. |
 | `simulator_ledger` | Records of simulators projects created or adopted. |
+| `simulator_pool` | Shared simulators the Manager lends to tests, one lease per slot, reset after each lease. |
 | `android_emulators` | Disposable Android emulator lifecycle. |
 | `android_runner` | One supervised emulator session. |
 | `app_store_connect` | App Store Connect signing and HTTP transport. |

@@ -407,6 +407,21 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'schema'):
                 load_profile(path)
 
+    def test_phases_are_told_the_running_managers_command(self):
+        from unittest import mock
+        from build_manager import executor
+        with TemporaryDirectory() as folder:
+            python = Path(folder) / 'python'
+            self.assertIsNone(executor.manager_cli(python))
+            launcher = Path(folder) / ('build-manager.exe' if os.name == 'nt' else 'build-manager')
+            launcher.write_text('')
+            self.assertEqual(executor.manager_cli(python), str(launcher))
+            with mock.patch.object(executor.sys, 'executable', str(python)):
+                environment = executor.phase_environment(Phase('one', ('true',), '.'))
+                self.assertEqual(environment['BUILD_MANAGER_CLI'], str(launcher))
+                pinned = executor.phase_environment(Phase('two', ('true',), '.', environment={'BUILD_MANAGER_CLI': 'own'}))
+                self.assertEqual(pinned['BUILD_MANAGER_CLI'], 'own')
+
     def test_secret_values_cannot_be_written_into_serialized_phase_environment(self):
         with self.assertRaisesRegex(ValueError,'inherited'):
             Plan('Fixture','test',{},(Phase('example',('python','--version'),'.',

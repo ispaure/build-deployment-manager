@@ -169,6 +169,21 @@ def parser_for_cli():
     adopt_simulator.add_argument('udid')
     adopt_simulator.add_argument('--project', required=True, help='Owning project ID, name or checkout path')
     adopt_simulator.add_argument('--purpose', default='adopted', help='Why it exists, shown in the ledger')
+    lease_simulator = simulator_actions.add_parser(
+        'lease', help='Run a command on a shared simulator the Manager lends, then reset it')
+    lease_simulator.add_argument('--project', help='Project ID, name or checkout path the lease is for '
+                                 '(default: BUILD_MANAGER_PROJECT_ID)')
+    lease_simulator.add_argument('--device-type', help='simctl device type (default: the newest plain model of --family)')
+    lease_simulator.add_argument('--runtime', help='simctl runtime (default: the newest available iOS runtime)')
+    lease_simulator.add_argument('--family', choices=('iphone', 'ipad', 'duo'), default='iphone')
+    lease_simulator.add_argument('--fresh', action='store_true',
+                                 help='Erase the simulator before the command runs and after it ends')
+    lease_simulator.add_argument('--hold', action='store_true',
+                                 help='Without a command: print the lease as one JSON line, hold it until stdin closes')
+    lease_simulator.add_argument('--purpose', help='Why the lease is held, shown in simulator list')
+    lease_simulator.add_argument('--timeout', type=float, help='Seconds to wait for a free shared simulator (default 1800)')
+    lease_simulator.add_argument('lease_command', nargs=argparse.REMAINDER, metavar='-- COMMAND',
+                                 help='The command; {udid} in an argument becomes the device UDID')
     delete_simulator = simulator_actions.add_parser('delete', help='Shut down and delete a recorded simulator and its data')
     delete_simulator.add_argument('udid')
     delete_simulator.add_argument('--name', required=True, help='The device name, which must match its record')
@@ -309,6 +324,10 @@ def execute(args, api):
             return api.create_simulator(args.name, args.device_type, args.runtime, project=args.project, purpose=args.purpose)
         if action == 'adopt':
             return api.adopt_simulator(args.udid, project=args.project, purpose=args.purpose)
+        if action == 'lease':
+            return api.lease_simulator(args.lease_command, project=args.project, device_type=args.device_type,
+                                       runtime=args.runtime, family=args.family, fresh=args.fresh,
+                                       purpose=args.purpose, timeout=args.timeout, hold=args.hold)
         return api.delete_simulator(args.udid, name=args.name, confirmed=args.confirm)
     if command == 'set-version':
         return api.set_app_version(args.value, args.project)
@@ -473,6 +492,8 @@ def main(argv=None):
                 if command in ('run', 'resume', 'start') else 1 if command == 'check-project' and status == 'failed' else 0)
         if command == 'tooling':
             code = 0 if result['ready'] else 1
+        if command == 'simulator' and 'exit_code' in result:
+            code = result['exit_code']
         # Existing registration/planning fields stay at the top level.
         emit(dict(result, cli_schema=API_VERSION, command=command, ok=code == 0))
         return code

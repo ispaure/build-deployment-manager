@@ -58,7 +58,7 @@ links, heading links and examples resolve.
 | Suites, progress or evidence | `test_example_project.py`, `test_test_route.py`, `test_test_manifest.py`, `test_test_results.py`, `test_test_progress.py`, `test_event_stream.py` |
 | CLI, reviewed delivery or provider actions | `test_cli.py`, `test_journeys.py`, `test_start_uploads.py`, `test_retained_delivery.py`, `test_device_retry.py`, `test_provider_transports.py` |
 | Storage, holds or older results | `test_storage_inventory.py`, `test_storage_cleanup.py`, `test_command_storage.py`, `test_storage_ui.py`, `test_history_roots.py` |
-| Host, guest or device transport | `test_hosts.py`, `test_guest_workload.py`, `test_parallels.py`, `test_windows_guest.py`, `test_android_emulators.py`, `test_apple_simulators.py`, `test_simulator_ledger.py` |
+| Host, guest or device transport | `test_hosts.py`, `test_guest_workload.py`, `test_parallels.py`, `test_windows_guest.py`, `test_android_emulators.py`, `test_apple_simulators.py`, `test_simulator_ledger.py`, `test_simulator_pool.py` |
 
 Choose tests for the actual changed behavior. For lifecycle changes, cover
 cancellation and any late completion after a selection changes or a window

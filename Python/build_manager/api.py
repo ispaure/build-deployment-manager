@@ -186,10 +186,54 @@ class ManagerAPI:
         return self._project(project).call('delete_storage', selections=selections, timeout=600)
 
     def simulators(self):
-        """The simulator ledger and every simulator's owner; reads plists only, never runs simctl."""
+        """The simulator ledger, every simulator's owner and the shared pool's leases; never runs simctl."""
         from .simulator_ledger import SimulatorLedger, inventory
+        from .simulator_pool import pool_status
         records = SimulatorLedger().records()
-        return dict(records=records, simulators=inventory(records))
+        return dict(records=records, simulators=inventory(records), leases=pool_status())
+
+    def lease_simulator(self, command, *, project=None, device_type=None, runtime=None, family='iphone',
+                        fresh=False, purpose=None, timeout=None, hold=False, stdin=None, stdout=None):
+        """Run ``command`` on a shared simulator the Manager lends, then reset the simulator.
+
+        The command gets the device in BUILD_MANAGER_SIMULATOR_UDID (and _NAME,
+        _DEVICE_TYPE, _RUNTIME) and wherever an argument contains ``{udid}``.
+        With ``hold`` and no command, the lease is written to ``stdout`` as one JSON
+        line and held until ``stdin`` reaches end of file, so a borrower that keeps
+        the pipe open uses the device in its own process; its exit closes the pipe.
+        Without ``project`` the lease is attributed from BUILD_MANAGER_PROJECT_ID.
+        """
+        import os
+        import subprocess
+        import sys
+        from .apple_simulators import AppleSimulators
+        from .simulator_pool import DEFAULT_TIMEOUT
+        import json
+        command = list(command)
+        if command[:1] == ['--']:
+            command = command[1:]
+        if hold and command:
+            raise ValueError('Either hold the lease or name a command, not both.')
+        if not command and not hold:
+            raise ValueError('Name the command to run on the leased simulator after --, or pass --hold.')
+        project_id, label = self._simulator_owner(project) if project else (None, None)
+        client = AppleSimulators(project_id=project_id, project=label)
+        with client.lease(device_type, runtime, family=family, fresh=fresh, purpose=purpose,
+                          timeout=DEFAULT_TIMEOUT if timeout is None else timeout,
+                          wait=lambda message: print(message, file=sys.stderr, flush=True)) as lease:
+            if hold:
+                output = stdout or sys.stdout
+                output.write(json.dumps(dict(udid=lease.udid, name=lease.name, device_type=lease.device_type,
+                                             runtime=lease.runtime, erased=lease.erased)) + '\n')
+                output.flush()
+                for _ in stdin or sys.stdin:  # anything written is ignored; end of file releases
+                    pass
+                code = 0
+            else:
+                argv = [part.replace('{udid}', lease.udid) for part in command]
+                code = subprocess.run(argv, env=dict(os.environ, **lease.environment()), check=False).returncode
+        return dict(status='passed' if code == 0 else 'failed', exit_code=code, udid=lease.udid, name=lease.name,
+                    device_type=lease.device_type, runtime=lease.runtime, erased=lease.erased)
 
     def _simulator_owner(self, project):
         if not project:
@@ -233,6 +277,9 @@ class ManagerAPI:
             raise ValueError('Only simulators recorded in the ledger can be deleted here; adopt it first.')
         if by_udid[udid].get('name') != name:
             raise ValueError('The name does not match the recorded simulator; refusing to delete.')
+        from .simulator_pool import pool_status
+        if any(row.get('udid') == record['udid'] and row['state'] == 'active' for row in pool_status()):
+            raise ValueError('That shared simulator is lent to a running test; delete it once the lease ends.')
         AppleSimulators().remove(udid, name)
         return dict(udid=udid, name=name, status='deleted')
 
