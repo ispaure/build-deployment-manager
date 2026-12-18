@@ -31,6 +31,11 @@ connected iPhone or iPad is missing from the profile, or the profile lacks the
 iCloud container, `build_values` lets Xcode's automatic signing register the
 device and regenerate its own profile (`refresh`), then resolves again. That
 needs an Apple account signed in to Xcode › Settings › Accounts.
+
+Current Xcode cannot see iPhones and iPads on iOS 16 and older, so it cannot
+register them. Those connected by USB (see legacy_ios) are still checked
+against the profile; one missing from it is reported with the Apple Developer
+page where it is added once by hand, after which a refresh covers it.
 """
 import datetime
 import json
@@ -303,8 +308,11 @@ def save(descriptor, path, changes, resets=()):
         save_json(path, dict(schema=1, values=saved))
 
 
-def connected_devices():
-    """UDIDs of the physical iPhones and iPads connected to this Mac now (cable or network)."""
+def connected_devices(legacy=None):
+    """UDIDs of the physical iPhones and iPads connected to this Mac now (cable or network).
+
+    `legacy` is the already-read list of USB devices on iOS 16 and older, if any.
+    """
     if sys.platform != 'darwin':
         return []
     with tempfile.TemporaryDirectory() as directory:
@@ -322,7 +330,28 @@ def connected_devices():
                 and connection.get('pairingState') == 'paired' and connection.get('tunnelState') == 'connected'
                 and hardware.get('udid')):
             found.append(hardware['udid'])
-    return found
+    legacy = legacy_devices() if legacy is None else legacy
+    return found + [udid for udid in legacy if udid not in found]
+
+
+DEVICES_PAGE = 'https://developer.apple.com/account/resources/devices/add'
+
+
+def legacy_devices():
+    """UDIDs of USB-connected devices on iOS 16 and older, which Xcode can no longer register itself."""
+    from . import legacy_ios
+    try:
+        return [row['UniqueDeviceID'] for row in legacy_ios.devices() if legacy_ios.is_legacy(row)]
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return []
+
+
+def unregistered(resolved, devices, profiles):
+    """The devices among `devices` that the resolved profile does not cover."""
+    row = next((row for row in profiles if row['uuid'] == resolved['profile']), None)
+    if not row or row['all_devices']:
+        return []
+    return [udid for udid in devices if udid.replace('-', '').upper() not in row.get('udids', [])]
 
 
 SEED_PROJECT = """// !$*UTF8*$!
@@ -415,7 +444,8 @@ def build_values(descriptor, path):
     values, _ = saved_values(declared, path)
     resolved = resolve(declared, values)
     if values['apple.team'] and values['apple.profile'] == AUTOMATIC:
-        devices = connected_devices()
+        legacy = legacy_devices()
+        devices = connected_devices(legacy)
         wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
         wanted = tuple(resolved['entitlements'])
         reason = needs_refresh(dict(declared, icloud=wants_icloud, entitlements=wanted), resolved, devices,
@@ -429,6 +459,9 @@ def build_values(descriptor, path):
             resolved = resolve(declared, values)
             if problem and not resolved['problems']:
                 resolved['problems'].append(problem)
+        for udid in unregistered(resolved, legacy, installed_profiles()):
+            resolved['problems'].append('Xcode cannot register device ' + udid + ' (iOS 16 or older). Add it once at '
+                                        + DEVICES_PAGE + ', then build again so the profile is refreshed.')
     return {key: resolved[key] for key in ('team', 'bundle_id', 'profile', 'icloud_container', 'entitlements',
                                            'problems')}
 

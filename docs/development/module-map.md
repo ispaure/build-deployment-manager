@@ -118,6 +118,10 @@ through them.
 | `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`. |
 | `device_retry` | Reviewed device reinstallation. |
 | `apple_devices` | CoreDevice commands. |
+| `legacy_ios` | iPhones and iPads on iOS 16 and older, which CoreDevice cannot reach: listing, installing and copying into an app's Documents over USB through the external pymobiledevice3 tool. |
+| `apple_signing` | Apple development signing settings, profile resolution and Xcode-driven profile refresh. |
+| `apple_resign` | Signs an unsigned iOS app on the host with the project's resolved development profile and certificate, for apps built elsewhere. |
+| `mac_guest` | The macOS build machine: owns, creates and recreates a Parallels macOS guest with an older Xcode (receipt, restore image, Xcode archive), reaches it by SSH, builds there unsigned and, with `build-ios`, signs and checks iOS apps on the host. |
 | `apple_simulators` | Simulator lifecycle. |
 | `simulator_ledger` | Records of simulators projects created or adopted. |
 | `simulator_pool` | Shared simulators the Manager lends to tests, one lease per slot, reset after each lease. |

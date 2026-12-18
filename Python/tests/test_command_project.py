@@ -48,6 +48,19 @@ class CommandProjectTests(unittest.TestCase):
         self.assertEqual(bridge.settings_view(), {})
         self.assertEqual(probe_adapter(self.registry)['stage'], 'adapter_loaded')
 
+    def test_steps_can_name_the_manager_interpreter_and_source(self):
+        path = self.create()
+        data = json.loads(path.read_text())
+        row = data['commands']['operations']['Check'][0]
+        row['argv'] = ['{manager_python}', '-B', '-m', 'build_manager.apple_resign', '--help']
+        row['environment'] = {'PYTHONPATH': '{manager}'}
+        path.write_text(json.dumps(data))
+        phase = self.bridge().make_plan('Check', 'host', 'Local').phases[0]
+        manager = Path(__file__).resolve().parents[1]
+        self.assertEqual(phase.argv[0], sys.executable)
+        self.assertEqual(phase.environment['PYTHONPATH'], str(manager))
+        self.assertTrue((manager / 'build_manager' / 'apple_resign.py').is_file())
+
     def test_declared_settings_show_in_project_settings_and_reach_commands(self):
         path = self.create()
         data = json.loads(path.read_text())

@@ -106,6 +106,28 @@ class RefreshTests(unittest.TestCase):
 
     def setUp(self):
         apple_signing._refreshed.clear()
+        legacy = mock.patch.object(apple_signing, 'legacy_devices', return_value=[])
+        legacy.start()
+        self.addCleanup(legacy.stop)
+
+    def test_an_old_device_missing_from_the_profile_is_explained_with_the_page_to_add_it(self):
+        ipad = '6f2b0c1d9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c'
+        covered = dict(APP_CLOUD, udids=[self.PHONE.replace('-', '')])
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'legacy_devices', return_value=[ipad]), \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[covered]), \
+                mock.patch.object(apple_signing, 'connected_devices', side_effect=lambda legacy=None: [self.PHONE, *legacy]), \
+                mock.patch.object(apple_signing, 'refresh', return_value='') as refresh:
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001'})
+            values = apple_signing.build_values(DESCRIPTOR, path)
+            refresh.assert_called_once_with(APP, 'TEAM000001', CONTAINER, [self.PHONE, ipad], entitlements=())
+            self.assertEqual(len(values['problems']), 1)
+            self.assertIn(ipad, values['problems'][0])
+            self.assertIn(apple_signing.DEVICES_PAGE, values['problems'][0])
+            covered['udids'].append(ipad.upper())
+            apple_signing._refreshed.clear()
+            self.assertEqual(apple_signing.build_values(DESCRIPTOR, path)['problems'], [])
 
     def test_refresh_is_needed_for_an_uncovered_device_or_a_missing_container(self):
         declared = apple_signing.spec(DESCRIPTOR)

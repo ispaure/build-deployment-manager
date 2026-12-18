@@ -10,6 +10,10 @@ Planned device steps run this module with ``python -m build_manager.device_insta
     ready android --device SERIAL
     install android --device SERIAL --package app.apk --receipt r.json [--package-name ID]
 
+iOS 17 and later go through Xcode's CoreDevice (devicectl). Older iPhones and
+iPads, which CoreDevice cannot manage, go through pymobiledevice3 over USB
+(see legacy_ios); the receipt records which transport installed the app.
+
 The project builds and signs the package; this module only checks that the
 package suits the device, installs those exact bytes without uninstalling,
 re-signing or downgrading, and reads the installed identity back. An attempt
@@ -70,10 +74,45 @@ def ios_match(devices, device):
     return matches[0] if matches else None
 
 
-def ios_ready(device):
-    row = ios_match(ios_devices(), device)
+def legacy_ready(device):
+    """The lockdown summary of a USB device on iOS 16 or older, or None when it is not connected."""
+    from . import legacy_ios
+    try:
+        row = legacy_ios.match(legacy_ios.devices(), device)
+    except legacy_ios.ToolMissing:
+        return None
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise DeviceUnavailable('The USB device service is unavailable: ' + str(error)) from error
+    return row if row and legacy_ios.is_legacy(row) else None
+
+
+def ios_transport(device):
+    """('coredevice', devicectl row) or ('legacy', lockdown summary) for a reachable device."""
+    from . import legacy_ios
+    try:
+        row = ios_match(ios_devices(), device)
+    except DeviceUnavailable:
+        row = None
+    connection = (row or {}).get('connectionProperties') or {}
+    if row is not None and connection.get('tunnelState') != 'unavailable':
+        return 'coredevice', ios_ready(device, row)
+    legacy = legacy_ready(device)
+    if legacy is not None:
+        return 'legacy', legacy
+    try:
+        legacy_ios.tool()
+    except legacy_ios.ToolMissing:
+        raise DeviceUnavailable('Waiting for the paired iOS device ' + device + '. If it runs iOS 16 or older, '
+                                'install pymobiledevice3 (uv tool install pymobiledevice3) and connect it by USB.')
+    raise DeviceUnavailable('Waiting for the paired iOS device ' + device +
+                            ' (iOS 16 and older: connect it by USB, unlock it and trust this Mac).')
+
+
+def ios_ready(device, row=None):
     if row is None:
-        raise DeviceUnavailable('Waiting for the paired iOS device ' + device + '.')
+        transport, row = ios_transport(device)
+        if transport == 'legacy':
+            return row
     connection = row.get('connectionProperties') or {}
     if connection.get('tunnelState') not in (None, 'connected', 'disconnected'):
         raise DeviceUnavailable('Waiting for the iOS device connection: ' + device + '.')
@@ -128,7 +167,10 @@ def ios_identity(app, device, bundle_id=None):
     return identity
 
 
-def ios_installed(device, bundle_id):
+def ios_installed(device, bundle_id, transport='coredevice'):
+    if transport == 'legacy':
+        from . import legacy_ios
+        return legacy_ios.installed(device, bundle_id)
     from .apple_devices import device_json
     apps = device_json(['device', 'info', 'apps', '--device', device]).get('apps')
     if not isinstance(apps, list):
@@ -139,13 +181,23 @@ def ios_installed(device, bundle_id):
 
 def ios_install(device, package, bundle_id=None):
     from .apple_devices import device_json
-    ios_ready(device)
+    transport, row = ios_transport(device)
     with TemporaryDirectory(prefix='build-manager-install-') as directory:
         app = extract_app(package, directory)
         expected = ios_identity(app, device, bundle_id)
-        yield dict(platform='ios', **expected)
-        device_json(['device', 'install', 'app', '--device', device, str(app)], timeout=600)
-    installed = ios_installed(device, expected['bundleIdentifier'])
+        if transport == 'legacy':
+            minimum = plistlib.loads((app / 'Info.plist').read_bytes()).get('MinimumOSVersion', '0')
+            from .legacy_ios import major
+            if major(minimum) > major(row.get('ProductVersion')):
+                raise ValueError('The app needs iOS ' + minimum + '; ' + device + ' runs iOS ' +
+                                 str(row.get('ProductVersion')) + '.')
+        yield dict(platform='ios', transport=transport, **expected)
+        if transport == 'legacy':
+            from . import legacy_ios
+            legacy_ios.install(device, app)
+        else:
+            device_json(['device', 'install', 'app', '--device', device, str(app)], timeout=600)
+    installed = ios_installed(device, expected['bundleIdentifier'], transport)
     if installed is None or any(installed.get(key) != value for key, value in expected.items()):
         raise RuntimeError('The installed app differs from the prepared package; installation is unverified.')
     yield dict(installed={key: installed[key] for key in expected})
@@ -246,6 +298,9 @@ def android_install(device, package, package_name=None):
 # Only for devices whose catalog entry says "open after install = yes".
 
 def ios_open(device, bundle_id):
+    transport, _ = ios_transport(device)
+    if transport == 'legacy':
+        raise RuntimeError('apps cannot be opened from the Mac on iOS 16 and older; open it on the device')
     from .apple_devices import device_json
     device_json(['device', 'process', 'launch', '--device', device, bundle_id], timeout=60)
 

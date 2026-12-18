@@ -60,6 +60,45 @@ Commands must create their declared outputs. Dependencies name preceding steps.
 and environment values. `{project}` allows an explicit project interpreter path,
 for example `{project}/.venv/bin/python`; commands should read application inputs
 from `{source}`. This is trusted executable configuration, not a sandbox.
+`{manager_python}` and `{manager}` are the Manager's own interpreter and source
+root, for steps that call its helpers with `"PYTHONPATH": "{manager}"`, such as
+[builds with an older Xcode](#builds-with-an-older-xcode).
+
+### Builds with an older Xcode
+
+An app that must run on iOS 12 to 16 needs Xcode 15.4, which only runs in the Manager's
+macOS build machine ([setup](../user/legacy-ios.md)). Declare one Build operation whose
+command step calls `mac_guest build-ios`. It copies `--source` into the guest and builds
+`--scheme` there, unsigned, for iOS devices. Then it signs the app on the host with the
+project's Apple signing settings (the step receives them in `BUILD_MANAGER_SETTINGS`),
+checks it, and writes the facts it checked as JSON:
+
+```json
+{"id": "build-ios-12", "argv": ["{manager_python}", "-B", "-m", "build_manager.mac_guest", "build-ios",
+  "--source", "{source}", "--project", "App/App.xcodeproj", "--scheme", "App",
+  "--output", "{output}/App.zip", "--minimum-ios", "12.0", "--bundle-id", "com.example.app",
+  "--info", "{output}/build-info.json"],
+ "env": {"PYTHONPATH": "{manager}"}, "timeout": 5400,
+ "artifacts": ["App.zip", "build-info.json"]}
+```
+
+- `--project` is the `.xcodeproj` or `.xcworkspace`, relative to `--source`. Xcode 15.4
+  opens projects up to format 56 (Xcode 14), so a project that uses folder-synchronized
+  groups (format 77) needs its own older project file.
+- `--configuration` defaults to Release. `--cache` names the guest's derived data and
+  defaults to the scheme. One source folder per cache keeps later builds incremental, and
+  builds of one cache take turns.
+- The build fails unless the app has `--bundle-id`, asks for exactly `--minimum-ios`, is
+  built for arm64 and passes `codesign --verify`. Arguments after `--` go to xcodebuild;
+  signing and derived-data arguments are refused.
+- A project that must prepare its source first, such as converting pictures, runs its own
+  script that prepares a folder and calls `build-ios` on it.
+- Deliver the zip to the **iPhone / iPad** destination (`ios-device`) as usual. Devices on
+  iOS 16 and earlier are reached over USB (`legacy_ios`), and `legacy_ios push` copies
+  files into the app's Documents.
+
+`mac_guest build` is the lower-level step behind it. It builds any xcodebuild arguments
+in the guest and returns one product from the derived data.
 
 Only declared ordinary source files/directories are copied. Links, traversal,
 `.git`, `.venv`, `__pycache__` and `test-results` inside those inputs are rejected.

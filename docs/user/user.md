@@ -29,6 +29,7 @@ or **Prepare and deliver** to select destinations and review their prerequisites
 | Set up Google Play internal testing for Android testers | [Google Play setup](google-play-setup.md) |
 | Edit shared device lists or back up Manager settings | [Configuration files](configuration-files.md) |
 | Prepare a dedicated Fedora or Windows guest | [Test machines](virtual-machines.md) |
+| Build for and install on iPhones and iPads on iOS 16 or earlier | [Older iPhones and iPads](legacy-ios.md) |
 | Look up a term such as hold, gate or receipt | [Glossary](glossary.md) |
 
 [Documentation home](../docs.md)

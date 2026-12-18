@@ -37,6 +37,13 @@ restore the dedicated interactive sign-in if it is missing. A new sign-in can
 require a restart of that owned guest. Use the account you configured for a
 manually installed guest.
 
+## macOS build machine
+
+The Manager also owns a macOS 14 guest with Xcode 15.4, for apps that must still run on
+iOS 12 to 16. It is set up and recreated from the terminal with
+`python -m build_manager.mac_guest setup`; its receipt is `VM/macos.json`. See
+[older iPhones and iPads](legacy-ios.md).
+
 ## Inspect from the terminal
 
 Use the Manager interpreter and the exact checkout path.

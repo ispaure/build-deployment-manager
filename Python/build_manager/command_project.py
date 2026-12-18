@@ -6,9 +6,12 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import shutil
+import sys
 from uuid import uuid4
 
 from .models import Phase, Plan
+
+MANAGER_SOURCE = Path(__file__).resolve().parents[1]
 
 
 def relative(value):
@@ -173,7 +176,11 @@ def prepare_workspace(root, descriptor, output_root, cancelled=lambda: False):
 def command_phases(root, descriptor, operation, snapshot, artifact_directory, environment):
     """Expand one declared operation's steps against a captured snapshot."""
     def expand(text):
-        return text.replace('{source}', str(snapshot)).replace('{output}', str(artifact_directory)).replace('{project}', str(root))
+        # {manager} and {manager_python} let a step run the Manager's own helpers
+        # (python -m build_manager.mac_guest, apple_resign, legacy_ios) with PYTHONPATH={manager}.
+        return (text.replace('{source}', str(snapshot)).replace('{output}', str(artifact_directory))
+                .replace('{project}', str(root)).replace('{manager_python}', sys.executable)
+                .replace('{manager}', str(MANAGER_SOURCE)))
     phases = []
     for row in descriptor['commands']['operations'][operation]:
         cwd = snapshot / row.get('cwd', '.')
