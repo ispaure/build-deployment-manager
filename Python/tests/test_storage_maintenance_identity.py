@@ -1,7 +1,7 @@
 # Copyright (c) 2026 ispaure
 # SPDX-License-Identifier: MIT
 
-"""Maintenance requires both explicit recorded identity and the current original adapter."""
+"""Maintenance requires a trusted registration and a plan made by its current adapter."""
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -22,11 +22,11 @@ class StorageMaintenanceIdentityTests(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
 
-    def test_stale_registration_requires_explicit_review_and_trust_without_calling_adapter(self):
+    def test_descriptor_edit_after_trust_keeps_maintenance_for_plans_of_the_current_adapter(self):
+        # Runs accept descriptor edits after trust; cleanup after those runs must too.
         self.row['descriptor'] = 'b' * 64
-        with self.assertRaisesRegex(ValueError, 'build-manager inspect registration-id.*build-manager trust registration-id'):
-            self.api.storage_maintenance(self.plan)
-        self.bridge.call.assert_not_called()
+        self.assertEqual(self.api.storage_maintenance(self.plan), dict(status='passed'))
+        self.bridge.call.assert_called_once_with('storage_maintenance', timeout=600)
         self.api.registry.trust.assert_not_called()
         self.assertEqual(self.row['descriptor'], 'b' * 64)
 

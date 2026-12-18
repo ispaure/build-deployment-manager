@@ -3,6 +3,7 @@
 
 """Bounded workflow orchestration, dependency gates and owned process cleanup."""
 from contextlib import ExitStack, suppress
+import ctypes
 import errno
 import json
 import os
@@ -11,6 +12,7 @@ from queue import Empty, Queue
 import signal
 import shutil
 import subprocess
+import sys
 from threading import Event, Thread
 from uuid import uuid4
 import time
@@ -75,6 +77,19 @@ def _stop_posix_group(process, grace):
     # open. Always retire the owned process group, even after parent exit.
     with suppress(ProcessLookupError):
         signal_group(process.pid, signal.SIGKILL)
+
+
+def copy_artifact(source, destination):
+    """Clone on APFS so a retained package copy shares its blocks; otherwise copy the bytes.
+
+    A clone is copy-on-write: later changes to the original never reach the retained copy.
+    """
+    if sys.platform == 'darwin':
+        with suppress(AttributeError, OSError):
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.clonefile(os.fsencode(source), os.fsencode(destination), 0) == 0:
+                return
+    shutil.copyfile(source, destination)
 
 
 def phase_environment(phase):
@@ -457,7 +472,7 @@ class Executor:
             if row['status'] != 'passed' and kind not in ('junit', 'json'):
                 continue
             destination = directory / f'{phase.id}-{index}{source.suffix}'
-            shutil.copyfile(source, destination)
+            copy_artifact(source, destination)
             cancelled = self.cancelled.is_set if not phase.always else lambda: False
             row['artifacts'].append(dict(path=str(destination), original_path=str(source.resolve()), kind=kind,
                                          sha256=file_sha256(destination, cancelled=cancelled)))

@@ -218,6 +218,10 @@ class ProjectBridge:
             descriptor['project_id'], descriptor.get('account_fields', {}))
         request = dict(schema=1, action=action, values=values, account_defaults=account_defaults,
             settings_profile=str(self.registry.path.parent / row['name'] / 'profile.json'))
+        if preparing and 'apple_signing' in descriptor:
+            from .apple_signing import build_values
+            # The project's builder signs with these and verifies the result itself.
+            request['apple_signing'] = build_values(descriptor, request['settings_profile'])
         from .registry import project_tools_directory
         request['tools_directory'] = str(project_tools_directory(descriptor['project_id']))
         if preparing and 'results_layout' in row:
@@ -391,8 +395,14 @@ class ProjectBridge:
 
     def load_settings(self, *, cancelled=lambda: False, timeout=30):
         """Return the adapter's settings rows plus read-only rows for unimplemented distribution."""
+        from .apple_signing import rows as apple_rows
         from .providers import unimplemented_distribution_rows
-        return dict(self.call('settings', cancelled=cancelled, timeout=timeout), **unimplemented_distribution_rows(self.platforms))
+        return dict(self.call('settings', cancelled=cancelled, timeout=timeout), **unimplemented_distribution_rows(self.platforms),
+                    **apple_rows(self.descriptor, self.settings_profile_path()))
+
+    def settings_profile_path(self):
+        """The project's private settings file, shared by adapters and Manager-owned sections."""
+        return self.registry.path.parent / self.row['name'] / 'profile.json'
 
     def save_settings(self, values, *, resets=(), cancelled=lambda: False):
         """Validate changes and resets against the declared settings, then ask the adapter to save.
@@ -406,6 +416,15 @@ class ProjectBridge:
         rows = self.load_settings(cancelled=cancelled)
         validate_settings_changes(rows, values, self.root)
         validate_settings_resets(rows, values, resets)
+        # The Manager owns the Apple signing section; the adapter never sees it.
+        from .apple_signing import PREFIX, save as save_apple
+        apple = {name: value for name, value in values.items() if name.startswith(PREFIX)}
+        apple_resets = [name for name in resets if name.startswith(PREFIX)]
+        values = {name: value for name, value in values.items() if name not in apple}
+        resets = [name for name in resets if name not in apple_resets]
+        save_apple(self.descriptor, self.settings_profile_path(), apple, apple_resets)
+        if not values and not resets and (apple or apple_resets):
+            return {}
         request = {'changes': values}
         if resets:
             request['resets'] = list(resets)

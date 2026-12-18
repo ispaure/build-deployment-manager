@@ -189,6 +189,51 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertTrue((newest / 'source/build/example/scratch').is_file())
         self.assertTrue((newest_output / 'artifacts/compile-0.zip').is_file())
 
+    def test_device_delivery_receipts_do_not_block_retention(self):
+        # Install receipts live in the workspace's receipts/ folder, beside its artifacts.
+        # Delivered runs must still enroll and compact instead of failing their sweep.
+        fake = Path(self.temp.name) / 'fake-manager/build_manager'
+        fake.mkdir(parents=True)
+        (fake / '__init__.py').write_text('')
+        (fake / 'device_install.py').write_text(
+            "import sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+            "if args[0] == 'install':\n"
+            "    receipt = Path(args[args.index('--receipt') + 1])\n"
+            "    receipt.parent.mkdir(exist_ok=True)\n"
+            "    receipt.write_text('{\"status\": \"installed\"}')\n")
+        (self.root / 'build-tests.json').write_text(json.dumps(dict(schema=1, suites=[
+            dict(id='unit', groups=['host'], directory='tests')])))
+        self.data['commands']['source'] = ['build-tests.json']
+        self.data.update(test_route=dict(
+            group='host', runner=['-m', 'build_manager.reporting', '--start', '{directory}', '--pattern', 'test_*.py'],
+            report_args=['--suite', '{suite}', '--output', '{junit}'], interpreters={'project': '@manager'}))
+        self.data.update(journey=dict(destinations={'phones': dict(
+            provider='ios-device', build='Build', artifact='product.zip', bundle_id='org.example.app')}))
+        self.data['presets']['deliver'] = dict(goal='deliver', selected_platforms=[],
+                                               selected_destinations=['phones'])
+        self.data['command_storage'].update(keep_completed=1, max_completed_bytes=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        devices = 'devices.ios=' + json.dumps(['00008160-001E79182260000A'])
+        runs = []
+        with patch('build_manager.command_journey.MANAGER_SOURCE', fake.parent):
+            for number in range(2):
+                output = self.root / 'tmp/test-results' / f'deliver-{number}'
+                self.cli('start', '--project', self.key, '--preset', 'deliver', '--run-value', devices,
+                         '--output', output, '--confirm')
+                maintenance = json.loads((output / 'storage-maintenance.json').read_text())
+                self.assertEqual(maintenance['status'], 'passed', maintenance)
+                runs.append((Path(json.loads((output / 'plan.json').read_text())['workspace']), output))
+        (old, old_output), (newest, _) = runs
+        self.assertIn(str(old / 'artifacts'), maintenance['removed'])
+        self.assertFalse((old_output / 'artifacts').exists())
+        self.assertTrue((old / 'receipts').is_dir())
+        self.assertTrue((newest / 'artifacts/product.zip').is_file())
+        # The journey enrolls the scratch of the build operation it ran.
+        receipt = json.loads((newest.parent / ('.' + newest.name + '.command-storage.json')).read_text())
+        self.assertEqual(receipt['operations'], ['Build'])
+        self.assertEqual(set(receipt['directories']), {'source/build/example', 'mobile-project-123'})
+
     def test_completed_retention_respects_pins_and_keeps_the_configured_count(self):
         self.data['command_storage'].update(keep_completed=2)
         self.descriptor.write_text(json.dumps(self.data))

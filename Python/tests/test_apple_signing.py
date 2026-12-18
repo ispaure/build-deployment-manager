@@ -1,0 +1,185 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""Apple signing section: declaration, automatic profile choice, iCloud, private storage, build values."""
+import datetime
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+from build_manager import apple_signing
+from build_manager.command_settings import ENVIRONMENT, environment
+
+UTC = datetime.timezone.utc
+FUTURE, PAST = datetime.datetime(2099, 1, 1, tzinfo=UTC), datetime.datetime(2000, 1, 1, tzinfo=UTC)
+APP = 'io.example.game'
+CONTAINER = 'iCloud.' + APP
+DESCRIPTOR = dict(apple_signing=dict(bundle_id=APP, icloud=True))
+
+
+def profile(uuid, app_id, expires=FUTURE, containers=(), name=''):
+    return dict(uuid=uuid, name=name or uuid, app_id=app_id, expires=expires, containers=list(containers),
+                cloudkit=bool(containers), devices=1, all_devices=False)
+
+
+WILD = profile('11111111-1111-1111-1111-111111111111', 'TEAM000001.*')
+APP_CLOUD = profile('22222222-2222-2222-2222-222222222222', 'TEAM000001.' + APP, containers=[CONTAINER])
+OLD = profile('33333333-3333-3333-3333-333333333333', 'TEAM000001.' + APP, PAST, [CONTAINER])
+OTHER = profile('44444444-4444-4444-4444-444444444444', 'OTHERTEAM1.' + APP, containers=[CONTAINER])
+
+
+def resolve(values, profiles):
+    declared = apple_signing.spec(DESCRIPTOR)
+    return apple_signing.resolve(declared, dict({'apple.team': 'TEAM000001'}, **values), profiles)
+
+
+class DeclarationTests(unittest.TestCase):
+    def test_container_defaults_to_one_per_app(self):
+        self.assertEqual(apple_signing.spec(DESCRIPTOR)['container'], CONTAINER)
+        custom = apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, icloud_container='iCloud.shared')))
+        self.assertEqual(custom['container'], 'iCloud.shared')
+        self.assertIsNone(apple_signing.spec({}))
+
+    def test_rejects_malformed_declarations(self):
+        for bad in (dict(), dict(bundle_id=APP, extra=1), dict(bundle_id='bad id'),
+                    dict(bundle_id=APP, icloud='yes'), dict(bundle_id=APP, icloud_container='cloud.x')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                apple_signing.spec(dict(apple_signing=bad))
+
+
+class ResolutionTests(unittest.TestCase):
+    def test_automatic_prefers_the_app_profile_over_the_wildcard(self):
+        result = resolve({}, [WILD, APP_CLOUD, OLD, OTHER])
+        self.assertEqual((result['profile'], result['icloud_container'], result['problems']),
+                         (APP_CLOUD['uuid'], CONTAINER, []))
+
+    def test_pinning_the_wildcard_when_xcode_will_not_use_it_is_reported(self):
+        result = resolve({'apple.profile': WILD['uuid']}, [WILD, APP_CLOUD])
+        self.assertIn(APP_CLOUD['uuid'], ' '.join(result['problems']))
+
+    def test_missing_container_is_reported_and_icloud_stays_off(self):
+        result = resolve({}, [WILD])
+        self.assertEqual(result['icloud_container'], '')
+        self.assertIn(CONTAINER, ' '.join(result['problems']))
+        self.assertEqual(resolve({'apple.icloud': False}, [WILD])['problems'], [])
+
+    def test_missing_team_expired_and_foreign_profiles(self):
+        self.assertTrue(resolve({'apple.team': ''}, [APP_CLOUD])['problems'])
+        self.assertEqual(resolve({}, [OLD, OTHER])['profile'], '')
+        self.assertTrue(resolve({'apple.profile': OLD['uuid']}, [OLD])['problems'])
+
+
+class StorageTests(unittest.TestCase):
+    def test_saves_beside_project_values_and_reaches_command_builds(self):
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[WILD, APP_CLOUD]), \
+                mock.patch.object(apple_signing, 'connected_devices', return_value=[]):
+            path = Path(directory) / 'profile.json'
+            path.write_text(json.dumps(dict(schema=1, values={'ios.team': 'kept'})))
+            apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001'})
+            self.assertEqual(json.loads(path.read_text())['values'], {'ios.team': 'kept', 'apple.team': 'TEAM000001'})
+            rows = apple_signing.rows(DESCRIPTOR, path)
+            self.assertEqual(rows['apple.profile']['choices'], ['automatic', APP_CLOUD['uuid'], WILD['uuid']])
+            self.assertIn(CONTAINER, rows['apple.status']['value'])
+            settings = json.loads(environment(dict(DESCRIPTOR), path)[ENVIRONMENT])
+            self.assertEqual((settings['apple.profile'], settings['apple.icloud_container']),
+                             (APP_CLOUD['uuid'], CONTAINER))
+            apple_signing.save(DESCRIPTOR, path, {'apple.icloud': True}, ['apple.team'])
+            self.assertEqual(json.loads(path.read_text())['values'], {'ios.team': 'kept'})
+
+    def test_rejects_unknown_fields_and_malformed_values(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'profile.json'
+            for changes in ({'apple.other': 'x'}, {'apple.team': 'short'}, {'apple.profile': 'not-a-uuid'},
+                            {'apple.icloud': 'yes'}):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    apple_signing.save(DESCRIPTOR, path, changes)
+            with self.assertRaises(ValueError):
+                apple_signing.save({}, path, {'apple.team': 'TEAM000001'})
+
+
+
+class RefreshTests(unittest.TestCase):
+    DUO, PHONE = '00008160-001E79182260000A', '00008130-001C30122612001C'
+
+    def setUp(self):
+        apple_signing._refreshed.clear()
+
+    def test_refresh_is_needed_for_an_uncovered_device_or_a_missing_container(self):
+        declared = apple_signing.spec(DESCRIPTOR)
+        covered = dict(APP_CLOUD, udids=[self.DUO.replace('-', '')])
+        resolved = resolve({}, [covered])
+        self.assertEqual(apple_signing.needs_refresh(declared, resolved, [self.DUO], [covered]), '')
+        self.assertEqual(apple_signing.needs_refresh(declared, resolved, [self.DUO, self.PHONE], [covered]), 'devices')
+        everyone = dict(covered, all_devices=True)
+        self.assertEqual(apple_signing.needs_refresh(declared, resolved, [self.PHONE], [everyone]), '')
+        bare = dict(APP_CLOUD, containers=[], cloudkit=False, udids=[self.DUO.replace('-', '')])
+        self.assertEqual(apple_signing.needs_refresh(declared, resolve({}, [bare]), [self.DUO], [bare]), 'icloud')
+        self.assertEqual(apple_signing.needs_refresh(declared, resolve({}, []), [], []), 'missing')
+
+    def test_a_new_device_refreshes_once_and_a_failure_is_reported_then_not_retried_at_once(self):
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[APP_CLOUD]), \
+                mock.patch.object(apple_signing, 'connected_devices', return_value=[self.PHONE]), \
+                mock.patch.object(apple_signing, 'refresh', return_value='Sign in to Xcode.') as refresh:
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001'})
+            first = apple_signing.build_values(DESCRIPTOR, path)
+            refresh.assert_called_once_with(APP, 'TEAM000001', CONTAINER, [self.PHONE], entitlements=())
+            self.assertEqual(first['problems'], ['Sign in to Xcode.'])
+            apple_signing.build_values(DESCRIPTOR, path)
+            refresh.assert_called_once()
+
+    def test_declared_capabilities_must_be_in_the_profile(self):
+        wide = 'com.apple.developer.kernel.extended-virtual-addressing'
+        descriptor = dict(apple_signing=dict(bundle_id=APP, icloud=True, entitlements=[wide]))
+        declared = apple_signing.spec(descriptor)
+        self.assertEqual(declared['entitlements'], (wide,))
+        plain = dict(APP_CLOUD, udids=[], flags=[])
+        resolved = apple_signing.resolve(declared, {'apple.team': 'TEAM000001'}, [plain])
+        self.assertIn(wide, resolved['problems'][0])
+        self.assertEqual(apple_signing.needs_refresh(declared, resolved, [], [plain]), 'capabilities')
+        able = dict(plain, flags=[wide])
+        resolved = apple_signing.resolve(declared, {'apple.team': 'TEAM000001'}, [able])
+        self.assertEqual((resolved['problems'], apple_signing.needs_refresh(declared, resolved, [], [able])), ([], ''))
+        with self.assertRaises(ValueError):
+            apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, entitlements=['get-task-allow'])))
+
+    def test_capabilities_are_project_switches_defaulted_by_the_declaration(self):
+        wide = 'com.apple.developer.kernel.extended-virtual-addressing'
+        more = 'com.apple.developer.kernel.increased-memory-limit'
+        other = 'com.apple.developer.game-center'
+        descriptor = dict(apple_signing=dict(bundle_id=APP, icloud=True, entitlements=[wide, other]))
+        able = dict(APP_CLOUD, udids=[], flags=[wide, more, other])
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[able]), \
+                mock.patch.object(apple_signing, 'connected_devices', return_value=[]):
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(descriptor, path, {'apple.team': 'TEAM000001'})
+            rows = apple_signing.rows(descriptor, path)
+            self.assertEqual((rows['apple.extended_addressing']['value'], rows['apple.increased_memory']['value']),
+                             (True, False))
+            self.assertEqual(rows['apple.extended_addressing']['section'], apple_signing.SECTION)
+            self.assertEqual(apple_signing.build_values(descriptor, path)['entitlements'], [wide, other])
+            apple_signing.save(descriptor, path, {'apple.extended_addressing': False, 'apple.increased_memory': True})
+            self.assertEqual(apple_signing.build_values(descriptor, path)['entitlements'], [more, other])
+            settings = json.loads(environment(dict(descriptor), path)[ENVIRONMENT])
+            self.assertEqual(settings['apple.entitlements'], [more, other])
+            with self.assertRaises(ValueError):
+                apple_signing.save(descriptor, path, {'apple.increased_memory': 'yes'})
+
+    def test_a_pinned_profile_is_never_refreshed(self):
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[APP_CLOUD]), \
+                mock.patch.object(apple_signing, 'connected_devices', return_value=[self.PHONE]), \
+                mock.patch.object(apple_signing, 'refresh') as refresh:
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001', 'apple.profile': APP_CLOUD['uuid']})
+            apple_signing.build_values(DESCRIPTOR, path)
+            refresh.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

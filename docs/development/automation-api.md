@@ -52,7 +52,7 @@ the existing Registry for registration/selection changes. Facade methods:
 | `cancel_run(output, *, expected_identity, confirmed=False, expected_attempt=None)` | Request cooperative cancellation of a run; the outcome stays in its saved result |
 | `storage_inventory(project=None)` | Adapter-declared generated outputs, including active and pinned holds |
 | `delete_storage(selections, *, project=None, confirmed=False)` | Delete reviewed `{group: [direct output name, ...]}` selections; requires confirmation |
-| `storage_maintenance(plan, *, output=None)` | Run the originating adapter's declared maintenance policy, only while its trusted identity is unchanged |
+| `storage_maintenance(plan, *, output=None)` | Run the declared maintenance policy of a trusted registration, only for a plan made by its current adapter. Descriptor edits after trust are accepted, as for runs |
 
 The module-level `read_storage_maintenance(output)` reads the separate storage
 maintenance result saved for a run directory.

@@ -31,6 +31,19 @@ class ExecutionTests(unittest.TestCase):
     def run_plan(self, plan, **options):
         return Executor(**options).run(plan, self.root / 'result')
 
+    def test_retained_artifact_copy_is_independent_of_its_original(self):
+        from build_manager.executor import copy_artifact
+        with TemporaryDirectory() as folder:
+            source, copy = Path(folder) / 'app.zip', Path(folder) / 'copy.zip'
+            source.write_bytes(b'package')
+            copy_artifact(source, copy)
+            source.write_bytes(b'rebuilt')
+            self.assertEqual(copy.read_bytes(), b'package')
+            copy.unlink()
+            copy.write_bytes(b'stale attempt')
+            copy_artifact(source, copy)  # A retried phase replaces its earlier copy.
+            self.assertEqual(copy.read_bytes(), b'rebuilt')
+
     def test_second_project_runs_without_importing_logistics_or_cloud_credentials(self):
         plan = self.plan(self.phase('hello', 'print("second project completed")'))
         plan.save(self.root / 'plan.json')

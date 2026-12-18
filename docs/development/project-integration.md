@@ -213,6 +213,11 @@ An eligible sweep verifies the exact saved plan, a passed result for every
 step, the original artifacts and their hashed retained copies. It acquires the
 supervisor, workspace, and retention locks before removing generated trees.
 
+A delivery journey workspace enrolls the declared directories of each build
+operation it ran, named by its destinations, and counts as its own operation.
+Its install and upload receipts in `receipts/` are run evidence, like test-route
+reports, and do not block retention.
+
 The default policy keeps three completed workspaces with enrolled scratch per
 operation and requires at least one day since last use. The triggering run
 is always kept. Pins, active leases, workflow holds, foreign runs, changed
@@ -229,6 +234,9 @@ for removed paths and protected candidates skipped during the sweep.
 The reviewed storage dialog and the confirmed `storage --delete` command can remove
 eligible command scratch. The owner checks the saved run, artifacts and leases
 again before removing the reviewed directories.
+
+On APFS the run folder's copy of each artifact is a clone of the original, so a
+retained package does not take its size twice. Storage review still reports both.
 
 Set `keep_completed` to retain only the latest successful command payloads per
 operation. Older runs keep their plans, reports and logs. Their captured
@@ -293,6 +301,62 @@ the current schema, remove only the specified checkout keys, and commit
 the merged result together. Repeated removal of an absent key is safe. Keep
 tracked, guarded, credential and signing settings outside this contract.
 Adapters without reset metadata keep the existing request shape.
+
+### Apple signing and iCloud
+
+Any iOS project, adapter or command, can use the Manager's shared **Apple
+signing** section instead of its own team and profile fields. Declare it at
+the top level of `build-project.json`:
+
+```json
+"apple_signing": {"bundle_id": "com.example.game", "icloud": true}
+```
+
+`icloud` adds an **iCloud saves** switch. The container is
+`iCloud.<bundle_id>`, one per app, unless `icloud_container` names another.
+The section has the team ID, the development profile and a read-only status
+row. **Automatic**, the default profile, picks the installed, unexpired
+profile that Xcode's automatic signing will use: one made for the exact app ID
+before a team wildcard (`TEAM.*`). This matters for iCloud because a wildcard
+profile has no iCloud container. The status row reports a missing team, a
+missing or expired profile, a pinned wildcard that Xcode would not use, and a
+profile without the container. The Manager keeps these `apple.*` values in the
+project's private `profile.json`, beside the project's own values, and never
+sends them to an adapter's `save_settings`.
+
+With **Automatic**, a new test device needs no visit to the Apple Developer
+site. Before a build receives its values, the Manager checks the connected
+iPhones and iPads (`devicectl`). If one is missing from the profile, or the
+profile lacks the iCloud container, the Manager builds a one-file app with
+automatic signing, `-allowProvisioningUpdates` and
+`-allowProvisioningDeviceRegistration`. Xcode then registers each device,
+enables the container on the App ID and installs a fresh "iOS Team
+Provisioning Profile". A failed refresh, for example with no account in
+Xcode › Settings › Accounts, becomes one of the `problems`, and is not retried
+for 10 minutes. A pinned profile is never refreshed. Run the same refresh by
+hand with `python -m build_manager.apple_signing BUNDLE_ID TEAM --icloud
+--refresh`.
+
+The section also has a switch for each capability in `CAPABILITIES`:
+**Extended Virtual Addressing** and **Increased Memory Limit** so far. Turn on
+Extended Virtual Addressing when the app reserves guest or emulator memory at a
+fixed high address. Without it, iOS refuses that reservation on some iPhones.
+`"entitlements": [...]` in the declaration sets the switches' defaults, and
+names that have no switch are always requested. The Manager's profile refresh
+asks Xcode for every capability that is on, and Xcode adds it to the App ID
+and the profile.
+
+Builds receive the resolved values: `team`, `bundle_id`, `profile` (the UUID,
+or empty when none is usable), `icloud_container` (empty when off or
+unavailable), `entitlements` (the capabilities that are on, which the project
+adds to its signed entitlements) and `problems`. Adapter projects get them as `apple_signing` in
+`plan`, `journey_plan`, `verification` and `retained_delivery_plan` requests.
+Command projects get them as `apple.team`, `apple.profile`, `apple.entitlements`,
+`apple.icloud_container` and `apple.problems` in `BUILD_MANAGER_SETTINGS`. The
+project still signs, enables iCloud in its app, and verifies the signed
+entitlements itself; refuse a device build while `problems` is not empty.
+Check a checkout outside the Manager with
+`python -m build_manager.apple_signing BUNDLE_ID TEAM --icloud`.
 
 ## Shared guest execution
 

@@ -143,7 +143,7 @@ class ManagerAPI:
         return retire_project_run(self._project(project), run_name, confirmed=confirmed)
 
     def storage_maintenance(self, plan, *, output=None):
-        """Invoke only a still-trusted originating adapter's declared policy."""
+        """Invoke the declared policy of a trusted registration whose current adapter made this plan."""
         from .bridge import ProjectBridge
         if not plan.adapter:
             return dict(status='unavailable')
@@ -157,8 +157,9 @@ class ManagerAPI:
                 raise ValueError('Storage maintenance requires the original trusted adapter identity. '
                     'The current adapter differs from this saved plan; review the original checkout '
                     'or prepare a fresh plan. Refreshing registration cannot authorize a changed adapter for an old plan.')
-            if (row.get('trusted') is not True or row['descriptor'] != plan.adapter.get('descriptor_sha256')
-                    or row['project_id'] != plan.adapter.get('project_id')):
+            # Trust covers later descriptor edits, as it does for runs. The check above
+            # still binds this plan to the adapter that is current now.
+            if row.get('trusted') is not True or row['project_id'] != plan.adapter.get('project_id'):
                 raise ValueError('Storage maintenance requires the original trusted adapter identity. '
                     'The saved registration differs from the current adapter. Review it with '
                     f'build-manager inspect {key}; if it matches the original plan, explicitly record it with '

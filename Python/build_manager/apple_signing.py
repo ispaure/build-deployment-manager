@@ -1,0 +1,461 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""Apple development signing and iCloud settings that any project can opt into.
+
+A project declares, in build-project.json::
+
+    "apple_signing": {"bundle_id": "com.example.game", "icloud": true}
+
+`icloud_container` may override the container, which otherwise is
+`iCloud.<bundle_id>`: one container per app, so each app's saves stay apart.
+`entitlements` lists boolean capabilities the app needs, such as
+`com.apple.developer.kernel.extended-virtual-addressing`. Those in
+CAPABILITIES are switches in the Apple signing section, and the declaration
+only sets their defaults; any other name is always requested.
+
+The Manager then shows an "Apple signing" section in Project settings, keeps
+its values (`apple.*`) in the project's private settings file, and works out
+which installed development profile Xcode's automatic signing will use. Builds
+receive the result: bridge projects as `apple_signing` in each request, command
+projects as `apple.*` keys in BUILD_MANAGER_SETTINGS. Projects still own their
+builders and verify the signed app themselves.
+
+⚠️ Automatic signing prefers a profile made for the exact app ID over a team
+wildcard (`TEAM.*`). A wildcard has no iCloud container, so pinning it builds
+an app without iCloud. Automatic choice avoids that; a pinned profile that
+Xcode would not use is reported in the status row.
+
+Adding a test device needs no visit to the Apple Developer site. When a
+connected iPhone or iPad is missing from the profile, or the profile lacks the
+iCloud container, `build_values` lets Xcode's automatic signing register the
+device and regenerate its own profile (`refresh`), then resolves again. That
+needs an Apple account signed in to Xcode › Settings › Accounts.
+"""
+import datetime
+import json
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+PREFIX = 'apple.'
+SECTION = 'Apple signing'
+AUTOMATIC = 'automatic'
+FIELDS = {'bundle_id', 'icloud', 'icloud_container', 'entitlements'}
+ENTITLEMENT = re.compile(r'com\.apple\.developer\.[a-z0-9.-]+')
+BUNDLE = re.compile(r'[A-Za-z0-9][A-Za-z0-9.-]{0,154}')
+TEAM = re.compile(r'[A-Z0-9]{10}')
+UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+PROFILE_DIRECTORIES = ('Library/Developer/Xcode/UserData/Provisioning Profiles',
+                       'Library/MobileDevice/Provisioning Profiles')
+CONTAINERS = 'com.apple.developer.icloud-container-identifiers'
+SERVICES = 'com.apple.developer.icloud-services'
+# Capabilities a project can switch on or off in its Apple signing settings.
+CAPABILITIES = {
+    'com.apple.developer.kernel.extended-virtual-addressing': (
+        'apple.extended_addressing', 'Extended Virtual Addressing',
+        'Lets the app map memory above the normal iOS address limit. Needed when the app reserves '
+        'guest or emulator memory at a fixed high address; without it that reservation fails on '
+        'some iPhones.'),
+    'com.apple.developer.kernel.increased-memory-limit': (
+        'apple.increased_memory', 'Increased Memory Limit',
+        'Asks iOS for a higher memory limit before the app is terminated for using too much memory.'),
+}
+_cache = {}
+_refreshed = {}
+REFRESH_RETRY = 600  # seconds before retrying a refresh that failed
+
+
+def spec(descriptor):
+    """Return the validated `apple_signing` declaration, or None when the project has none."""
+    declared = descriptor.get('apple_signing')
+    if declared is None:
+        return None
+    if not isinstance(declared, dict) or set(declared) - FIELDS or 'bundle_id' not in declared:
+        raise ValueError('apple_signing declares bundle_id, and optionally icloud, icloud_container and entitlements.')
+    if not isinstance(declared['bundle_id'], str) or not BUNDLE.fullmatch(declared['bundle_id']):
+        raise ValueError('apple_signing.bundle_id must be a bundle identifier.')
+    if type(declared.get('icloud', False)) is not bool:
+        raise ValueError('apple_signing.icloud must be true or false.')
+    container = declared.get('icloud_container', 'iCloud.' + declared['bundle_id'])
+    if not isinstance(container, str) or not re.fullmatch(r'iCloud\.' + BUNDLE.pattern, container):
+        raise ValueError('apple_signing.icloud_container must start with iCloud.')
+    entitlements = declared.get('entitlements', [])
+    if not isinstance(entitlements, list) or not all(isinstance(key, str) and ENTITLEMENT.fullmatch(key)
+                                                     for key in entitlements):
+        raise ValueError('apple_signing.entitlements must list com.apple.developer.* capability names.')
+    return dict(bundle_id=declared['bundle_id'], icloud=declared.get('icloud', False), container=container,
+                entitlements=tuple(entitlements))
+
+
+def defaults(declared):
+    values = {'apple.team': '', 'apple.profile': AUTOMATIC}
+    if declared['icloud']:
+        values['apple.icloud'] = True
+    for key, (name, _, _) in CAPABILITIES.items():
+        values[name] = key in declared.get('entitlements', ())
+    return values
+
+
+def wanted_entitlements(declared, values):
+    """The capabilities this project's device builds request: switched-on ones, then any other declared."""
+    chosen = [key for key, (name, _, _) in CAPABILITIES.items()
+              if values.get(name, key in declared.get('entitlements', ()))]
+    return chosen + [key for key in declared.get('entitlements', ()) if key not in CAPABILITIES]
+
+
+def saved_values(declared, path):
+    """The project's `apple.*` values, with declared defaults for the ones never saved."""
+    from .profiles import load_profile
+    saved = load_profile(path) if path and Path(path).exists() else {}
+    values = defaults(declared)
+    for name, default in values.items():
+        if name in saved and type(saved[name]) is type(default):
+            values[name] = saved[name]
+    return values, {name for name in values if name in saved}
+
+
+def installed_profiles():
+    """Read every installed development profile; unreadable files are skipped."""
+    result = []
+    if sys.platform != 'darwin':
+        return result
+    for directory in PROFILE_DIRECTORIES:
+        for path in sorted((Path.home() / directory).glob('*.mobileprovision')):
+            key = (str(path), path.stat().st_mtime_ns)
+            if key not in _cache:
+                try:
+                    data = plistlib.loads(subprocess.check_output(
+                        ['/usr/bin/security', 'cms', '-D', '-i', str(path)], stderr=subprocess.DEVNULL))
+                except (OSError, subprocess.CalledProcessError, plistlib.InvalidFileException):
+                    _cache[key] = None
+                else:
+                    _cache[key] = describe(path.stem, data)
+            if _cache[key]:
+                result.append(_cache[key])
+    return result
+
+
+def describe(uuid, data):
+    entitlements = data.get('Entitlements', {})
+    expires = data.get('ExpirationDate')
+    if isinstance(expires, datetime.datetime) and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=datetime.timezone.utc)
+    services = entitlements.get(SERVICES, [])
+    return dict(uuid=data.get('UUID', uuid), name=data.get('Name', ''),
+                app_id=entitlements.get('application-identifier', ''), expires=expires,
+                containers=list(entitlements.get(CONTAINERS, [])),
+                cloudkit='CloudKit' in services or services == '*',
+                devices=len(data.get('ProvisionedDevices', [])), all_devices=bool(data.get('ProvisionsAllDevices')),
+                udids=[udid.replace('-', '').upper() for udid in data.get('ProvisionedDevices', [])],
+                flags=sorted(key for key, value in entitlements.items() if value is True))
+
+
+def candidates(declared, team, profiles, now=None):
+    """Unexpired profiles that can sign this app for this team, the ones Xcode prefers first."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    exact, wildcard = team + '.' + declared['bundle_id'], team + '.*'
+    rows = [row for row in profiles if row['app_id'] in (exact, wildcard)
+            and (row['expires'] is None or row['expires'] > now)]
+    return sorted(rows, key=lambda row: (row['app_id'] != exact, not has_icloud(row, declared['container']),
+                                         -(row['expires'].timestamp() if row['expires'] else 0)))
+
+
+def has_icloud(row, container):
+    return container in row['containers'] and row['cloudkit']
+
+
+def resolve(declared, values, profiles=None, now=None):
+    """Work out the profile and iCloud container a device build will be signed with.
+
+    Returns team, bundle_id, profile (UUID or ''), profile_name, icloud_container
+    ('' when off or unavailable) and problems, a list of sentences for the person.
+    """
+    team, chosen = values.get('apple.team', ''), values.get('apple.profile', AUTOMATIC)
+    wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
+    result = dict(team=team, bundle_id=declared['bundle_id'], profile='', profile_name='',
+                  icloud_container='', entitlements=wanted_entitlements(declared, values), problems=[])
+    if not team:
+        result['problems'].append('Enter the Apple development team ID.')
+        return result
+    profiles = installed_profiles() if profiles is None else profiles
+    usable = candidates(declared, team, profiles, now)
+    if chosen == AUTOMATIC:
+        row = usable[0] if usable else None
+        if not row:
+            result['problems'].append('No unexpired development profile for ' + team + '.' + declared['bundle_id'] +
+                                      ' is installed. Build once in Xcode with this team, or download it in '
+                                      'Xcode › Settings › Accounts.')
+    else:
+        row = next((row for row in profiles if row['uuid'].lower() == chosen.lower()), None)
+        if not row:
+            result['problems'].append('Profile ' + chosen + ' is not installed.')
+        elif row not in usable:
+            result['problems'].append('Profile ' + chosen + ' is expired or is not for this app and team.')
+            row = None
+        elif usable[0]['app_id'] != row['app_id']:
+            result['problems'].append('Xcode will sign with ' + usable[0]['uuid'] + ', made for this app, '
+                                      'not the chosen team wildcard. Choose Automatic or that profile.')
+    if row:
+        result['profile'], result['profile_name'] = row['uuid'], row['name']
+    missing = [key for key in result['entitlements'] if row and key not in row.get('flags', [])]
+    if missing:
+        result['problems'].append('The profile lacks ' + ', '.join(missing) + '. Let the Manager refresh it, '
+                                  'or add the capability to the App ID in Xcode or the Apple Developer site.')
+    if wants_icloud and row:
+        if has_icloud(row, declared['container']):
+            result['icloud_container'] = declared['container']
+        else:
+            result['problems'].append('The profile has no ' + declared['container'] + ' CloudKit container. '
+                                      'Add the iCloud capability with that container to the App ID in Xcode '
+                                      'or the Apple Developer site, then refresh the profile.')
+    return result
+
+
+def status_text(declared, resolved):
+    if resolved['problems']:
+        return ' '.join(resolved['problems'])
+    parts = [resolved['profile_name'] or resolved['profile'], resolved['profile']]
+    if declared['icloud']:
+        parts.append('iCloud ' + resolved['icloud_container'] if resolved['icloud_container'] else 'iCloud off')
+    return ' · '.join(parts)
+
+
+def rows(descriptor, path, profiles=None):
+    """Project settings rows for the Apple signing section; {} when the project has none."""
+    declared = spec(descriptor)
+    if not declared:
+        return {}
+    values, saved = saved_values(declared, path)
+    profiles = installed_profiles() if profiles is None else profiles
+    team = values['apple.team']
+    usable = candidates(declared, team, profiles) if team else []
+    choices = [AUTOMATIC, *[row['uuid'] for row in usable]]
+    if values['apple.profile'] not in choices:
+        choices.append(values['apple.profile'])  # keep a pinned, now unusable profile visible
+    listing = '; '.join(row['uuid'][:8] + ' = ' + (row['name'] or row['app_id']) +
+                        (' (iCloud)' if has_icloud(row, declared['container']) else '') for row in usable)
+    result = {
+        'apple.team': dict(label='Apple development team ID', kind='text',
+            description='The 10-character team ID shown in Xcode › Settings › Accounts.'),
+        'apple.profile': dict(label='Development profile', kind='text', choices=choices,
+            description='Automatic uses the installed profile Xcode will sign with: the one made for ' +
+                        declared['bundle_id'] + ' before a team wildcard. ' +
+                        (('Installed: ' + listing + '.') if listing else '')),
+    }
+    if declared['icloud']:
+        result['apple.icloud'] = dict(label='iCloud saves', kind='bool',
+            description='Sign device builds with this app\'s own iCloud container, ' + declared['container'] + '.')
+    for name, label, description in CAPABILITIES.values():
+        result[name] = dict(label=label, kind='bool', description=description + ' The Manager has Xcode add it '
+                            'to the App ID and the development profile when it is on.')
+    default = defaults(declared)
+    for name, row in result.items():
+        row.update(value=values[name], section=SECTION,
+                   origin='private project settings' if name in saved else 'Manager default',
+                   reset=dict(value=default[name], origin='Manager default', overridden=name in saved))
+    resolved = resolve(declared, values, profiles)
+    result['apple.status'] = dict(value=status_text(declared, resolved), section=SECTION, read_only=True,
+                                  label='Device signing', origin='installed profiles',
+                                  description='What the next device build will be signed with.')
+    return result
+
+
+def save(descriptor, path, changes, resets=()):
+    """Save `apple.*` changes and resets into the private settings file, beside project values."""
+    declared = spec(descriptor)
+    names = {*changes, *resets}
+    if not names:
+        return
+    allowed = defaults(declared) if declared else {}
+    if names - set(allowed):
+        raise ValueError('Unknown or read-only settings field: ' + ', '.join(sorted(names - set(allowed))))
+    for name, value in changes.items():
+        if type(value) is not type(allowed[name]):
+            raise ValueError(name + ' has the wrong type.')
+    if changes.get('apple.team') and not TEAM.fullmatch(changes['apple.team']):
+        raise ValueError('An Apple team ID is 10 capital letters and digits.')
+    if changes.get('apple.profile', AUTOMATIC) != AUTOMATIC and not UUID.fullmatch(changes['apple.profile']):
+        raise ValueError('Choose Automatic or an installed profile UUID.')
+    from .profiles import load_profile, save_json
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Bridge adapters write the same file under this lock (profile.lock).
+    with path.with_suffix('.lock').open('a') as lock:
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        saved = dict(load_profile(path)) if path.exists() else {}
+        for name, value in changes.items():
+            if value == allowed[name]:
+                saved.pop(name, None)
+            else:
+                saved[name] = value
+        for name in resets:
+            saved.pop(name, None)
+        save_json(path, dict(schema=1, values=saved))
+
+
+def connected_devices():
+    """UDIDs of the physical iPhones and iPads connected to this Mac now (cable or network)."""
+    if sys.platform != 'darwin':
+        return []
+    with tempfile.TemporaryDirectory() as directory:
+        listing = Path(directory) / 'devices.json'
+        try:
+            subprocess.run(['/usr/bin/xcrun', 'devicectl', 'list', 'devices', '--json-output', str(listing)],
+                           capture_output=True, timeout=60)
+            devices = json.loads(listing.read_text()).get('result', {}).get('devices', [])
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return []
+    found = []
+    for device in devices:
+        hardware, connection = device.get('hardwareProperties', {}), device.get('connectionProperties', {})
+        if (hardware.get('platform') == 'iOS' and hardware.get('reality') == 'physical'
+                and connection.get('pairingState') == 'paired' and connection.get('tunnelState') == 'connected'
+                and hardware.get('udid')):
+            found.append(hardware['udid'])
+    return found
+
+
+SEED_PROJECT = """// !$*UTF8*$!
+{
+\tarchiveVersion = 1;
+\tclasses = {};
+\tobjectVersion = 56;
+\tobjects = {
+\t\t5EED00000000000000000001 = {isa = PBXBuildFile; fileRef = 5EED00000000000000000002; };
+\t\t5EED00000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+\t\t5EED00000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Seed.app; sourceTree = BUILT_PRODUCTS_DIR; };
+\t\t5EED00000000000000000004 = {isa = PBXGroup; children = (5EED00000000000000000002, 5EED00000000000000000005); sourceTree = "<group>"; };
+\t\t5EED00000000000000000005 = {isa = PBXGroup; children = (5EED00000000000000000003); name = Products; sourceTree = "<group>"; };
+\t\t5EED00000000000000000006 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (5EED00000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
+\t\t5EED00000000000000000007 = {isa = PBXNativeTarget; buildConfigurationList = 5EED0000000000000000000B; buildPhases = (5EED00000000000000000006); buildRules = (); dependencies = (); name = Seed; productName = Seed; productReference = 5EED00000000000000000003; productType = "com.apple.product-type.application"; };
+\t\t5EED00000000000000000008 = {isa = PBXProject; attributes = {TargetAttributes = {5EED00000000000000000007 = {ProvisioningStyle = Automatic; }; }; }; buildConfigurationList = 5EED0000000000000000000A; compatibilityVersion = "Xcode 14.0"; mainGroup = 5EED00000000000000000004; productRefGroup = 5EED00000000000000000005; projectDirPath = ""; projectRoot = ""; targets = (5EED00000000000000000007); };
+\t\t5EED00000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; }; name = Release; };
+\t\t5EED0000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_ENTITLEMENTS = Seed.entitlements; CODE_SIGN_STYLE = Automatic; CODE_SIGN_IDENTITY = "Apple Development"; DEVELOPMENT_TEAM = %(team)s; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = "%(bundle_id)s"; PRODUCT_NAME = Seed; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+\t\t5EED0000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (5EED00000000000000000009); defaultConfigurationName = Release; };
+\t\t5EED0000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (5EED0000000000000000000C); defaultConfigurationName = Release; };
+\t};
+\trootObject = 5EED00000000000000000008;
+}
+"""
+
+
+def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements=()):
+    """Have Xcode register `devices` and (re)make its development profile for `bundle_id`.
+
+    Builds a one-file app with automatic signing: Xcode adds the devices to the
+    team, enables the iCloud container on the App ID when one is given, and
+    installs a fresh "iOS Team Provisioning Profile". Each name in
+    `entitlements` is requested too, so Xcode enables that capability on the App
+    ID. Returns '' on success,
+    otherwise a sentence for the person.
+    """
+    if sys.platform != 'darwin':
+        return 'Profiles can only be refreshed on a Mac.'
+    if not (BUNDLE.fullmatch(bundle_id) and TEAM.fullmatch(team)):
+        return 'Refreshing a profile needs a bundle identifier and a team ID.'
+    with tempfile.TemporaryDirectory(prefix='apple-profile-') as directory:
+        root = Path(directory)
+        (root / 'Seed.xcodeproj').mkdir()
+        (root / 'Seed.xcodeproj' / 'project.pbxproj').write_text(SEED_PROJECT % dict(team=team, bundle_id=bundle_id))
+        (root / 'main.m').write_text('int main(int argc, char *argv[]) { return 0; }\n')
+        requested = {key: True for key in entitlements}
+        if container:
+            requested.update({CONTAINERS: [container], SERVICES: ['CloudKit']})
+        (root / 'Seed.entitlements').write_bytes(plistlib.dumps(requested))
+        destinations = ['id=' + udid for udid in devices] or ['generic/platform=iOS']
+        for destination in destinations:
+            try:
+                result = subprocess.run(
+                    ['/usr/bin/xcrun', 'xcodebuild', '-project', str(root / 'Seed.xcodeproj'), '-scheme', 'Seed',
+                     '-configuration', 'Release', '-destination', destination, '-derivedDataPath', str(root / 'build'),
+                     '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', 'build'],
+                    cwd=root, capture_output=True, text=True, timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                return 'Xcode did not finish refreshing the development profile.'
+            if result.returncode:
+                output = result.stdout + result.stderr
+                if 'No Accounts' in output or 'No account' in output:
+                    return 'Sign in to Xcode › Settings › Accounts so it can refresh the development profile.'
+                if 'not connected' in output or 'Unable to find a destination' in output:
+                    continue  # a device that went away: the others still count
+                return 'Xcode could not refresh the development profile for ' + bundle_id + '.'
+    return ''
+
+
+def needs_refresh(declared, resolved, devices, profiles):
+    """Why the automatic profile should be regenerated, or '' when it already fits."""
+    row = next((row for row in profiles if row['uuid'] == resolved['profile']), None)
+    if not row:
+        return 'missing'
+    missing = [udid for udid in devices if udid.replace('-', '').upper() not in row.get('udids', [])]
+    if missing and not row['all_devices']:
+        return 'devices'
+    if declared['icloud'] and not resolved['icloud_container']:
+        return 'icloud'
+    if any(key not in row.get('flags', []) for key in declared.get('entitlements', ())):
+        return 'capabilities'
+    return ''
+
+
+def build_values(descriptor, path):
+    """The resolved signing a build receives, or None when the project has no Apple signing."""
+    declared = spec(descriptor)
+    if not declared:
+        return None
+    values, _ = saved_values(declared, path)
+    resolved = resolve(declared, values)
+    if values['apple.team'] and values['apple.profile'] == AUTOMATIC:
+        devices = connected_devices()
+        wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
+        wanted = tuple(resolved['entitlements'])
+        reason = needs_refresh(dict(declared, icloud=wants_icloud, entitlements=wanted), resolved, devices,
+                               installed_profiles())
+        key = (declared['bundle_id'], values['apple.team'], tuple(sorted(devices)), wants_icloud, wanted)
+        if reason and time.monotonic() - _refreshed.get(key, -REFRESH_RETRY) >= REFRESH_RETRY:
+            _refreshed[key] = time.monotonic()
+            problem = refresh(declared['bundle_id'], values['apple.team'],
+                              declared['container'] if wants_icloud else '', devices,
+                              entitlements=wanted)
+            resolved = resolve(declared, values)
+            if problem and not resolved['problems']:
+                resolved['problems'].append(problem)
+    return {key: resolved[key] for key in ('team', 'bundle_id', 'profile', 'icloud_container', 'entitlements',
+                                           'problems')}
+
+
+def main(argv=None):
+    """`python -m build_manager.apple_signing BUNDLE_ID TEAM [--icloud] [--refresh]`: print what a build would use."""
+    import argparse
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument('bundle_id')
+    parser.add_argument('team')
+    parser.add_argument('--icloud', action='store_true')
+    parser.add_argument('--profile', default=AUTOMATIC)
+    parser.add_argument('--entitlement', action='append', default=[],
+                        help='a boolean capability the profile must carry (repeatable)')
+    parser.add_argument('--refresh', action='store_true',
+                        help='first let Xcode register the connected devices and remake the profile')
+    args = parser.parse_args(argv)
+    declared = spec(dict(apple_signing=dict(bundle_id=args.bundle_id, icloud=args.icloud,
+                                            entitlements=args.entitlement)))
+    values = {'apple.team': args.team, 'apple.profile': args.profile, 'apple.icloud': args.icloud}
+    if args.refresh:
+        problem = refresh(args.bundle_id, args.team, declared['container'] if args.icloud else '',
+                          connected_devices(), entitlements=wanted_entitlements(declared, values))
+        if problem:
+            print(problem, file=sys.stderr)
+    print(json.dumps(resolve(declared, values), indent=2))
+
+
+if __name__ == '__main__':
+    main()

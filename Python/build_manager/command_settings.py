@@ -128,7 +128,12 @@ def save(descriptor, profile, changes, resets=()):
 
 
 def environment(descriptor, profile):
-    if not entries(descriptor):
+    from .apple_signing import build_values
+    apple = build_values(descriptor, profile)
+    if not entries(descriptor) and apple is None:
         return {}
-    values, _ = effective(descriptor, profile)
+    values = effective(descriptor, profile)[0] if entries(descriptor) else {}
+    if apple is not None:
+        # apple.team, apple.profile ('' when none is usable), apple.icloud_container ('' = off).
+        values.update({'apple.' + key: value for key, value in apple.items()})
     return {ENVIRONMENT: json.dumps(values, sort_keys=True)}

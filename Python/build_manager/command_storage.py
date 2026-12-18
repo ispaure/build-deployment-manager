@@ -106,6 +106,22 @@ def _lease_path(path):
     return _plain(path.parent / ('.' + path.name + '.retention.lock'))
 
 
+def _patterns(project, receipt):
+    """Declared scratch for the operations this workspace built (a journey can build several)."""
+    generated = project.descriptor['command_storage']['generated']
+    operations = receipt.get('operations') or [receipt['operation']]
+    return list(dict.fromkeys(pattern for operation in operations for pattern in generated.get(operation, [])))
+
+
+def _built_operations(project, plan):
+    """A delivery journey names its build operations through its declared destinations."""
+    if plan.operation in project.descriptor['command_storage']['generated'] or not plan.journey:
+        return [plan.operation]
+    declared = project.descriptor.get('journey', {}).get('destinations', {})
+    return list(dict.fromkeys(declared[name]['build'] for name in plan.journey.get('destinations', {})
+                              if name in declared))
+
+
 def _identity(plan, workspace):
     return dict(schema=1, workspace=str(workspace), directory_id=_id(workspace),
                 adapter=plan.adapter, operation=plan.operation, plan_identity=plan.identity)
@@ -191,14 +207,16 @@ def _saved_run(project, workspace, output, identity, *, discard_payload=False):
         expected_originals, expected_copies = set(), set()
         # Test route reports: a route Test plan writes to reports/, build gates to test-route-<id>/reports/.
         report_folders = {workspace / 'reports', *(path / 'reports' for path in workspace.glob('test-route-*'))}
+        # Delivery journeys record each install or upload in receipts/, beside the packages.
+        evidence_folders = report_folders | {workspace / 'receipts'}
         for phase in plan.phases:
             row = rows[phase.id]
             if len(row.get('artifacts', [])) != len(phase.artifacts):
                 raise ValueError('Saved artifact inventory differs from the plan.')
             for artifact in phase.artifacts:
                 original = _plain(Path(artifact))
-                route_report = original.parent in report_folders and phase.kind != 'build'
-                if not route_report and workspace / 'artifacts' not in original.parents:
+                evidence = original.parent in evidence_folders and phase.kind != 'build'
+                if not evidence and workspace / 'artifacts' not in original.parents:
                     raise ValueError('Package lies outside the prepared artifact directory.')
                 copy = select_artifact(row, original, copied_under=output / 'artifacts')
                 _plain(Path(copy['path']))
@@ -233,7 +251,7 @@ def _candidates(project, directory):
     for path in _workspaces(directory):
         try:
             receipt = _read(project, path)
-            if receipt.get('directories') and receipt['operation'] in policy['generated']:
+            if receipt.get('directories'):
                 groups[receipt['operation']].append(path)
         except (OSError, ValueError):
             continue
@@ -279,8 +297,7 @@ def _completed_targets(project, workspace, receipt):
     if (receipt.get('used_ns') != workspace.stat().st_mtime_ns or
             not isinstance(receipt.get('directories'), dict)):
         raise ValueError('Workspace has changed since its completed run.')
-    patterns = project.descriptor['command_storage']['generated'].get(receipt['operation'], [])
-    present = _targets(workspace, patterns)
+    present = _targets(workspace, _patterns(project, receipt))
     for name, inode in present.items():
         if receipt['directories'].get(name) != inode:
             raise ValueError('Generated directory is new or was replaced. Review this workspace manually.')
@@ -470,8 +487,10 @@ def _sweep(project, directory, workspace, output, identity, cancelled):
             raise ValueError('The saved plan has a different project descriptor.')
         if receipt.get('output') and (receipt['output'] != str(output) or receipt['output_id'] != _id(output)):
             raise ValueError('Workspace already belongs to a different saved run.')
-        patterns = project.descriptor['command_storage']['generated'].get(receipt['operation'], [])
-        targets = _targets(workspace, patterns)
+        if 'operations' not in receipt:
+            plan, _ = load_run(output / 'result.json')
+            receipt = dict(receipt, operations=_built_operations(project, plan))
+        targets = _targets(workspace, _patterns(project, receipt))
         if 'directories' in receipt and any(receipt['directories'].get(k) != v for k, v in targets.items()):
             raise ValueError('Generated directory ownership changed since enrollment.')
         for name in targets:

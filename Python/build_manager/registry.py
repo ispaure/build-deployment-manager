@@ -91,6 +91,8 @@ def read_project_descriptor(root):
     if legacy:
         for value in legacy:
             evidence_root(root, value)
+    from .apple_signing import spec as apple_signing
+    apple_signing(data)
     if 'commands' in data:
         from .command_project import normalize
         if not all(isinstance(data.get(k), str) and data[k] for k in ('project_id', 'name')):
