@@ -108,6 +108,40 @@ Command projects can separately enroll scratch and opt into completed payload re
 The index and the chart supply measurements and presentation. The adapter and
 evidence or retirement owners apply the live guards at the point of mutation.
 
+## Bulk clean up
+
+`bulk_cleanup.py` repeats the per-project reviews across registrations without
+new authority. `analyze_all` opens each registration through the project bridge
+and gathers its inventory. It keeps three non-overlapping selections: the
+`recommended_caches` rows, every output row that `unavailable(row, 'outputs')`
+allows, caches included, and every evidence row that `unavailable(row,
+'bulky')` allows, sized by its bulky bytes. Build outputs are the difference
+between the first two. `kept_space` totals each protected row not inside
+another protected or selected one, grouped by `kept_label` into reasons a
+person can act on, with `KEPT_ADVICE` for each. The project size is the
+measured checkout plus every inventoried location stored outside it, so the
+after-cleanup figure never goes below zero. A registration that cannot be
+resolved or read is recorded with its error, and analysis continues.
+`clean_all` runs `prepare_preview` and `execute` for each analyzed project in
+order: first the `bulky` action for run and test files, then the `outputs`
+action with build outputs, or the `caches` action for caches only. Evidence
+goes first because removing a stale command workspace retires the saved runs
+that used it, which rewrites their records; their reviewed files would then
+look changed and be skipped. Every removal keeps the owner's identity,
+protection and lock checks. Regained space is the analyzed size of each
+previewed folder that is gone afterward, plus the bulky bytes of each evidence
+entry its owner removed. Cancellation drains the admitted removal and skips
+later projects. After the projects, `analyze_simulators` sizes each device in
+CoreSimulator's default set with its owner from the
+[simulator ledger](adapters.md#simulator-ownership-ledger), its dead app copies and its
+installed apps. It reads plists, folders and the process list, since
+`device.plist` does not keep a running device's state current; it never runs
+`simctl`, erases or deletes. `simulator_call` turns each row into advice, and
+`notable_simulators` leaves out Xcode defaults under `NOTABLE_BYTES` that are
+not booted. `bulk_cleanup_ui.py` hosts the analysis and progress windows as
+non-modal Manager tool windows; a failed simulator measurement is reported in
+its section and never hides the project analysis.
+
 ## Request lifecycle
 
 The storage window is not modal: one window per project stays open beside the

@@ -77,7 +77,7 @@ storage window.
 | In **Show storage details** | Action |
 | --- | --- |
 | **Builds and files** | Select entries and choose **Review cleanup…**. Removing snapshots, workspaces or packages can prevent retry or reuse. |
-| **Saved runs and test results** | **Remove bulky files…** clears logs, screenshots, recordings and copied files while keeping structured run records, reports and receipts. It removes an unstructured evidence folder whole. **Delete entire runs…** also deletes those history records. |
+| **Saved runs and test results** | **Remove bulky files…** clears logs, screenshots, recordings and copied installers (`.ipa`, `.apk`, `.aab` and zipped apps) while keeping structured run records, reports and receipts. It removes an unstructured evidence folder whole, and so a folder that something other than a run wrote into `tmp/build-manager/runs/`. **Delete entire runs…** also deletes those history records. |
 | **Advanced** | **Retire selected workflows…** releases those runs' holds and disables continuation while keeping the original evidence. Where offered, adoption enrolls an explicitly disposable location into project cleanup policy. |
 
 Inside a checkout, runs are in `tmp/build-manager/runs/`, one folder per run
@@ -88,6 +88,12 @@ throwaway files. Runs in older folders such as `tmp/test-results/` stay in
 History and in this review, including runs saved one topic folder down, such as
 `tmp/test-results/<topic>/<run>`.
 
+A copied build tree in an evidence folder may hold the Git clones that its
+build fetched, often patched in place. It can still be removed when every
+commit in those clones is on their remote and none has a stash. A folder that
+is itself a checkout, a linked worktree, or a clone with commits or stashes
+found nowhere else stays protected: review it by hand.
+
 Read the preview for paths, effects and exclusions before confirming. The
 Manager rechecks protection and identity after confirmation. Active leases,
 workflow holds, pinned files and unresolved outcomes can protect entries.
@@ -97,6 +103,74 @@ Retiring a run leaves other runs' holds and explicit pins in place.
 and use **Item details…** or the optional **Show space chart** for more context.
 **Available to review** estimates eligible files before live preflight. Actual
 freed space depends on the filesystem.
+
+### Clean up every project at once
+
+**Bulk clean up…**, beside **Manager settings…**, analyzes every registered
+project in turn. For each one it lists the project size, its rebuildable
+caches (the same caches as **Clean up caches…**), its build outputs, its run
+and test files, the total it can clean up, the space protections keep and why,
+the size after cleanup and a recommendation. Build outputs are the prepared
+builds, snapshots and working files that **Review cleanup…** could remove.
+For projects that run build commands, they also include old workspaces from
+plans that were never run, from failed or cancelled runs, and from before
+storage tracking. Pinned, held, in-use and recent outputs are not counted, and
+each project's count and age rules keep its newest ones. **Run & test files**
+are the files **Remove bulky files…** could remove from saved runs and test
+results: copied installers, logs, screenshots and recordings, and idle loose
+test-result folders whole. Run outcomes, reports and receipts stay in History.
+
+**Kept** is the space every protection still holds, and **Why kept** names the
+largest reason. Hover either to see each reason's size, what to do about it and
+the largest kept locations:
+
+| Reason | What to do |
+| --- | --- |
+| **Written in the last day** | Nothing: it frees up once it is a day old. Analyze again tomorrow. |
+| **Newest builds kept** | Nothing: the newest builds stay for retries and older ones free up as new builds replace them. |
+| **Needed by a saved run** | Finish, deliver or retire the run in History. |
+| **Contains Git work** | Review by hand: a checkout, a linked worktree, or a clone with commits or stashes found nowhere else. |
+| **Pinned with .keep** | Remove the `.keep` file if the files are no longer needed. |
+
+The status column gives the call for each project: what cleanup removes now
+and, when protections keep more than that, what to do about the largest reason.
+The totals at the bottom show the current space, the saved space, the space
+left afterward and the space protections keep. The summary names the largest
+single kept reason and its project. A project that cannot be read is marked **Could not
+analyze**; hover its status for the reason. Hover any other status to see the
+locations that would be cleaned.
+While analysis runs, the row at the bottom shows the project and step, how many
+files have been checked and the folder being checked, trimmed from its start;
+hover it for the whole line. The bar moves through each project's storage
+scopes, with a last share for simulators, and animates while files are counted
+or the checkout is measured, since no total is known ahead.
+
+After the projects, the **Simulators** section measures every iOS simulator
+on this Mac and names its owner: the project that recorded it (**Shared
+simulators** for the ones the Manager lends to tests), **Xcode
+default** for the simulators Xcode creates for each runtime and device, or
+**Unowned**. It lists recorded, unowned and booted simulators, and Xcode
+defaults holding more than 200 MB, with their runtime, size, left-over app
+copies from reinstalls and installed apps. **Call** says what to do: erase an
+Xcode default that holds project apps, adopt an unowned simulator for its
+project with `build-manager simulator adopt`, or wait for a booted one to shut
+down. Bulk clean up never erases or deletes a simulator; use **Xcode › Devices
+and Simulators**, or `build-manager simulator delete` for a recorded one.
+
+**Include build outputs** and **Include run and test files** are on by
+default. Removing build outputs means the next preparation takes longer, and a
+retry or delivery that needs those exact files may no longer work. Removing run
+and test files means a retry or delivery of those runs needs a new build, and
+their screenshots and logs can no longer be opened. Turn either off and the
+figures update without analyzing again. Run records, structured test reports,
+published releases and installed apps are never part of bulk cleanup.
+
+**Clean up … in N projects** opens a progress window that cleans each project
+in turn and updates the space regained so far. Each project rechecks its files
+before removing them, so anything in use, protected or changed since the
+analysis is kept and listed in that project's status. **Stop** finishes the
+folder being removed, then skips the remaining projects. When cleanup
+finishes, the analysis runs again.
 
 Use **Stop** to cancel a scan or to stop cleanup between entries. If a deletion
 is already in progress, **Close** waits for that entry to finish. Check the

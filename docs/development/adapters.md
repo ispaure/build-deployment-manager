@@ -105,7 +105,20 @@ runs, and refuses linked locations. A direct folder without run records is
 removed whole by **Remove bulky files**. A `.keep` pin, a workflow hold, an
 active, held or unknown nested run, or a file written within one day protects
 it. Loose files have the same one-day age guard. Declared results roots are
-never listed as evidence folders. Test evidence deletion is manual.
+never listed as evidence folders, with one exception: the Manager-owned
+`tmp/build-manager/runs/` holds only runs and command workspaces, so any other
+folder there is listed as **Not a saved run** and removed whole under the same
+guards. A folder there with a `supervisor.lock` or `plan.json` but no result is
+a run that is starting and stays protected. Test evidence deletion is manual.
+
+Bulky files are `.apk`, `.aab`, `.ipa` and `.zip` installers, logs (`.log`,
+`.jsonl`, `.stderr`), screenshots and recordings. An evidence entry that is
+itself a checkout is protected. A nested `.git` directory, such as a dependency
+a build cloned and patched inside a copied tree, is checked with Git: the entry
+stays protected when that clone has a stash or a commit that no remote-tracking
+branch or tag reaches, when `.git` is a file linking a worktree, or when Git
+cannot read it. Uncommitted changes in such a clone do not protect it, since
+builds patch dependencies in place.
 
 ### Opt-in test infrastructure recovery
 

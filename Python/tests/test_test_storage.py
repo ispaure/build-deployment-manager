@@ -4,6 +4,8 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -13,7 +15,60 @@ import unittest
 from build_manager import Phase, Plan
 from build_manager.locking import workspace_lock
 from build_manager.history import recent_runs
+from build_manager.retention import nested_clone_reason
 from build_manager.test_storage import delete, inventory, run_directories
+
+
+def git(*arguments, cwd):
+    environment = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                       GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
+    subprocess.run(['git', *arguments], cwd=cwd, env=environment, check=True, capture_output=True)
+
+
+def dependency_clone(path, *, local_commit=False, stash=False, patched=True):
+    """A clone like a build's fetched dependency: pushed history, optionally patched in place."""
+    upstream = path.parent / (path.name + '-upstream')
+    upstream.mkdir(parents=True)
+    git('init', '-q', '-b', 'main', cwd=upstream)
+    (upstream / 'source.c').write_text('int main(void) { return 0; }\n')
+    git('add', 'source.c', cwd=upstream)
+    git('commit', '-q', '-m', 'Upstream', cwd=upstream)
+    git('clone', '-q', str(upstream), str(path), cwd=path.parent)
+    shutil.rmtree(upstream)
+    if local_commit:
+        (path / 'local.c').write_text('local work\n')
+        git('add', 'local.c', cwd=path)
+        git('commit', '-q', '-m', 'Local only', cwd=path)
+    if stash:
+        (path / 'source.c').write_text('stashed\n')
+        git('stash', '-q', cwd=path)
+    if patched:
+        (path / 'source.c').write_text('patched by the build\n')
+    return path
+
+
+@unittest.skipUnless(shutil.which('git'), 'Git is required for clone checks')
+class TestNestedClones(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+
+    def test_pushed_and_patched_clone_is_disposable(self):
+        self.assertEqual(nested_clone_reason(dependency_clone(self.root / 'pushed') / '.git'), '')
+
+    def test_local_commits_stashes_and_worktree_links_stay(self):
+        self.assertIn('not on its remote',
+                      nested_clone_reason(dependency_clone(self.root / 'local', local_commit=True) / '.git'))
+        self.assertIn('stashed', nested_clone_reason(dependency_clone(self.root / 'stash', stash=True) / '.git'))
+        worktree = self.root / 'worktree'
+        worktree.mkdir()
+        (worktree / '.git').write_text('gitdir: /elsewhere/.git/worktrees/x\n')
+        self.assertEqual(nested_clone_reason(worktree / '.git'), 'Contains a linked Git worktree')
+        broken = self.root / 'broken' / '.git'
+        broken.mkdir(parents=True)
+        self.assertIn('could not be checked', nested_clone_reason(broken))
 
 
 class TestEvidenceCleanup(unittest.TestCase):
@@ -91,6 +146,74 @@ class TestEvidenceCleanup(unittest.TestCase):
         self.assertTrue(all(path.is_dir() for path in (fresh, pinned, guarded)))
         (fresh / 'shot.png').write_text('changed')
         self.assertTrue(delete(self.project, [rows['fresh']])['skipped'])
+
+    def test_copied_build_trees_with_dependency_clones_are_evidence_not_checkouts(self):
+        if not shutil.which('git'):
+            self.skipTest('Git is required for clone checks')
+        legacy = self.root / 'legacy'
+        old = time.time() - 90000
+
+        def copy(name, **clone):
+            path = legacy / name
+            dependency_clone(path / 'tmp/build/deps/gl4es', **clone)
+            (path / 'app.ipa').write_text('installer')
+            for directory, _, files in os.walk(path):
+                for file in files:
+                    os.utime(Path(directory) / file, (old, old))
+            return path
+
+        pushed, local = copy('pushed'), copy('local', local_commit=True)
+        checkout = legacy / 'checkout'
+        dependency_clone(checkout)
+        rows = {row['name']: row for row in inventory(self.project)}
+        self.assertEqual(rows['pushed']['protected'], '')
+        self.assertIn('not on its remote', rows['local']['protected'])
+        self.assertEqual(rows['checkout']['protected'], 'Contains a source checkout')
+        outcome = delete(self.project, [rows[name] for name in ('pushed', 'local', 'checkout')])
+        self.assertEqual(outcome['removed'], [str(pushed)])
+        self.assertTrue(local.is_dir() and checkout.is_dir())
+
+    def test_stray_folders_in_the_manager_runs_folder_are_loose_evidence(self):
+        from build_manager.test_storage import RUNS, STRAY
+        runs = self.root / RUNS
+        self.project.results_directory = runs
+        old = time.time() - 90000
+
+        def folder(name, *files):
+            path = runs / name
+            (path / 'development').mkdir(parents=True)
+            for file in ('development/App-full.ipa', *files):
+                (path / file).write_text(name)
+                os.utime(path / file, (old, old))
+            return path
+
+        stray = folder('devices-icloud-20261217')
+        starting = folder('20261217-000000-build-cccccccc', 'plan.json')
+        workspace = folder('prepared-' + 'a' * 32)
+        self.run_folder('done')
+        rows = {row['name']: row for row in inventory(self.project)}
+        self.assertEqual(set(rows), {'devices-icloud-20261217', starting.name, 'done'})
+        self.assertEqual((rows[stray.name]['kind'], rows[stray.name]['status']), ('folder', STRAY))
+        self.assertEqual(rows[stray.name]['protected'], '')
+        self.assertEqual(rows[starting.name]['protected'], 'Run is starting or its records are incomplete')
+        outcome = delete(self.project, [rows[stray.name], rows[starting.name]])
+        self.assertEqual(outcome['removed'], [str(stray)])
+        self.assertTrue(starting.is_dir() and workspace.is_dir())
+        # Other result folders may be shared with project tools: their loose folders stay unlisted.
+        self.project.results_directory = self.root / 'runs'
+        folder_elsewhere = self.root / 'runs' / 'tool-output'
+        folder_elsewhere.mkdir(parents=True)
+        self.assertNotIn('tool-output', {row['name'] for row in inventory(self.project)})
+
+    def test_zipped_app_bundles_in_runs_are_bulky_installers(self):
+        run = self.run_folder('done')
+        (run / 'artifacts').mkdir()
+        (run / 'artifacts/build-simulator-0.zip').write_bytes(b'z' * 8192)
+        row, = inventory(self.project)
+        self.assertGreaterEqual(row['bulky_bytes'], 8192)
+        self.assertFalse(delete(self.project, [row])['skipped'])
+        self.assertFalse((run / 'artifacts/build-simulator-0.zip').exists())
+        self.assertTrue((run / 'receipt.json').is_file())
 
     def test_runs_one_topic_down_in_evidence_are_history_and_deletable_runs(self):
         # `run --output tmp/test-results/<topic>/<run>` wrote runs here; History and

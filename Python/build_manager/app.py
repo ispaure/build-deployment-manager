@@ -376,6 +376,51 @@ class ManagerWindow(QWidget):
             project.row.get('name', key), project.root, run_roots=history_roots(project),
             outside=outside, cleanup=lambda: self.open_cleanup(key), parent=self))
 
+    def open_bulk_cleanup(self):
+        """Every project's cleanable caches, build outputs and saved-run files, with one button to clean them all.
+
+        The same window measures the Mac's iOS simulators by owner, read-only.
+        """
+        from .bulk_cleanup_ui import BulkCleanupDialog
+
+        def create():
+            dialog = BulkCleanupDialog(self.registry, self)
+            dialog.cleanup_requested.connect(self.start_bulk_cleanup)
+            dialog.set_cleanup_running(('bulk-cleanup-progress',) in self.tool_windows)
+            return dialog
+        return self.show_tool_window(('bulk-cleanup',), create)
+
+    def start_bulk_cleanup(self, analyses, builds=True, evidence=True):
+        from .bulk_cleanup_ui import BulkCleanupProgressDialog
+        slot = ('bulk-cleanup-progress',)
+        if slot in self.tool_windows:
+            return self.show_tool_window(slot, None)
+
+        def analysis():
+            return self.tool_windows.get(('bulk-cleanup',))
+
+        def finished():
+            # The cleanup changed sizes: analyze again and refresh Home's storage figures.
+            window = analysis()
+            if window is not None:
+                window.set_cleanup_running(False)
+                window.reload()
+            self.home.refresh()
+
+        def closed():
+            window = analysis()
+            if window is not None and window.cleanup_running:
+                window.set_cleanup_running(False)
+
+        def create():
+            dialog = BulkCleanupProgressDialog(self.registry, analyses, self, builds=builds, evidence=evidence)
+            dialog.cleanup_finished.connect(finished)
+            return dialog
+        window = analysis()
+        if window is not None:
+            window.set_cleanup_running(True)
+        return self.show_tool_window(slot, create, closed)
+
     def show_tool_window(self, slot, create, on_finished=None):
         """Show a non-modal project tool window, reusing an open one for the same slot.
 
@@ -586,6 +631,12 @@ class ManagerWindow(QWidget):
         self.add_project_button.setToolTip('Register another project checkout and open it in this tab')
         self.add_project_button.clicked.connect(lambda: self.add())
         row.addWidget(self.add_project_button)
+        self.bulk_cleanup_button = style_button(QPushButton('Bulk clean up…'), 'quiet')
+        self.bulk_cleanup_button.setAccessibleName('Bulk clean up every project')
+        self.bulk_cleanup_button.setToolTip('Analyze every project for caches and build outputs, '
+                                            'then clean them all up with progress')
+        self.bulk_cleanup_button.clicked.connect(self.open_bulk_cleanup)
+        row.addWidget(self.bulk_cleanup_button)
         self.manager_settings_button = QToolButton()
         self.manager_settings_button.setText('Manager settings…')
         self.manager_settings_button.setAccessibleName('Manager settings shared by every project')

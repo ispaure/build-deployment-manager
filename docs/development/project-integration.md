@@ -226,10 +226,47 @@ Linked cleanup roots, broken links and redirects to outside directories also
 block removal. Within an owned tree, file symlinks such as Gradle's generated
 Python interpreter links can be unlinked. The target file retains its contents,
 permissions and modification time. A later policy can prune previously enrolled
-paths only within its current declarations. Unenrolled legacy workspaces in
-the active results directory appear as protected for manual review. The
-inventory action is read-only. Inspect the per-run `storage-maintenance.json`
-for removed paths and protected candidates skipped during the sweep.
+paths only within its current declarations. The inventory action is
+read-only. Inspect the per-run `storage-maintenance.json` for removed paths and
+protected candidates skipped during the sweep.
+
+A declared path that crosses a link resolving back inside the same workspace,
+such as `source/build -> tmp/build`, is project layout. It is never followed or
+removed, and only its destination's own declaration can enroll that folder. A
+link that leaves the workspace still protects the whole workspace.
+
+Receipts record each directory as a device and inode pair at its recorded path.
+macOS can renumber a volume's device across restarts, so a matching inode at
+the recorded path still identifies the directory. A replaced directory has a
+new inode and stays protected.
+
+#### Unfinished and receiptless workspaces
+
+Some workspaces never enroll: a plan prepared but never run, a failed or
+cancelled run, or a workspace prepared before the project declared
+`command_storage` and so without a receipt. They are never swept
+automatically. The reviewed storage dialog, Bulk clean up and `storage
+--delete` can remove one as a whole, named by its `prepared-…` folder. Such a
+workspace is offered only when:
+
+- it is beyond the newest `keep` unfinished workspaces of its operation
+  (receiptless workspaces count as one group);
+- its last activity is older than `age_days`, and never less than one day, since
+  a prepared plan may still be waiting in Review plan;
+- no saved run in the project's run folders that uses it is queued, running,
+  awaiting review or of unknown outcome, holds it or cannot be read;
+- it has no active workflow hold, `.keep` pin or operation or retention lock.
+
+Removal takes the operation and retention locks and rechecks all of the above,
+plus the tree checks for mounts, redirected directories, nested checkouts and
+Manager runs. The inventory applies the same tree checks, so it never offers a
+workspace that removal would refuse. A nested `.git` directory below the
+workspace or generated root, such as a dependency clone a build patched in
+place, passes when every commit in it is on its remote, as described for
+[test evidence](adapters.md#test-evidence-folders). Removal then retires each
+failed or cancelled saved run that used the workspace, because it can no longer
+continue, and removes the workspace and its receipt. A saved run written with `--output` outside the project's run folders
+is not found, so its workspace relies on the age and count rules alone.
 
 The reviewed storage dialog and the confirmed `storage --delete` command can remove
 eligible command scratch. The owner checks the saved run, artifacts and leases

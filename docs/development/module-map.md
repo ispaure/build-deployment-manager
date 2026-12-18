@@ -62,7 +62,7 @@ through them.
 | `command_project` | Declarative command projects from `build-project.json`. |
 | `command_settings` | Settings for command projects. |
 | `command_journey` | Delivery journeys for command projects. |
-| `command_storage` | Retention of command-project workspace scratch. |
+| `command_storage` | Retention of command-project workspace scratch and stale unfinished workspaces. |
 | `digests` | Scoped artifact digest reuse keyed by file identity and change time. |
 | `settings` | Versioned non-secret settings layers and migration. |
 | `profiles` | Profile values, precedence and private JSON writes. |
@@ -106,6 +106,7 @@ through them.
 | `test_storage` | Result-folder inventory, run names and deletion. |
 | `storage_inventory` | Headless storage review. |
 | `storage_cleanup` | Reviewed cleanup orchestration. |
+| `bulk_cleanup` | Cache, build-output and saved-run file analysis, kept-space reasons and cleanup across every registered project; read-only simulator space by owner. |
 | `project_space` | Disk-space breakdown for one project. |
 
 ## Delivery and devices
@@ -195,6 +196,7 @@ through them.
 | `retained_delivery_ui` | Delivery from a saved run. |
 | `deployment_commands_ui` | Interactive deployment commands. |
 | `storage_ui` | Storage and cleanup. |
+| `bulk_cleanup_ui` | Bulk clean up analysis and progress windows. |
 | `space_ui` | Disk-space charts. |
 | `settings_ui` | Project settings editor. |
 | `application_settings_ui` | Manager settings window. |

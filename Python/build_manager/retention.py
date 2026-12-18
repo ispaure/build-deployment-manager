@@ -9,6 +9,7 @@ import math
 import os
 import shutil
 import stat
+import subprocess
 import time
 
 from .locking import workspace_lock
@@ -19,6 +20,43 @@ from commonUtils.filesystem.native_paths import native_path
 def linked(path):
     """Both symlinks and Windows junctions redirect ownership boundaries."""
     return path.is_symlink() or is_junction(path)
+
+
+def nested_clone_reason(git_path):
+    """'' when a nested .git directory is a disposable dependency clone, else why it stays.
+
+    Builds under tmp/ fetch dependencies as Git clones and patch them in place, so a
+    modified working tree is expected there. Such a clone goes with its tree only when
+    every commit it holds is reachable from a remote-tracking branch or tag and it has
+    no stash: nothing exists only in it. A .git file links a worktree of another
+    repository and always stays, as does anything Git cannot read. Callers still
+    refuse a tree that is itself a checkout.
+    """
+    git_path = Path(git_path)
+    if linked(git_path) or not git_path.is_dir():
+        return 'Contains a linked Git worktree'
+    git = shutil.which('git')
+    if not git:
+        return 'Contains a Git clone; Git is not available to check it'
+    command = [git, '--git-dir', str(git_path), '-c', 'core.fsmonitor=false']
+    environment = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0')
+    environment.pop('GIT_DIR', None)
+    environment.pop('GIT_WORK_TREE', None)
+
+    def run(*arguments):
+        return subprocess.run(command + list(arguments), capture_output=True, text=True, timeout=60,
+                              env=environment, stdin=subprocess.DEVNULL, check=False)
+    try:
+        if run('rev-parse', '--verify', '--quiet', 'refs/stash').returncode == 0:
+            return 'Contains a Git clone with stashed changes'
+        local = run('rev-list', '--max-count=1', 'HEAD', '--branches', '--not', '--remotes', '--tags')
+    except (OSError, subprocess.SubprocessError):
+        return 'Contains a Git clone that could not be checked'
+    if local.returncode:
+        return 'Contains a Git clone that could not be checked'
+    if local.stdout.strip():
+        return 'Contains a Git clone with commits that are not on its remote'
+    return ''
 
 
 def remove_tree(path, *, ownership_files=()):

@@ -11,9 +11,10 @@ import time
 
 from .history import load_run
 from .locking import workspace_lock
-from .retention import linked, nested_workflow_hold_reason, protection_reason, remove_tree
+from .retention import linked, nested_clone_reason, nested_workflow_hold_reason, protection_reason, remove_tree
 
-BULKY_SUFFIXES = {'.apk', '.aab', '.ipa', '.log', '.jsonl', '.stderr',
+# Copied installers (.apk, .aab, .ipa and zipped .app bundles), logs and media.
+BULKY_SUFFIXES = {'.apk', '.aab', '.ipa', '.zip', '.log', '.jsonl', '.stderr',
                   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov'}
 LOOSE_SUFFIXES = {'.log', '.jsonl', '.stderr', '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov'}
 MIN_LOOSE_AGE = 24 * 60 * 60
@@ -24,6 +25,10 @@ TMP_RESULTS = RUNS
 # Registrations that chose the tmp layout before tmp/build-manager/ wrote here.
 LEGACY_TMP_RESULTS = 'tmp/test-results/build-manager'
 RUN_SLUG = re.compile(r'[^a-z0-9]+')
+# Command scratch workspaces in the runs folder belong to command storage, not evidence.
+PREPARED = re.compile(r'prepared-[a-f0-9]{32}')
+STRAY = 'Not a saved run'
+
 README = '''# Checkout scratch space
 
 Everything under `tmp/` is ignored by Git and can be rebuilt or deleted.
@@ -188,6 +193,22 @@ def nested_run_parent(project, path, roots=None):
             and not topic.name.startswith('.') and not linked(topic))
 
 
+def stray_folder(project, path, roots=None):
+    """A folder that something else wrote straight into the Manager-owned runs folder.
+
+    tmp/build-manager/runs/ holds only saved runs and command workspaces, so any other
+    folder there, such as a copied installer, is loose evidence: it is removed whole
+    once idle, as an unstructured evidence folder is. Other result folders may be
+    shared with project tools and list only their runs.
+    """
+    roots = result_roots(project) if roots is None else roots
+    path = Path(path)
+    manager_runs = (Path(getattr(project, 'root', '.')).absolute() / RUNS)
+    return (path.parent == manager_runs and roots.get(path.parent) is False and not path.name.startswith('.')
+            and not PREPARED.fullmatch(path.name) and not linked(path) and path.is_dir()
+            and not (path / 'result.json').exists())
+
+
 def size(info):
     return getattr(info, 'st_blocks', (info.st_size + 511) // 512) * 512
 
@@ -201,11 +222,18 @@ def fail(error):
 
 
 def run_files(path):
-    """Return ordinary files within a run. Refuse embedded checkouts."""
+    """Return ordinary files within a run. Refuse embedded checkouts.
+
+    A nested dependency clone whose commits all exist on its remote is part of a
+    copied build tree, not a checkout; see retention.nested_clone_reason.
+    """
     for directory, dirs, files in os.walk(path, onerror=fail):
         folder = Path(directory)
         if '.git' in dirs or '.git' in files:
-            raise ValueError('Contains a source checkout')
+            if folder == Path(path):
+                raise ValueError('Contains a source checkout')
+            if reason := nested_clone_reason(folder / '.git'):
+                raise ValueError(reason)
         dirs[:] = [name for name in dirs if not linked(folder / name)]
         for name in files:
             file = os.path.join(directory, name)
@@ -250,7 +278,11 @@ def inspect(path, kind):
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError('Run folder is missing')
     if kind == 'folder':
-        return inspect_folder(path, info)
+        status, reason, total, bulky, version = inspect_folder(path, info)
+        if not reason and any(os.path.lexists(path / name) for name in ('supervisor.lock', 'plan.json')):
+            # A run creates both before it writes result.json.
+            reason = 'Run is starting or its records are incomplete'
+        return status, reason, total, bulky, version
     status, reason, version = run_state(path)
     total = bulky = 0
     for file, file_info in run_files(path):
@@ -295,7 +327,8 @@ def inventory(project):
             if path.name.startswith('.') or linked(path) or path in roots:
                 continue
             kind = 'run' if is_run(path, loose) else 'folder' if path.is_dir() else 'file'
-            if kind == 'folder' and not loose:
+            stray = kind == 'folder' and not loose and stray_folder(project, path, roots)
+            if kind == 'folder' and not loose and not stray:
                 continue
             if kind == 'file' and (not loose or path.suffix.lower() not in LOOSE_SUFFIXES or not path.is_file()):
                 continue
@@ -305,9 +338,10 @@ def inventory(project):
                 status, reason, total, bulky, version = 'Unavailable', str(error), None, None, None
             modified = (version[1][-1] / 1e9 if kind == 'run' else version[-1] if kind == 'folder'
                         else version[-1] / 1e9) if version else None
-            rows.append(dict(path=str(path), name=path.name, kind=kind, status=status, protected=reason,
-                             allocated_bytes=total, bulky_bytes=bulky, version=version, modified=modified))
-            if kind == 'folder':
+            rows.append(dict(path=str(path), name=path.name, kind=kind, status=STRAY if stray else status,
+                             protected=reason, allocated_bytes=total, bulky_bytes=bulky, version=version,
+                             modified=modified))
+            if kind == 'folder' and not stray:
                 rows.extend(_nested_runs(path))
     return rows
 
@@ -341,9 +375,11 @@ def delete(project, rows, *, entire=False):
         kind = row['kind']
         try:
             nested = kind == 'run' and nested_run_parent(project, path, roots)
+            stray = kind == 'folder' and path.parent in roots and stray_folder(project, path, roots)
             if ((path.parent not in roots and not nested) or path in roots or path.name.startswith('.')
                     or kind not in {'run', 'file', 'folder'}
-                    or kind in {'file', 'folder'} and not roots[path.parent]):
+                    or kind == 'file' and not roots[path.parent]
+                    or kind == 'folder' and not roots[path.parent] and not stray):
                 raise ValueError('Select a direct entry in a declared evidence folder')
             with ExitStack() as locks:
                 if any(linked(part) for part in (path, *path.parents)):

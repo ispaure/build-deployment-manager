@@ -7,6 +7,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -312,6 +313,174 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertTrue(os.path.samestat(original, external.stat()))
         self.assertEqual((original.st_mode, original.st_mtime_ns), (external.stat().st_mode, external.stat().st_mtime_ns))
         self.assertEqual(external.read_bytes(), b'disposable interpreter fixture')
+
+    def entry(self, path):
+        return next(row for row in self.cli('storage')['entries'] if row['path'] == str(path))
+
+    def delete(self, row):
+        return self.cli('storage', '--delete', row['group'] + '=' + row['name'], '--confirm')
+
+    def test_stale_unfinished_and_receiptless_workspaces_are_removed_whole(self):
+        failing = dict(id='compile', effect='build', artifacts=['product.zip'],
+                       argv=[sys.executable, '-B', '-c', 'raise SystemExit(3)'])
+        self.data['commands']['operations']['Fail'] = [failing]
+        self.data['presets']['broken'] = dict(operation='Fail', platform='host', backend='Local')
+        self.data['command_storage'].update(keep=0, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        bridge = ProjectBridge(self.registry, self.key)
+        reviewed = Path(bridge.make_plan('Build', 'host', 'Local').workspace)  # prepared, never run
+        failed_output = bridge.results_directory / 'failed-run'
+        self.cli('start', '--project', self.key, '--preset', 'broken', '--output', failed_output, code=1)
+        failed = Path(json.loads((failed_output / 'plan.json').read_text())['workspace'])
+        legacy = bridge.results_directory / ('prepared-' + '1' * 32)
+        (legacy / 'source').mkdir(parents=True)
+        (legacy / 'source/big').write_bytes(b'legacy build')
+        held = Path(bridge.make_plan('Build', 'host', 'Local').workspace)
+        set_workflow_hold(held, 'pending-review')
+        pinned = Path(bridge.make_plan('Build', 'host', 'Local').workspace)
+        (pinned / '.keep').touch()
+        busy = Path(bridge.make_plan('Build', 'host', 'Local').workspace)
+        for path in (reviewed, failed, legacy):
+            self.assertIn('kept by count or age', self.entry(path)['protected'])
+        with patch('build_manager.retention.time.time', return_value=time.time() + 2 * 86400), self.age():
+            self.assertIn('Retained for workflow review', self.entry(held)['protected'])
+            self.assertEqual(self.entry(pinned)['protected'], 'Pinned by .keep')
+            with workspace_lock(operation_lock_path(busy)):
+                self.assertEqual(self.entry(busy)['protected'], 'In use by a run.')
+                rows = [self.entry(path) for path in (reviewed, failed, legacy)]
+                self.assertEqual([row['protected'] for row in rows], ['', '', ''])
+                self.assertEqual([row['name'] for row in rows], [path.name for path in (reviewed, failed, legacy)])
+                selections = [f"{row['group']}={row['name']}" for row in rows] + [f'Command scratch={busy.name}']
+                result = self.cli('storage', *[part for value in selections for part in ('--delete', value)],
+                                  '--confirm')
+        self.assertCountEqual(result['removed'], [str(reviewed), str(failed), str(legacy)])
+        self.assertEqual(len(result['skipped']), 1, result)
+        self.assertTrue(busy.is_dir())
+        for path in (reviewed, failed, legacy):
+            self.assertFalse(path.exists())
+        self.assertFalse((reviewed.parent / ('.' + reviewed.name + '.command-storage.json')).exists())
+        # The failed run keeps its record but can no longer continue without its workspace.
+        report = json.loads((failed_output / 'result.json').read_text())
+        self.assertTrue(report['retirement'])
+        self.assertTrue((failed_output / 'plan.json').is_file())
+        self.assertTrue(pinned.is_dir())
+        self.assertTrue(held.is_dir())
+
+    @unittest.skipUnless(shutil.which('git'), 'Git is required for clone checks')
+    def test_dependency_clones_in_a_workspace_follow_the_clone_check(self):
+        from test_test_storage import dependency_clone
+        self.data['command_storage'].update(keep=0, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        runs = ProjectBridge(self.registry, self.key).results_directory
+        pushed, local = (runs / ('prepared-' + digit * 32) for digit in '12')
+        dependency_clone(pushed / 'source/tmp/build/deps/gl4es')
+        dependency_clone(local / 'source/tmp/build/deps/gl4es', local_commit=True)
+        with self.age():
+            self.assertEqual(self.entry(pushed)['protected'], '')
+            # The inventory applies removal's own tree check, so it never offers what removal refuses.
+            self.assertIn('not on its remote', self.entry(local)['protected'])
+            result = self.cli('storage', '--delete', 'Command scratch=' + pushed.name,
+                              '--delete', 'Command scratch=' + local.name, '--confirm')
+        self.assertEqual(result['removed'], [str(pushed)])
+        self.assertFalse(pushed.exists())
+        self.assertTrue((local / 'source/tmp/build/deps/gl4es/local.c').is_file())
+
+    def test_open_saved_run_keeps_its_unfinished_workspace(self):
+        self.data['command_storage'].update(keep=0, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        output = self.bridge.results_directory / 'open-run'
+        self.cli('start', '--project', self.key, '--preset', 'native', '--output', output)
+        workspace = Path(json.loads((output / 'plan.json').read_text())['workspace'])
+        receipt = workspace.parent / ('.' + workspace.name + '.command-storage.json')
+        data = json.loads(receipt.read_text())
+        for key in ('output', 'output_id', 'directories', 'used_ns'):
+            data.pop(key, None)
+        receipt.write_text(json.dumps(data))  # as if enrollment never happened
+        report = json.loads((output / 'result.json').read_text())
+        report.update(status='awaiting_review', holds=[])
+        (output / 'result.json').write_text(json.dumps(report))
+        with self.age():
+            self.assertIn('still needs this workspace', self.entry(workspace)['protected'])
+
+    def test_run_that_pauses_for_review_during_removal_keeps_its_workspace(self):
+        import build_manager.command_storage as command_storage
+        self.data['command_storage'].update(keep=0, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        output = self.bridge.results_directory / 'paused-run'
+        self.cli('start', '--project', self.key, '--preset', 'native', '--output', output)
+        workspace = Path(json.loads((output / 'plan.json').read_text())['workspace'])
+        receipt = workspace.parent / ('.' + workspace.name + '.command-storage.json')
+        data = json.loads(receipt.read_text())
+        for key in ('output', 'output_id', 'directories', 'used_ns'):
+            data.pop(key, None)
+        receipt.write_text(json.dumps(data))
+        record = output / 'result.json'
+        report = json.loads(record.read_text())
+        report.update(status='failed', holds=[])
+        record.write_text(json.dumps(report))
+        original, calls = command_storage._runs_using, []
+
+        def runs_using(project, workspaces):
+            calls.append(list(workspaces))
+            if len(calls) == 2:  # the check before the locks passed; the run pauses before the one under them
+                record.write_text(json.dumps(dict(report, status='awaiting_review')))
+            return original(project, workspaces)
+        with self.age():
+            row = self.entry(workspace)
+            self.assertEqual(row['protected'], '')
+            with patch.object(command_storage, '_runs_using', runs_using):
+                result = self.delete(row)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result['removed'], [])
+        self.assertTrue(any('still needs this workspace' in line for line in result['skipped']), result)
+        self.assertTrue(workspace.is_dir())
+        self.assertNotIn('retirement', json.loads(record.read_text()))
+
+    def test_receipts_survive_a_renumbered_volume(self):
+        workspace, _, _ = self.start()
+        for _ in range(3):
+            self.start()
+        receipt = workspace.parent / ('.' + workspace.name + '.command-storage.json')
+        data = json.loads(receipt.read_text())
+        shift = lambda value: [value[0] + 4, value[1]]
+        data['directory_id'] = shift(data['directory_id'])
+        data['output_id'] = shift(data['output_id'])
+        data['directories'] = {name: shift(value) for name, value in data['directories'].items()}
+        receipt.write_text(json.dumps(data))
+        selected = workspace / 'source/build/example'
+        with self.age():
+            row = self.entry(selected)
+            self.assertEqual(row['protected'], '')
+            self.assertEqual(self.delete(row)['removed'], [str(selected)])
+        # A replaced directory still has a new inode and stays protected.
+        other = workspace / 'mobile-project-123'
+        other.rename(other.with_name('moved'))
+        other.mkdir()
+        self.assertTrue(self.entry(workspace)['protected'])
+
+    def test_generated_link_back_inside_the_workspace_is_never_followed(self):
+        workspace, _, _ = self.start()
+        for _ in range(3):
+            self.start()
+        declared = workspace / 'source/build/example'
+        real = workspace / 'source/real-build'
+        declared.rename(real)
+        try:
+            declared.symlink_to('../real-build', target_is_directory=True)
+        except OSError:
+            self.skipTest('Host cannot create symlinks.')
+        other = workspace / 'mobile-project-123'
+        with self.age():
+            rows = [row for row in self.cli('storage')['entries'] if Path(row['path']).is_relative_to(workspace)]
+            self.assertEqual([row['path'] for row in rows], [str(other)])
+            self.assertEqual(rows[0]['protected'], '')
+            self.assertEqual(self.delete(rows[0])['removed'], [str(other)])
+        self.assertTrue(declared.is_symlink())
+        self.assertTrue((real / 'scratch').is_file())
 
     def test_schema_opt_in_confines_scratch_to_generated_directories(self):
         for invalid in ['.', 'source', 'art*', 'artifacts/archive', 'source/../artifacts',
