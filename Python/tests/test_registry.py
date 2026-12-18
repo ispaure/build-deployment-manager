@@ -42,6 +42,13 @@ print(json.dumps(dict(schema=1,result=commonUtils.__file__)))
         self.assertEqual(result['tools_directory'], str(cache_directory() / 'tools/fixture.context'))
         self.assertFalse(Path(result['tools_directory']).is_relative_to(root))
 
+    def test_bridge_names_its_project_for_simulator_ledger_records(self):
+        root = self.fixture('labelled')
+        (root / 'bridge.py').write_text('import json,os; print(json.dumps(dict(schema=1,result=['
+                                        'os.environ.get("BUILD_MANAGER_PROJECT_ID"),os.environ.get("BUILD_MANAGER_PROJECT")])))')
+        self.registry.add(root)
+        self.assertEqual(ProjectBridge(self.registry).call('settings'), ['fixture.labelled', 'labelled'])
+
     def test_tools_directory_rejects_path_like_project_ids(self):
         from build_manager.registry import project_tools_directory
         for value in ('', '../escape', 'a/b', '.hidden', None):

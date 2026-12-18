@@ -14,6 +14,17 @@ DEVICE = '00000000-0000-0000-0000-000000000001'
 OWNER = 'Owned boot fixture'
 
 
+def setUpModule():
+    # remove() forgets ledger records; keep that away from the real Manager data folder.
+    from fixture_directory import TemporaryDirectory
+    from pathlib import Path
+    folder = TemporaryDirectory()
+    ledger = patch('build_manager.simulator_ledger.ledger_directory', return_value=Path(folder.name))
+    ledger.start()
+    unittest.addModuleCleanup(ledger.stop)
+    unittest.addModuleCleanup(folder.cleanup)
+
+
 class InitialBootTimeoutTests(unittest.TestCase):
     def test_owned_booting_transition_requires_successful_normal_readiness_command(self):
         client = AppleSimulators()

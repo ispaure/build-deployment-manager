@@ -27,10 +27,24 @@ runs**, **Other tmp files** and **Checkout files**, with each share. Switch betw
 at the top right;
 double-click an item to look inside, and **↑ Up** to go back. It opens on
 **Everything**: the checkout together with what the project uses outside it,
-namely its tools cache and the iOS simulators and Android emulators that all
-projects on this Mac share. Choose **In the checkout** or **Outside the checkout**
+namely its tools cache and what all projects on this Mac share: iOS simulators,
+Android emulators, Xcode DerivedData and iOS DeviceSupport, Gradle caches and
+the Manager's storage index. Choose **In the checkout** or **Outside the checkout**
 to see one side. Items are listed largest first; click a column heading to sort
 another way. Measuring only reads, and does not follow links.
+
+iOS simulators are grouped by owner:
+
+- **Recorded by projects**: created or adopted through the Manager.
+- **Xcode default simulators**: created by Xcode for each installed runtime.
+- **Unowned simulators**: made by hand or by a script that bypassed the
+  Manager.
+
+The summary at the top counts unowned simulators and their size. Each simulator
+shows its **Dead app copies**: old copies of apps left behind when an app is
+reinstalled. Erasing a simulator in Xcode reclaims them. The Manager never
+deletes, erases or boots a simulator from this window. Review unowned ones in
+Xcode › **Devices and Simulators**.
 **Project settings…** and **Add project…** are there too. If a checkout cannot be
 read, **Locate checkout…** appears.
 

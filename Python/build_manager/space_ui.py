@@ -177,8 +177,11 @@ class ProjectSpaceDialog(QDialog):
         both = SpaceNode(project.label, project.path, project.size + outside.size, '',
                          [*project.children, *outside.children])
         self.trees = dict(all=both, project=project, outside=outside)
+        # Warnings such as unowned simulators belong in the summary, not only deep in a chart.
+        warnings = [child.warning for child in outside.children if child.warning]
         self.summary.setText(f'{format_size(project.size)} in the checkout'
-                             + (f' · {format_size(outside.size)} outside it' if outside.size else ''))
+                             + (f' · {format_size(outside.size)} outside it' if outside.size else '')
+                             + ''.join(' · ' + warning for warning in warnings))
         self.show_scope()
 
     # Navigation

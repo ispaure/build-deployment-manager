@@ -156,6 +156,23 @@ def parser_for_cli():
         command.add_argument('--project')
         if name == 'history':
             command.add_argument('--limit', type=int, default=20)
+    simulator = sub.add_parser('simulator', help='List, create, adopt or delete project iOS simulators through the ownership ledger')
+    simulator_actions = simulator.add_subparsers(dest='simulator_action', required=True)
+    simulator_actions.add_parser('list', help='Ledger records and every simulator\'s owner (recorded, xcode-default, unowned)')
+    create_simulator = simulator_actions.add_parser('create', help='Create a simulator recorded for a project')
+    create_simulator.add_argument('name')
+    create_simulator.add_argument('--device-type', required=True, help='simctl device type, such as com.apple.CoreSimulator.SimDeviceType.iPhone-17')
+    create_simulator.add_argument('--runtime', required=True, help='simctl runtime, such as com.apple.CoreSimulator.SimRuntime.iOS-27-3')
+    create_simulator.add_argument('--project', required=True, help='Owning project ID, name or checkout path')
+    create_simulator.add_argument('--purpose', help='Why it exists, shown in the ledger')
+    adopt_simulator = simulator_actions.add_parser('adopt', help='Record an existing unowned simulator as a project\'s')
+    adopt_simulator.add_argument('udid')
+    adopt_simulator.add_argument('--project', required=True, help='Owning project ID, name or checkout path')
+    adopt_simulator.add_argument('--purpose', default='adopted', help='Why it exists, shown in the ledger')
+    delete_simulator = simulator_actions.add_parser('delete', help='Shut down and delete a recorded simulator and its data')
+    delete_simulator.add_argument('udid')
+    delete_simulator.add_argument('--name', required=True, help='The device name, which must match its record')
+    delete_simulator.add_argument('--confirm', action='store_true', help='Authorize erasing the simulator; this cannot be undone')
     version = sub.add_parser('set-version', help='Explicitly edit the trusted project’s tracked app version')
     version.add_argument('value')
     version.add_argument('--project')
@@ -284,6 +301,15 @@ def execute(args, api):
     if command in ('select', 'remove', 'trust'):
         getattr(registry, command)(args.project)
         return dict(status=command)
+    if command == 'simulator':
+        action = args.simulator_action
+        if action == 'list':
+            return api.simulators()
+        if action == 'create':
+            return api.create_simulator(args.name, args.device_type, args.runtime, project=args.project, purpose=args.purpose)
+        if action == 'adopt':
+            return api.adopt_simulator(args.udid, project=args.project, purpose=args.purpose)
+        return api.delete_simulator(args.udid, name=args.name, confirmed=args.confirm)
     if command == 'set-version':
         return api.set_app_version(args.value, args.project)
     if command in ('capabilities', 'inputs', 'presets'):

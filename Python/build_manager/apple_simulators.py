@@ -1,12 +1,18 @@
 # Copyright (c) 2026 ispaure
 # SPDX-License-Identifier: MIT
 
-"""Simulator lifecycle only; callers supply model/runtime and ownership labels."""
+"""Simulator lifecycle only; callers supply model/runtime and ownership labels.
+
+Every create is recorded in the Manager's simulator ledger before ``simctl
+create`` runs and forgotten after a verified delete, so project-made devices
+never pile up unseen (see ``simulator_ledger``).
+"""
 import json
 import os
 import subprocess
 import time
 from uuid import UUID
+import warnings
 
 
 def _run_tool(argv, *, env, capture_output, text, timeout):
@@ -39,9 +45,23 @@ def _run_tool(argv, *, env, capture_output, text, timeout):
 
 
 class AppleSimulators:
-    def __init__(self, environment=None, *, runner=None):
+    def __init__(self, environment=None, *, runner=None, project_id=None, project=None, ledger=None):
+        """project_id/project default to the BUILD_MANAGER_PROJECT_ID/BUILD_MANAGER_PROJECT
+        variables the Manager sets for adapters and run phases."""
+        from .simulator_ledger import environment_identity
         self.environment = dict(os.environ, **(environment or {}))
         self.runner = runner or _run_tool
+        inherited_id, inherited_name = environment_identity(self.environment)
+        self.project_id = project_id or inherited_id
+        self.project = project or inherited_name
+        self._ledger = ledger
+
+    @property
+    def ledger(self):
+        if self._ledger is None:
+            from .simulator_ledger import SimulatorLedger
+            self._ledger = SimulatorLedger()
+        return self._ledger
 
     def invoke(self, *arguments, timeout=60):
         result = self.runner(['xcrun', 'simctl', *arguments], env=self.environment,
@@ -63,10 +83,30 @@ class AppleSimulators:
     def devices(self, *, timeout=60):
         return json.loads(self.invoke('list', 'devices', '--json', timeout=timeout))
 
-    def create(self, name, device_type, runtime):
-        device = self.invoke('create', name, device_type, runtime)
+    def create(self, name, device_type, runtime, *, purpose=None):
+        """Create a device and return its UDID, recording it in the ledger first.
+
+        The record is reserved before simctl runs. If simctl reports failure the
+        record is dropped; if the outcome is uncertain (a timeout or unreadable
+        UDID) the pending record keeps the name owned until ``remove``.
+        """
+        key = self.ledger.reserve(name, project_id=self.project_id, project=self.project, purpose=purpose,
+                                  device_type=device_type, runtime=runtime)
+        try:
+            device = self.invoke('create', name, device_type, runtime)
+        except RuntimeError:
+            self.ledger.release(key=key)
+            raise
         UUID(device)
+        self.ledger.bind(key, device)
         return device
+
+    def _forget(self, device, name):
+        try:
+            self.ledger.release(udid=device, name=name)
+        except (OSError, ValueError, RuntimeError) as error:
+            # The device is gone; a stale record only labels nothing in the space view.
+            warnings.warn(f'Simulator ledger record was not removed: {error}', RuntimeWarning, stacklevel=3)
 
     def boot(self, device, *, name=None):
         UUID(device)
@@ -127,6 +167,7 @@ class AppleSimulators:
     def remove(self, device, name):
         row = self.matching(device, name)
         if row is None:
+            self._forget(device, name)
             return
         if row['state'] != 'Shutdown':
             try:
@@ -138,6 +179,7 @@ class AppleSimulators:
                 while True:
                     row = self.matching(device, name)
                     if row is None:
+                        self._forget(device, name)
                         return
                     if row['state'] == 'Shutdown':
                         break
@@ -149,3 +191,4 @@ class AppleSimulators:
         except RuntimeError:
             if self.matching(device, name) is not None:
                 raise
+        self._forget(device, name)

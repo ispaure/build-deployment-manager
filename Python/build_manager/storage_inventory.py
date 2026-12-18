@@ -33,9 +33,14 @@ class StorageInventoryBusy(RuntimeError):
     """The project inventory stayed locked after a short retry window."""
 
 
+def storage_index_path():
+    """The Manager's own SQLite index of build storage measurements."""
+    return config_directory() / 'cache' / 'storage-index.sqlite3'
+
+
 def storage_cache():
     """Open the Manager's own index for build storage measurements."""
-    return DirectoryCache(database=config_directory() / 'cache' / 'storage-index.sqlite3')
+    return DirectoryCache(database=storage_index_path())
 
 
 def read_owned_inventory(project, *, cancelled=lambda: False,

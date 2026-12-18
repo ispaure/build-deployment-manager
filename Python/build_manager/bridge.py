@@ -84,8 +84,17 @@ class ProjectBridge:
         return self.call('delete_storage', selections=selections, timeout=600)
 
     def enroll_storage(self, kind, location):
-        """Ask the adapter to enroll a storage location of the given kind and return its result."""
-        return self.call('enroll_storage', kind=kind, location=location, timeout=60)
+        """Ask the adapter to enroll a storage location of the given kind and return its result.
+
+        An adopted simulator is also recorded in the Manager's simulator ledger,
+        so the disk-space view no longer lists it as unowned.
+        """
+        result = self.call('enroll_storage', kind=kind, location=location, timeout=60)
+        if kind == 'simulator':
+            from .simulator_ledger import SimulatorLedger
+            SimulatorLedger().adopt(location, project_id=self.descriptor.get('project_id'),
+                                    project=self.descriptor.get('name'))
+        return result
 
     def operations_for(self, target):
         """Return the operations the descriptor offers for this target."""
@@ -213,6 +222,10 @@ class ProjectBridge:
         for key in ('PYTHONPATH', 'PYTHONHOME'):
             environment.pop(key, None)
         environment['BUILD_MANAGER_DEPENDENCIES'] = 'project'
+        # Manager helpers such as AppleSimulators label what they create with these.
+        from .simulator_ledger import PROJECT_ENVIRONMENT, PROJECT_ID_ENVIRONMENT
+        environment[PROJECT_ID_ENVIRONMENT] = descriptor['project_id']
+        environment[PROJECT_ENVIRONMENT] = descriptor['name']
         from .settings import SettingsStore
         account_defaults = SettingsStore(self.registry.directory).account_defaults(
             descriptor['project_id'], descriptor.get('account_fields', {}))

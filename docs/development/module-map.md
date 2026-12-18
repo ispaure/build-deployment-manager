@@ -118,6 +118,7 @@ through them.
 | `device_retry` | Reviewed device reinstallation. |
 | `apple_devices` | CoreDevice commands. |
 | `apple_simulators` | Simulator lifecycle. |
+| `simulator_ledger` | Records of simulators projects created or adopted. |
 | `android_emulators` | Disposable Android emulator lifecycle. |
 | `android_runner` | One supervised emulator session. |
 | `app_store_connect` | App Store Connect signing and HTTP transport. |

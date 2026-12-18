@@ -8,6 +8,7 @@ allocated bytes, so sparse and cloned files count what they occupy.
 """
 import os
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 DEPTH = 3          # levels kept below each category for the charts
@@ -23,6 +24,8 @@ class SpaceNode:
     size: int = 0
     note: str = ''
     children: list = field(default_factory=list)
+    warning: str = ''   # one line for the window's summary, such as unowned simulators
+    dead: int = 0       # a simulator's dead app copies, already inside size
 
     def key(self, parent=_ROOT):
         """A unique path-like key for charts that label entries with .name."""
@@ -122,19 +125,136 @@ def project_space(root, *, run_roots=(), outside=(), cancelled=lambda: False):
     project = SpaceNode(root.name, str(root), sum(part.size for part in parts), '', parts)
     elsewhere = []
     for label, path, note in outside:
-        if Path(path).exists():
+        if callable(path):
+            # A location with its own breakdown, such as the simulator ownership groups.
+            node = path(cancelled=cancelled)
+            if node is not None:
+                node.label, node.note = label, node.note or note
+                elsewhere.append(node)
+        elif Path(path).exists():
             measured = measure(path, cancelled=cancelled)
             elsewhere.append(SpaceNode(label, str(path), measured.size, note, measured.children))
     return project, SpaceNode('Outside the checkout', '', sum(node.size for node in elsewhere), '', elsewhere)
 
 
 def shared_locations(home=None):
-    """Simulators and emulators every project on this Mac shares: (label, path, note)."""
+    """Simulators, emulators and caches every project on this Mac shares: (label, path, note).
+
+    path is a folder or file to measure, or a callable returning a SpaceNode.
+    Everything here is measured only; nothing offers to delete it.
+    """
+    from .storage_inventory import storage_index_path
     home = Path(home or Path.home())
-    return [('iOS simulators (shared)', home / 'Library/Developer/CoreSimulator/Devices',
+    return [('iOS simulators (shared)', partial(simulator_space, home / 'Library/Developer/CoreSimulator/Devices'),
              'Shared by all projects; runs use disposable copies deleted afterwards'),
             ('Android emulators (shared)', home / '.android/avd',
-             'Shared by all projects')]
+             'Shared by all projects'),
+            ('Xcode DerivedData (shared)', home / 'Library/Developer/Xcode/DerivedData',
+             'Xcode build products for every project; rebuildable, measured only'),
+            ('iOS DeviceSupport (shared)', home / 'Library/Developer/Xcode/iOS DeviceSupport',
+             'Symbols Xcode copies from each connected iOS version; measured only'),
+            ('Gradle caches (shared)', home / '.gradle',
+             'Gradle downloads and build caches for every Android project; measured only'),
+            ("Manager's storage index", storage_index_path(),
+             'The Manager\'s own index of build storage measurements; measured only')]
+
+
+# Inside a simulator: app copies containermanagerd keeps after an app is reinstalled.
+DEAD_APP_COPIES = PurePosixPath('data/Library/Caches/com.apple.containermanagerd/Dead')
+UNOWNED = 'Unowned simulators'
+RECORDED = 'Recorded by projects'
+DEFAULTS = 'Xcode default simulators'
+UNOWNED_NOTE = ('Not an Xcode default and not in the Manager\'s simulator ledger: made by hand or by a '
+                'project script that bypassed AppleSimulators. The Manager never deletes these; review '
+                'them in Xcode › Devices and Simulators.')
+
+
+def _ledger_records():
+    from .simulator_ledger import SimulatorLedger
+    try:
+        return SimulatorLedger().records(), ''
+    except (OSError, ValueError) as error:
+        return [], f'The simulator ledger could not be read ({error}); every non-default simulator shows as unowned.'
+
+
+def _simulator_node(folder, label, info, cancelled):
+    dead = folder / DEAD_APP_COPIES
+    rest = measure(folder, exclude=[dead], depth=DEPTH - 1, cancelled=cancelled)
+    dead_node = measure(dead, depth=1, cancelled=cancelled) if dead.is_dir() else SpaceNode('Dead', str(dead))
+    dead_node.label = 'Dead app copies'
+    dead_node.note = 'Left behind when apps are reinstalled; erasing the simulator in Xcode reclaims it'
+    runtime = str(info.get('runtime', '')).rsplit('.', 1)[-1]
+    note = ' · '.join(part for part in (runtime, 'UDID ' + folder.name) if part)
+    if dead_node.size:
+        from commonUtils.filesystem import format_size
+        note += f' · {format_size(dead_node.size)} in dead app copies'
+    return SpaceNode(label, str(folder), rest.size + dead_node.size, note,
+                     trim([*([dead_node] if dead_node.size else []), *rest.children]), dead=dead_node.size)
+
+
+def simulator_space(devices_root, *, records=None, cancelled=lambda: False):
+    """iOS simulators grouped by owner: unowned, recorded in the ledger, and Xcode defaults.
+
+    Reads CoreSimulator's own device.plist and device_set.plist; never runs
+    simctl, boots, erases or deletes anything. records defaults to the Manager's
+    simulator ledger. Each simulator's dead app copies are shown as their own child.
+    """
+    from commonUtils.filesystem import format_size
+    from .simulator_ledger import owner_index, owner_label, simulator_devices, xcode_default_udids
+    devices_root = Path(devices_root)
+    if not devices_root.is_dir():
+        return None
+    problem = ''
+    if records is None:
+        records, problem = _ledger_records()
+    by_udid, pending = owner_index(records)
+    defaults = xcode_default_udids(devices_root)
+    groups = {UNOWNED: [], RECORDED: [], DEFAULTS: []}
+    folders = []
+    for udid, info in simulator_devices(devices_root):
+        if cancelled():
+            break
+        folder = devices_root / udid
+        folders.append(folder)
+        name = str(info.get('name') or udid)
+        owner = by_udid.get(udid) or pending.get(name)
+        if owner is not None:
+            group, label = RECORDED, f'{name} · {owner_label(owner)}'
+        elif udid in defaults:
+            group, label = DEFAULTS, name
+        else:
+            group, label = UNOWNED, name
+        groups[group].append(_simulator_node(folder, label, info, cancelled))
+    children = []
+    for label, nodes in groups.items():
+        if not nodes:
+            continue
+        dead = sum(node.dead for node in nodes)
+        note = {UNOWNED: UNOWNED_NOTE, RECORDED: 'Created or adopted through the Manager; listed in its simulator ledger',
+                DEFAULTS: 'Created by Xcode for each installed runtime'}[label]
+        if dead:
+            note = note.rstrip('.') + f'. {format_size(dead)} of this is dead app copies left by reinstalls'
+        # Unowned simulators are all listed, never folded into "other items".
+        kept = sorted(nodes, key=lambda node: -node.size) if label == UNOWNED else trim(nodes)
+        children.append(SpaceNode(label, '', sum(node.size for node in nodes), note, kept))
+    other = measure(devices_root, exclude=folders, depth=1, cancelled=cancelled)
+    if other.size:
+        children.append(SpaceNode('Other simulator files', '', other.size,
+                                  'CoreSimulator bookkeeping outside the device folders', trim(other.children)))
+    unowned = groups[UNOWNED]
+    dead = sum(node.dead for nodes in groups.values() for node in nodes)
+    count = sum(len(nodes) for nodes in groups.values())
+    summary = [f'{count} simulator' + ('s' if count != 1 else '')]
+    if unowned:
+        summary.append(f'{len(unowned)} unowned ({format_size(sum(node.size for node in unowned))})')
+    if dead:
+        summary.append(f'{format_size(dead)} in dead app copies')
+    node = SpaceNode('iOS simulators', str(devices_root), sum(child.size for child in children),
+                     ' · '.join(summary) + (f'. {problem}' if problem else ''), children)
+    if unowned:
+        node.warning = f'{len(unowned)} unowned simulator' + ('s' if len(unowned) != 1 else '') + \
+            f' ({format_size(sum(child.size for child in unowned))})'
+    return node
 
 
 def chart_data(node):
