@@ -37,11 +37,15 @@ Choose fresh plan and result paths.
 build-manager plan --project REGISTRATION_ID --operation Check --target native \
   --backend Local --suite portable.contracts --revision working-tree --output /tmp/check-plan.json
 build-manager show-plan /tmp/check-plan.json
-build-manager run /tmp/check-plan.json --output /tmp/check-run --expect-identity PLAN_SHA256
+build-manager run /tmp/check-plan.json --project REGISTRATION_ID --expect-identity PLAN_SHA256
 ```
 
 `plan` prints the plan path and `identity`. Pass that digest to `run` to
-reject changes after inspection. Review the source, settings, commands,
+reject changes after inspection. Without `--output`, `run` creates a fresh run
+folder in the project's results, where History and storage cleanup find it; the
+plan must belong to that checkout. An explicit `--output` can name any fresh
+folder, but only runs in the results folders, or in a declared evidence folder
+or one topic folder inside it, appear in History. Review the source, settings, commands,
 prerequisites and external effects. Preparation runs trusted project code and
 can capture source or perform project-owned housekeeping. `run` waits until
 completion, cancellation or review. Plans with an overall external effect

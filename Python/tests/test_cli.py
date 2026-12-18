@@ -218,6 +218,25 @@ print(json.dumps(dict(schema=1, result=result)))
         self.assertEqual(self.invoke('status', output)['counts'], {'passed': 1})
         self.assertEqual(self.invoke('history', '--project', key)['runs'][0]['status'], 'passed')
 
+    def test_run_without_output_writes_a_fresh_run_into_project_results(self):
+        root, key = self.fixture_project()
+        path = self.root / 'plan.json'
+        prepared = self.invoke('plan', '--project', key, '--operation', 'Check', '--target', 'native',
+            '--backend', 'Local', '--output', path)
+        result = self.invoke('run', path, '--project', key, '--expect-identity', prepared['identity'])
+        self.assertEqual(result['status'], 'passed')
+        history = self.invoke('history', '--project', key)['runs']
+        self.assertEqual(len(history), 1)
+        run = Path(history[0]['path']).parent
+        self.assertEqual(run.parent.resolve(), Path(self.invoke('history', '--project', key)['directory']).resolve())
+        self.assertIn('-check-', run.name)
+
+    def test_run_without_output_refuses_a_plan_for_another_checkout(self):
+        _, key = self.fixture_project()
+        plan, path = self.plan(self.phase('check', 'print("ok")'))
+        failure = self.invoke('run', path, '--project', key, code=1)
+        self.assertIn('not for the selected project', failure['error']['message'])
+
     def test_failure_summary_events_and_bounded_logs(self):
         plan, path = self.plan(self.phase('broken', 'print("x" * 20000); print("compiler failure"); raise SystemExit(7)'),
                               self.phase('blocked', 'raise AssertionError()', dependencies=('broken',)))
@@ -249,7 +268,9 @@ print(json.dumps(dict(schema=1, result=result)))
         self.invoke('run', path, '--output', output, '--expect-identity', 'wrong', code=1)
         self.assertFalse(marker.exists())
         self.assertFalse(output.exists())
-        self.assertEqual(self.invoke('run', path, code=2)['error']['code'], 'invalid_arguments')
+        # Without --output, a run needs the plan's registration to place it in project results.
+        self.assertIn('Pass --output', self.invoke('run', path, code=1)['error']['message'])
+        self.assertFalse(marker.exists())
         for values in (['bad'], ['notes=a', 'notes=b']):
             arguments = [item for value in values for item in ('--run-value', value)]
             self.invoke('plan', '--operation', 'Check', '--target', 'native', '--backend', 'Local',

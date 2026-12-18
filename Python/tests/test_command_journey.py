@@ -61,6 +61,19 @@ class CommandJourneyTests(unittest.TestCase):
                           'testflight.what_to_test': 'multiline'})
         self.assertTrue(bridge.supports_action('journey_plan'))
 
+    def test_devices_open_after_install_only_when_the_catalog_says_yes(self):
+        from build_manager.device_catalog import device_catalog_text
+        self.descriptor()
+        ids = json.loads(DEVICES)
+        bridge = self.bridge()   # sets up the configuration folder
+        devices = Path(self.registry.directory) / 'configuration' / 'devices'
+        devices.mkdir(parents=True, exist_ok=True)
+        (devices / 'ios.ini').write_text(device_catalog_text({ids[0]: 'Duo', ids[1]: 'Pro Max'}, {ids[1]: True}))
+        plan = bridge.make_journey('deliver', [], ['ios-devices'], run_overrides={'devices.ios': DEVICES})
+        phases = {p.id: p for p in plan.phases}
+        steps = plan.journey['destinations']['ios-devices']['steps']
+        self.assertEqual(['--open' in phases[step].argv for step in steps], [False, True])
+
     def test_invalid_declarations_are_refused(self):
         for row, message in ((dict(provider='ios-device', build='Build', artifact='missing.zip'), 'artifact'),
                              (dict(provider='ios-device', build='Missing', artifact='app.zip'), 'build'),
@@ -141,6 +154,41 @@ class DeviceInstallTests(unittest.TestCase):
                 self.assertEqual(record['installed'], dict(versionCode='7'))
                 with self.assertRaisesRegex(ValueError, 'Reconcile'):
                     device_install.install('android', 'f5f78ef1', package, receipt)
+
+    def test_install_opens_the_app_only_when_asked_and_survives_a_failed_open(self):
+        def fake(device, package, identity):
+            yield dict(platform='ios', bundleIdentifier='org.example')
+            yield dict(installed=dict(bundleIdentifier='org.example'))
+
+        with TemporaryDirectory() as folder:
+            package = Path(folder) / 'app.zip'
+            package.write_bytes(b'zip')
+            with mock.patch.object(device_install, 'ios_install', fake), \
+                    mock.patch.object(device_install, 'ios_open') as opened:
+                device_install.install('ios', 'DEVICE', package, Path(folder) / 'closed.json')
+                opened.assert_not_called()
+                device_install.install('ios', 'DEVICE', package, Path(folder) / 'open.json', open_app=True)
+                opened.assert_called_once_with('DEVICE', 'org.example')
+                opened.side_effect = RuntimeError('locked')
+                record = device_install.install('ios', 'DEVICE', package, Path(folder) / 'locked.json', open_app=True)
+                self.assertEqual(record['installed'], dict(bundleIdentifier='org.example'))
+
+    def test_device_catalog_open_after_install(self):
+        from build_manager.device_catalog import device_catalog_text, read_device_catalog
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'ios.ini'
+            path.write_text('[devices]\nA1 = Old\n')   # older catalogs: every device stays closed
+            self.assertEqual(read_device_catalog(path), ({'A1': 'Old'}, {'A1': False}))
+            path.write_text(device_catalog_text({'A1': 'One', 'B2': 'Two'}, {'B2': True}))
+            self.assertEqual(read_device_catalog(path), ({'A1': 'One', 'B2': 'Two'}, {'A1': False, 'B2': True}))
+            self.assertIn('A1 = no', path.read_text())
+            for body, message in (('[devices]\nA1 = One\n[open after install]\nZZ = yes\n', 'not in'),
+                                  ('[devices]\nA1 = One\n[open after install]\nA1 = maybe\n', 'yes or no'),
+                                  ('[devices]\nA1 = One\n[other]\nA1 = yes\n', 'Expected')):
+                with self.subTest(message):
+                    path.write_text(body)
+                    with self.assertRaisesRegex(ValueError, message):
+                        read_device_catalog(path)
 
     def test_failed_install_leaves_an_unknown_attempt(self):
         def failing(device, package, identity):

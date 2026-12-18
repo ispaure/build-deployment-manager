@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 """Manager-wide accounts, test machines and devices that every project picks from."""
-import configparser
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -443,14 +442,17 @@ class MachinesPage(_Page):
 
 class DevicesPage(_Page):
     intro = ('Physical test devices are shared by every project. Name a device once here; each project '
-             'chooses which of these devices receive its builds.')
-    headers = ('Name', 'Platform', 'Device ID')
+             'chooses which of these devices receive its builds. A device opens the app after an install only '
+             'when "Open after install" is Yes; with No, people and agents leave it closed unless the owner '
+             'asks for that device.')
+    headers = ('Name', 'Platform', 'Device ID', 'Open after install')
     platforms = {'ios': 'iPhone / iPad', 'android': 'Android'}
 
     def __init__(self, store, parent=None):
         super().__init__(store, parent)
         self.button('Add…', self.add)
         self.button('Rename…', self.edit)
+        self.button('Open after install…', self.toggle_open)
         self.button('Remove', self.remove)
         self.buttons.addStretch()
         self.refresh()
@@ -458,30 +460,32 @@ class DevicesPage(_Page):
     def path(self, platform):
         return Path(self.store.directory) / 'configuration' / 'devices' / (platform + '.ini')
 
-    def read(self, platform):
-        from .device_catalog import read_device_labels
+    def read_catalog(self, platform):
+        from .device_catalog import read_device_catalog
         path = self.path(platform)
-        return read_device_labels(path) if path.is_file() else {}
+        return read_device_catalog(path) if path.is_file() else ({}, {})
 
-    def write(self, platform, labels):
-        from .device_catalog import read_device_labels
-        parser = configparser.ConfigParser(interpolation=None, delimiters=('=',))
-        parser.optionxform = str
-        parser['devices'] = labels
+    def read(self, platform):
+        return self.read_catalog(platform)[0]
+
+    def write(self, platform, labels, opens=None):
+        from .device_catalog import device_catalog_text, read_device_catalog
+        if opens is None:
+            opens = self.read_catalog(platform)[1]   # a new device starts at No
         path = self.path(platform)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix('.ini.tmp')
-        with temporary.open('w', encoding='utf-8') as stream:
-            parser.write(stream)
-        read_device_labels(temporary)
+        temporary.write_text(device_catalog_text(labels, opens), encoding='utf-8')
+        read_device_catalog(temporary)
         temporary.replace(path)
 
     def refresh(self):
         rows = []
         try:
             for platform, label in self.platforms.items():
-                for key, name in self.read(platform).items():
-                    rows.append(((platform, key), (name, label, key)))
+                labels, opens = self.read_catalog(platform)
+                for key, name in labels.items():
+                    rows.append(((platform, key), (name, label, key, 'Yes' if opens[key] else 'No')))
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
             from .ui_components import error_details, show_error
@@ -509,6 +513,19 @@ class DevicesPage(_Page):
         name, accepted = QInputDialog.getText(self, 'Rename device', 'Name', text=labels.get(key, ''))
         if accepted and name.strip():
             self.guarded(lambda: self.write(platform, dict(labels, **{key: name.strip()})))
+
+    def toggle_open(self):
+        selected = _selected(self.table)
+        if not selected:
+            return
+        platform, key = selected
+        labels, opens = self.read_catalog(platform)
+        now = not opens.get(key, False)
+        question = (f'Open the app on {labels.get(key, key)} after Build Manager installs it?' if now else
+                    f'Leave the app closed on {labels.get(key, key)} after installs? People and agents then '
+                    'open it only when the owner asks for this device.')
+        if QMessageBox.question(self, 'Open after install', question) == QMessageBox.StandardButton.Yes:
+            self.guarded(lambda: self.write(platform, labels, dict(opens, **{key: now})))
 
     def remove(self):
         selected = _selected(self.table)

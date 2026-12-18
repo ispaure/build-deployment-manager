@@ -122,6 +122,9 @@ class ManagerWindow(QWidget):
         self.documentation_window = None
         self.diagnostic_store, self.diagnostic_records, self.diagnostic_warning = None, [], ''
         self.diagnostics_dialog = None
+        # Storage and disk-space windows stay open beside the Manager: one per project and kind.
+        self.tool_windows = {}
+        self.quit_after_tool_windows = False
         self.install_manager_bar()
         self.retired_panels = []
         from commonUtils.ui.workspaces.workspace import Workspace
@@ -369,10 +372,45 @@ class ManagerWindow(QWidget):
             outside.append(('Project tools cache', project_tools_directory(identifier),
                             'Re-downloadable toolchains for this project; macOS may clear it'))
         outside += shared_locations()
-        dialog = ProjectSpaceDialog(project.row.get('name', key), project.root, run_roots=history_roots(project),
-                                    outside=outside, cleanup=lambda: self.open_cleanup(key), parent=self)
-        dialog.exec()
-        dialog.deleteLater()
+        self.show_tool_window(('space', key), lambda: ProjectSpaceDialog(
+            project.row.get('name', key), project.root, run_roots=history_roots(project),
+            outside=outside, cleanup=lambda: self.open_cleanup(key), parent=self))
+
+    def show_tool_window(self, slot, create, on_finished=None):
+        """Show a non-modal project tool window, reusing an open one for the same slot.
+
+        Storage review and cleanup can take minutes; the rest of the Manager stays usable.
+        """
+        window = self.tool_windows.get(slot)
+        if window is not None:
+            window.showNormal() if window.isMinimized() else window.show()
+            window.raise_()
+            window.activateWindow()
+            return window
+        if self.quit_after_tool_windows:
+            return None
+        window = self.tool_windows[slot] = create()
+        window.setWindowModality(Qt.WindowModality.NonModal)
+
+        def finished(*_):
+            if self.tool_windows.get(slot) is window:
+                del self.tool_windows[slot]
+            if on_finished:
+                on_finished()
+            window.deleteLater()
+            if self.quit_after_tool_windows and not self.tool_windows:
+                QTimer.singleShot(0, self.close)
+        window.finished.connect(finished)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        return window
+
+    def close_tool_windows(self):
+        """Ask open tool windows to close; False while one must finish a removal first."""
+        for window in tuple(self.tool_windows.values()):
+            window.close()
+        return not self.tool_windows
 
     def locate_key(self, key):
         path = QFileDialog.getExistingDirectory(self, 'Locate moved project checkout')
@@ -422,10 +460,15 @@ class ManagerWindow(QWidget):
     def open_cleanup(self, key, run=''):
         """Storage cleanup for a project from Home, optionally with one saved run selected."""
         from .storage_ui import StorageDialog
-        dialog = StorageDialog(ProjectBridge(self.registry, key), self, focus_run=run or None)
-        dialog.exec()
-        dialog.deleteLater()
-        self.home.refresh()
+        window = self.tool_windows.get(('storage', key))
+        if window is not None:
+            if run:
+                window.select_run(run)
+            self.show_tool_window(('storage', key), None)
+            return
+        self.show_tool_window(('storage', key),
+                              lambda: StorageDialog(ProjectBridge(self.registry, key), self, focus_run=run or None),
+                              self.home.refresh)
 
     def open_home_settings(self, key):
         view = next((dock.widget() for dock in self.run_workspace.all_docks
@@ -476,7 +519,8 @@ class ManagerWindow(QWidget):
         menu = QMenu(view.more)
         view.menu_actions = {}
         for group in (
-                [('Manage build storage…', lambda: view.open_storage_dialog() if view.project else None)],
+                [('Manage build storage…', lambda: self.guarded(lambda: self.open_cleanup(view.project_key))
+                  if view.project and view.project_key else None)],
                 [('Locate moved checkout…', lambda: self.locate(view)),
                  ('Remove registration', lambda: self.remove(view))]):
             if not group:
@@ -1028,6 +1072,14 @@ class ManagerWindow(QWidget):
         self.show_status(message)
 
     def closeEvent(self,event):
+        if self.tool_windows and not self.close_tool_windows():
+            # Quit once a storage window that agreed to stop finishes its current removal.
+            # That window shows its own stopping progress.
+            self.quit_after_tool_windows = all(getattr(window, 'close_requested', False)
+                                               for window in self.tool_windows.values())
+            event.ignore()
+            return
+        self.quit_after_tool_windows = False
         busy_panels = [dock.widget() for dock in self.run_workspace.all_docks
                        if getattr(dock.widget(), 'is_busy', False)] if self.run_workspace else []
         if busy_panels and not self.close_pending:

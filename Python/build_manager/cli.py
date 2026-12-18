@@ -215,7 +215,10 @@ def parser_for_cli():
     start.add_argument('--output', type=Path, help='Fresh run directory; defaults to project results')
     run = sub.add_parser('run', help='Execute a reviewed trusted plan and return a compact outcome')
     run.add_argument('plan', type=Path)
-    run.add_argument('--output', type=Path, required=True, help='Fresh run directory')
+    run.add_argument('--output', type=Path,
+                     help='Fresh run directory; defaults to a new folder in the project results, where '
+                          'History and storage cleanup find it')
+    run.add_argument('--project', help='Registration whose results receive the run when --output is omitted')
     resume = sub.add_parser('resume', help='Continue the retained plan in an existing run directory')
     resume.add_argument('output', type=Path)
     for command in (run, resume, start):
@@ -334,6 +337,8 @@ def execute(args, api):
                                         pattern=args.pattern, **options)
             if args.authorize_deliveries:
                 prepared = authorize_deliveries(prepared)
+        elif command == 'run' and args.output is None:
+            args.output = default_run_output(api, args.plan, args.project)
         else:
             if args.execution:
                 choices = assignments(args.execution)
@@ -393,6 +398,8 @@ def execute(args, api):
                     getattr(prepared, 'operation', ''))
             if args.authorize_deliveries:
                 prepared = authorize_deliveries(prepared)
+        elif command == 'run' and args.output is None:
+            args.output = default_run_output(api, args.plan, args.project)
         lock = Lock()
         def event(value):
             with lock:
@@ -409,6 +416,24 @@ def execute(args, api):
                               preset=args.preset if command == 'start' else None)
         return summarize_run_report(report, args.output)
     raise ValueError('Unsupported command.')
+
+
+def default_run_output(api, plan_path, project):
+    """A fresh run folder in the project results for a reviewed plan of that checkout."""
+    from .models import Plan
+    from .test_storage import prepare_writer, run_name
+    plan = Plan.load(plan_path)
+    try:
+        bridge = api._project(project)
+    except ValueError as error:
+        raise ValueError('Pass --output for the run folder, or --project for the plan\'s registration. '
+                         + str(error)) from error
+    root = Path(bridge.root).resolve()
+    workspace = Path(plan.workspace).resolve() if plan.workspace else None
+    if workspace is None or workspace != root and root not in workspace.parents:
+        raise ValueError('This plan is not for the selected project checkout. '
+                         'Pass --project for its registration, or --output.')
+    return prepare_writer(bridge.root, bridge.checked_results_directory()) / run_name(plan.operation)
 
 
 def main(argv=None):

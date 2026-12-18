@@ -88,8 +88,13 @@ def _summary_row(path, signature):
     return row
 
 
-def recent_runs(directory, limit=100, cancelled=lambda: False, *, extra_directories=()):
-    """Summarize up to ``limit`` saved runs, newest first, from ``*/result.json`` one level down."""
+def recent_runs(directory, limit=100, cancelled=lambda: False, *, extra_directories=(), plan_required=()):
+    """Summarize up to ``limit`` saved runs, newest first, from ``*/result.json`` one level down.
+
+    In ``plan_required`` folders (evidence written by other tools) a folder is a
+    run only when it also holds the Manager's ``plan.json``.
+    """
+    plan_required = set(map(Path, plan_required))
     rows = []
     paths = {}
     signatures = {}
@@ -103,6 +108,8 @@ def recent_runs(directory, limit=100, cancelled=lambda: False, *, extra_director
             if cancelled():
                 return rows
             try:
+                if (root in plan_required and not (path.parent / 'plan.json').is_file()):
+                    continue
                 if not linked(path.parent) and not linked(path) and path.is_file():
                     info = path.stat()
                     paths[path], signatures[path] = info.st_mtime_ns, _signature(info)

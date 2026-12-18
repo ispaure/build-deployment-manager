@@ -45,6 +45,8 @@ A device-only workflow may allow optional checks to be omitted. Check the plan
 for the tests and package steps it actually requires. Review the exact package
 and recipient for each install. Logistics installs in place and checks device
 and signing identity. A mismatch stops the install.
+The app then stays closed unless the device's **Open after install** setting is
+Yes (see [shared device lists](configuration-files.md#add-or-rename-a-shared-device)).
 
 If a paired Android device changes its Wireless debugging endpoint, use its
 current **IP address and port**, separate from its hardware serial. The

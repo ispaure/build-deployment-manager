@@ -12,7 +12,8 @@ import unittest
 
 from build_manager import Phase, Plan
 from build_manager.locking import workspace_lock
-from build_manager.test_storage import delete, inventory
+from build_manager.history import recent_runs
+from build_manager.test_storage import delete, inventory, run_directories
 
 
 class TestEvidenceCleanup(unittest.TestCase):
@@ -90,6 +91,56 @@ class TestEvidenceCleanup(unittest.TestCase):
         self.assertTrue(all(path.is_dir() for path in (fresh, pinned, guarded)))
         (fresh / 'shot.png').write_text('changed')
         self.assertTrue(delete(self.project, [rows['fresh']])['skipped'])
+
+    def test_runs_one_topic_down_in_evidence_are_history_and_deletable_runs(self):
+        # `run --output tmp/test-results/<topic>/<run>` wrote runs here; History and
+        # storage must find them, and never look deeper.
+        results = self.project.results_directory
+        topic = self.root / 'legacy' / 'brief05'
+        self.project.results_directory = topic
+        nested = self.run_folder('nested-run')
+        direct = self.root / 'legacy' / 'direct-run'
+        self.project.results_directory = self.root / 'legacy'
+        self.run_folder('direct-run')
+        too_deep = topic / 'deeper'
+        self.project.results_directory = too_deep
+        self.run_folder('ignored-run')
+        self.project.results_directory = results
+        own = self.run_folder('own-run')
+        # Another tool's result.json without the Manager's plan is evidence, not a run.
+        foreign = self.root / 'legacy' / 'other-tool'
+        foreign.mkdir()
+        (foreign / 'result.json').write_text('{"ok": true}')
+        (topic / 'other-tool').mkdir()
+        (topic / 'other-tool' / 'result.json').write_text('{"ok": true}')
+        old = time.time() - 90000
+        for path in (topic, too_deep, *topic.rglob('*')):
+            os.utime(path, (old, old))
+
+        folders = run_directories(self.project)
+        self.assertEqual(folders[0], results)
+        self.assertIn(topic, folders)
+        self.assertNotIn(too_deep, folders)
+        from build_manager.test_storage import run_listing
+        primary, extras, plan_required = run_listing(self.project)
+        found = {Path(row['path']).parent for row in recent_runs(primary, 100, extra_directories=extras,
+                                                                  plan_required=plan_required)}
+        self.assertEqual(found, {own, direct, nested})
+        self.assertIn(foreign, folders)
+
+        rows = {row['path']: row for row in inventory(self.project)}
+        self.assertEqual(rows[str(nested)]['kind'], 'run')
+        self.assertEqual(rows[str(nested)]['name'], 'brief05/nested-run')
+        self.assertEqual(rows[str(topic)]['kind'], 'folder')
+        self.assertNotIn(str(too_deep / 'ignored-run'), rows)
+        self.assertEqual(rows[str(foreign)]['kind'], 'folder')
+        self.assertNotIn(str(topic / 'other-tool'), rows)
+        self.assertFalse(delete(self.project, [rows[str(nested)]], entire=True)['skipped'])
+        self.assertFalse((nested / 'result.json').exists())
+        self.assertTrue((too_deep / 'ignored-run' / 'result.json').is_file())
+        # A run deeper than one topic folder is never accepted for deletion.
+        deep_row = dict(rows[str(nested)], path=str(too_deep / 'ignored-run'))
+        self.assertTrue(delete(self.project, [deep_row], entire=True)['skipped'])
 
     def test_folders_outside_declared_evidence_are_not_listed(self):
         self.run_folder('done')

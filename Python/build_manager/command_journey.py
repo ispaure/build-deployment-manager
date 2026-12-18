@@ -102,6 +102,12 @@ def _recipients(field, overrides, catalog):
     return {device: labels.get(device, device) for device in devices}
 
 
+def _opens(catalog):
+    """Devices whose app opens after an install ("open after install = yes" in the catalog)."""
+    from .device_catalog import read_device_catalog
+    return {key for key, value in read_device_catalog(catalog)[1].items() if value} if catalog.is_file() else set()
+
+
 def _slug(text):
     return re.sub(r'[^A-Za-z0-9]+', '-', text).strip('-')[:40] or 'device'
 
@@ -131,12 +137,13 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
         settings_identity(identity, environment)
         project_id = descriptor['project_id']
         build_lock = {'native-build:' + project_id: 1}
-        recipients = {}
+        recipients, opens = {}, {}
         for name in selected:
             field = journey['destinations'][name].get('recipient_field')
             if field and field not in recipients:
-                recipients[field] = _recipients(field, overrides, catalog / (
-                    journey['destinations'][name]['device_platform'] + '.ini'))
+                path = catalog / (journey['destinations'][name]['device_platform'] + '.ini')
+                recipients[field] = _recipients(field, overrides, path)
+                opens[field] = _opens(path)
         # Builds can check signing coverage for exactly the selected recipients.
         build_environment = dict(environment, **{
             'BUILD_MANAGER_' + field.split('.')[1].upper() + '_DEVICES': json.dumps(list(devices))
@@ -186,8 +193,9 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
                                   timeout=90, dependencies=needs, environment=manager, effect='inspect',
                                   kind='connection', label='Connect to ' + label, section='delivery')
                     receipt = receipts / (suffix + '.json')
+                    opening = ('--open',) if device in opens.get(row['recipient_field'], ()) else ()
                     install = Phase('install-' + suffix, (*tool, 'install', platform, '--device', device, '--package',
-                                    artifact, '--receipt', str(receipt), *expected), str(snapshot), timeout=900,
+                                    artifact, '--receipt', str(receipt), *expected, *opening), str(snapshot), timeout=900,
                                     dependencies=(*needs, ready.id), environment=manager, effect='deploy',
                                     kind='device', approval_required=False, artifacts=(str(receipt),),
                                     resources={f'device:{platform}:{device}': 1}, label='Install on ' + label,

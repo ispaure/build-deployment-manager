@@ -90,13 +90,14 @@ class ReadProjects(QRunnable):
     def run(self):
         from .bridge import ProjectBridge
         from .history import recent_runs
-        from .test_storage import history_roots
+        from .test_storage import run_listing
         for key in self.keys:
             if self.cancelled.is_set():
                 return
             try:
-                roots = history_roots(ProjectBridge(self.registry, key))
-                rows = recent_runs(roots[0], 100, self.cancelled.is_set, extra_directories=roots[1:]) if roots else []
+                primary, extras, plan_required = run_listing(ProjectBridge(self.registry, key))
+                rows = recent_runs(primary, 100, self.cancelled.is_set, extra_directories=extras,
+                                   plan_required=plan_required) if primary else []
                 self.results.put((key, rows, ''))
             except Exception as error:  # a moved or broken checkout is shown, never raised
                 self.results.put((key, [], str(error)))

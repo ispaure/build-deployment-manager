@@ -45,16 +45,18 @@ class StatusLine(QLabel):
 
 
 class ReadHistory(QRunnable):
-    def __init__(self, directory, results, *, extra_directories=()):
+    def __init__(self, directory, results, *, extra_directories=(), plan_required=()):
         super().__init__()
         self.directory, self.results = directory, results
-        self.extra_directories = extra_directories
+        self.extra_directories, self.plan_required = extra_directories, plan_required
         self.cancelled, self.done = Event(), Event()
 
     def run(self):
         from .history import recent_runs
         try:
             options = {'extra_directories': self.extra_directories} if self.extra_directories else {}
+            if self.plan_required:
+                options['plan_required'] = self.plan_required
             rows = recent_runs(self.directory, 100, self.cancelled.is_set, **options) if self.directory else []
             self.results.put(rows)
         finally:
@@ -781,7 +783,17 @@ class ManagerPanel(QWidget):
 
     def open_storage_dialog(self):
         from .storage_ui import StorageDialog
-        StorageDialog(self.project, self).exec()
+        # Non-modal: storage review and cleanup can take minutes and must not block other windows.
+        dialog = getattr(self, 'storage_dialog', None)
+        if dialog is None:
+            dialog = self.storage_dialog = StorageDialog(self.project, self)
+            def finished(*_):
+                self.storage_dialog = None
+                dialog.deleteLater()
+            dialog.finished.connect(finished)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def request_plan_preparation(self):
         if (self.closing or self.close_requested or self.preparing or self.reviewing or getattr(self, 'is_retained_view', False)
@@ -1528,10 +1540,10 @@ class ManagerPanel(QWidget):
             return
         self.history_loading = True
         self.history_timer.start()
-        from .test_storage import history_roots
-        roots = history_roots(self.project)
-        self.history_job = ReadHistory(roots[0] if roots else None, self.history_results,
-                                       extra_directories=roots[1:])
+        from .test_storage import run_listing
+        primary, extras, plan_required = run_listing(self.project)
+        self.history_job = ReadHistory(primary, self.history_results, extra_directories=extras,
+                                       plan_required=plan_required)
         QThreadPool.globalInstance().start(self.history_job)
 
     def history_loaded(self):

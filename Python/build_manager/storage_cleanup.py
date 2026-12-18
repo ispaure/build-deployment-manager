@@ -60,9 +60,22 @@ def project_identity(project):
 
 
 def _token(row):
+    """What must stay the same between review and removal.
+
+    A reviewed directory is the same location while its device, inode and type
+    match: a replaced folder gets a new inode. Its size and modification time
+    change whenever anything writes inside it (caches do constantly), and
+    remeasured sizes are not a change of membership, so neither invalidates the
+    review; owners still refuse protections at removal. A reviewed file must be
+    byte-for-byte the file that was measured.
+    """
     action = row['action']
-    fields = ('path', 'group', 'name', 'kind', 'version', 'allocated_bytes', 'bulky_bytes')
-    return (row['source'], row['identity'],
+    identity = row['identity']
+    directory = row.get('kind') == 'directory' and identity is not None
+    fields = ('path', 'group', 'name', 'kind', 'version')
+    if not directory:
+        fields += ('allocated_bytes', 'bulky_bytes')
+    return (row['source'], tuple(identity[:3]) if directory else identity,
             json.dumps({key: action.get(key) for key in fields}, sort_keys=True, default=str))
 
 
@@ -293,7 +306,7 @@ def retire(project, rows, *, expected_project, cancelled=lambda: False,
            report=lambda done, total, message: None):
     """Retire only reviewed direct saved runs, using the existing owner locks."""
     from .run_retirement import retire_run
-    from .test_storage import result_roots
+    from .test_storage import run_directories
     result = dict(retired=[], removed=[], skipped=[], failed=[], cancelled=False)
     for index, row in enumerate(rows):
         if cancelled():
@@ -303,7 +316,7 @@ def retire(project, rows, *, expected_project, cancelled=lambda: False,
             if project_identity(project) != expected_project:
                 raise ValueError('Project changed. Reopen storage before retiring workflows.')
             run = Path(row['path']).parent
-            if run.parent not in result_roots(project) or any(linked(p) for p in (run, *run.parents)):
+            if run.parent not in run_directories(project) or any(linked(p) for p in (run, *run.parents)):
                 raise ValueError('Run storage changed. Refresh before retiring.')
             report(index, len(rows), 'Retiring ' + run.name)
             if cancelled():

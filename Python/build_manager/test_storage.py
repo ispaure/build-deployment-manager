@@ -138,6 +138,56 @@ def result_roots(project):
             and not any(linked(part) for part in (folder, *folder.parents))}
 
 
+def run_directories(project):
+    """Folders whose direct children are saved runs, for History, Home and Storage.
+
+    Result folders hold runs directly. Declared evidence folders hold runs
+    directly or one topic folder down, for example
+    ``tmp/test-results/<topic>/<run>`` written by ``run --output``. Discovery
+    never goes deeper and never follows links.
+    """
+    roots = result_roots(project)
+    folders = list(history_roots(project))
+    for root, loose in roots.items():
+        if not loose:
+            continue
+        folders.append(root)
+        try:
+            children = sorted(root.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if (child.name.startswith('.') or child in roots or linked(child) or not child.is_dir()
+                        or is_run(child, True)):
+                    continue
+            except OSError:
+                continue
+            folders.append(child)
+    return tuple(dict.fromkeys(folders))
+
+
+def run_listing(project):
+    """Arguments for :func:`history.recent_runs` covering every saved-run folder."""
+    folders = run_directories(project)
+    results = set(history_roots(project))
+    return (folders[0] if folders else None, folders[1:],
+            tuple(folder for folder in folders if folder not in results))
+
+
+def is_run(path, loose=False):
+    """A saved Manager run; in evidence folders it also needs the Manager's plan record."""
+    return (path / 'result.json').is_file() and (not loose or (path / 'plan.json').is_file())
+
+
+def nested_run_parent(project, path, roots=None):
+    """True for a run inside a topic folder directly inside a declared evidence folder."""
+    roots = result_roots(project) if roots is None else roots
+    topic = Path(path).parent
+    return (topic.parent in roots and roots[topic.parent] and topic not in roots
+            and not topic.name.startswith('.') and not linked(topic))
+
+
 def size(info):
     return getattr(info, 'st_blocks', (info.st_size + 511) // 512) * 512
 
@@ -244,7 +294,7 @@ def inventory(project):
         for path in folder.iterdir():
             if path.name.startswith('.') or linked(path) or path in roots:
                 continue
-            kind = 'run' if (path / 'result.json').is_file() else 'folder' if path.is_dir() else 'file'
+            kind = 'run' if is_run(path, loose) else 'folder' if path.is_dir() else 'file'
             if kind == 'folder' and not loose:
                 continue
             if kind == 'file' and (not loose or path.suffix.lower() not in LOOSE_SUFFIXES or not path.is_file()):
@@ -257,6 +307,28 @@ def inventory(project):
                         else version[-1] / 1e9) if version else None
             rows.append(dict(path=str(path), name=path.name, kind=kind, status=status, protected=reason,
                              allocated_bytes=total, bulky_bytes=bulky, version=version, modified=modified))
+            if kind == 'folder':
+                rows.extend(_nested_runs(path))
+    return rows
+
+
+def _nested_runs(folder):
+    """Runs saved one level inside an evidence topic folder, listed as runs of their own."""
+    rows = []
+    try:
+        children = sorted(folder.iterdir())
+    except OSError:
+        return rows
+    for path in children:
+        if path.name.startswith('.') or linked(path) or not is_run(path, True):
+            continue
+        try:
+            status, reason, total, bulky, version = inspect(path, 'run')
+        except (OSError, ValueError, KeyError) as error:
+            status, reason, total, bulky, version = 'Unavailable', str(error), None, None, None
+        rows.append(dict(path=str(path), name=folder.name + '/' + path.name, kind='run', status=status,
+                         protected=reason, allocated_bytes=total, bulky_bytes=bulky, version=version,
+                         modified=version[1][-1] / 1e9 if version else None))
     return rows
 
 
@@ -268,7 +340,8 @@ def delete(project, rows, *, entire=False):
         path = Path(row['path'])
         kind = row['kind']
         try:
-            if (path.parent not in roots or path in roots or path.name.startswith('.')
+            nested = kind == 'run' and nested_run_parent(project, path, roots)
+            if ((path.parent not in roots and not nested) or path in roots or path.name.startswith('.')
                     or kind not in {'run', 'file', 'folder'}
                     or kind in {'file', 'folder'} and not roots[path.parent]):
                 raise ValueError('Select a direct entry in a declared evidence folder')

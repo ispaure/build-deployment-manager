@@ -226,13 +226,19 @@ class StorageLifecycleTests(unittest.TestCase):
 
         def approve(box):
             self.assertEqual(box.defaultButton(), box.button(QMessageBox.StandardButton.No))
+            # A sheet on the storage window: the rest of the Manager stays usable.
+            self.assertEqual(box.windowModality(), Qt.WindowModality.WindowModal)
             self.assertTrue((old / 'data').is_file())
             messages.append(box.text())
             return QMessageBox.StandardButton.Yes
 
-        with patch.object(QMessageBox, 'exec', approve), patch.object(QMessageBox, 'information'):
+        with patch.object(QMessageBox, 'exec', approve), patch.object(QMessageBox, 'information') as outcome:
             dialog.quick_cleanup.click()
             self.wait(lambda: not dialog.busy)
+        # One confirmation per cleanup; the outcome stays in the window, not another popup.
+        self.assertEqual(len(messages), 1)
+        outcome.assert_not_called()
+        self.assertIn('Cleanup result: 1 entries removed.', dialog.status.text())
         self.assertIn('1 cache folder', messages[0])
         self.assertFalse(old.exists())
         self.assertTrue((pinned / 'data').is_file())
@@ -315,7 +321,8 @@ class StorageLifecycleTests(unittest.TestCase):
             self.assertEqual((dialog.progress.value(), dialog.progress.maximum()), (1, 2))
             finish_recheck.set()
             self.wait(lambda: refreshing.is_set() and 'Refreshing after cleanup' in dialog.status.text())
-            outcome.assert_called_once()
+            outcome.assert_not_called()
+            self.assertIn('Cleanup result: 2 entries removed.', dialog.status.text())
             self.assertEqual(dialog.progress.maximum(), 0)
             finish_refresh.set()
             self.wait(lambda: not dialog.busy)

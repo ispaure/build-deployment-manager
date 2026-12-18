@@ -383,6 +383,25 @@ class StorageCleanupTests(unittest.TestCase):
         self.assertTrue((replaced / 'payload').exists())
         self.assertTrue((old / 'payload').exists())
 
+    def test_folder_written_after_review_is_still_removed_without_another_review(self):
+        # Caches change size and timestamps while in use. The same reviewed folder
+        # must not be skipped as changed, which would ask for another cleanup review.
+        first = self.project.output('a-first')
+        second = self.project.output('b-second')
+        preview = self.preview(first, second)
+        (first / 'written-later').write_bytes(b'more cache data' * 512)
+
+        def grow_remaining(selection):
+            if selection == {'Build outputs': ['a-first']}:
+                (second / 'written-during-cleanup').write_bytes(b'more' * 4096)
+
+        self.project.before_delete = grow_remaining
+        result = execute(self.project, preview)
+        self.assertEqual(result['removed'], [str(first), str(second)])
+        self.assertEqual(result['skipped'], [])
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+
     def test_replaced_remaining_output_during_first_action_is_never_admitted(self):
         first = self.project.output('a-first')
         second = self.project.output('b-second')

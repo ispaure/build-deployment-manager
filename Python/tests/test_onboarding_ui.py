@@ -140,8 +140,16 @@ class OnboardingUITests(unittest.TestCase):
                 # Manager-owned retained runs are available without adapter storage actions.
                 with patch('build_manager.storage_ui.StorageDialog') as storage_dialog:
                     window.menu_actions['Manage build storage…'].trigger()
-                    storage_dialog.assert_called_once_with(window.panel.project, window.panel)
-                    storage_dialog.return_value.exec.assert_called_once()
+                    # The project's one storage window opens beside the Manager, not modally.
+                    storage_dialog.assert_called_once()
+                    project, parent = storage_dialog.call_args.args
+                    self.assertEqual(project.key, window.panel.project_key)
+                    self.assertIs(parent, window)
+                    storage_dialog.return_value.show.assert_called_once()
+                    storage_dialog.return_value.exec.assert_not_called()
+                    window.menu_actions['Manage build storage…'].trigger()
+                    storage_dialog.assert_called_once()
+                    window.tool_windows.clear()
                 plan = preparation_request(window.panel.configuration.selection()).prepare(window.panel.project)
                 self.assertEqual(plan.operation, 'Check')
             finally:

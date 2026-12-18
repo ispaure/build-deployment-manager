@@ -52,7 +52,11 @@ explains what the action removes and preserves. Confirmation defaults to No.
 
 After confirmation, a fresh preflight checks registration, scope, selected
 entry identity and current protection before the manager delegates any eligible
-entries to their owners.
+entries to their owners. A reviewed folder keeps its identity while its device,
+inode and type match: writes inside a cache change its size and modification
+time, and remeasured sizes do not change what was confirmed, so neither skips
+it. A replaced folder has a new inode and is skipped. A reviewed file must still
+match its size and modification time.
 
 - **Adapter storage** goes through the existing `delete_storage` group/name
   protocol. The project applies its ownership, locking, lease, pin and hold
@@ -77,12 +81,16 @@ evidence or retirement owners apply the live guards at the point of mutation.
 
 ## Request lifecycle
 
-The dialog presents scope and loading first. Inventory, index work and preflight
+The storage window is not modal: one window per project stays open beside the
+Manager, and opening it again brings that window forward. Confirmations are
+sheets on that window. The dialog presents scope and loading first. Inventory, index work and preflight
 run off the Qt thread. Results belong to a request generation so that a stale
 result or error cannot overwrite the current view. Read cancellation is
 cooperative. During deletion, cancellation stops between selected entries and
 allows the admitted operation to finish. Closing waits for that work to drain.
-The cleanup result records completed, skipped and failed entries. Refresh
+The cleanup result records completed, skipped and failed entries and stays in
+the window's status line rather than another popup. Quitting the Manager waits
+for a storage window that agreed to stop after its current removal. Refresh
 ownership and evidence after invalidating affected measurements and before
 allowing further destructive actions.
 

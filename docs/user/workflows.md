@@ -69,7 +69,10 @@ before any run exists.
 
 Open **More → Manage build storage…** for the selected checkout. Use
 **Clean up caches…** to review eligible project-declared rebuildable caches.
-The next build may take longer while caches rebuild.
+The next build may take longer while caches rebuild. The storage window stays
+open beside the Manager, so you can keep working while a review or cleanup
+runs. You confirm each cleanup once; its result appears at the bottom of the
+storage window.
 
 | In **Show storage details** | Action |
 | --- | --- |
@@ -82,7 +85,8 @@ named by UTC time, operation and a short ID. `tmp/build-manager/README.md`
 explains the other `tmp/` folders: `tmp/build/` for build trees and caches,
 `tmp/evidence/` for checks run outside the Manager and `tmp/scratch/` for
 throwaway files. Runs in older folders such as `tmp/test-results/` stay in
-History and in this review.
+History and in this review, including runs saved one topic folder down, such as
+`tmp/test-results/<topic>/<run>`.
 
 Read the preview for paths, effects and exclusions before confirming. The
 Manager rechecks protection and identity after confirmation. Active leases,

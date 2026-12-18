@@ -69,7 +69,7 @@ through them.
 | `credentials` | Rejects secret values; credentials stay protected references. |
 | `configuration_files` | One-time publication of the editable configuration tree. |
 | `shared_resources` | Manager-wide accounts and test machines. |
-| `device_catalog` | Editable device labels. |
+| `device_catalog` | Editable device labels and the per-device "open after install" choice. |
 | `hosts` | Host policy for targets and backends. |
 | `providers` | Delivery provider contract. |
 | `journeys` | Versioned journey intent and evidence contracts. |
@@ -114,7 +114,7 @@ through them.
 | --- | --- |
 | `deployment_commands` | Interactive project deployment commands. |
 | `retained_delivery` | Fresh delivery from retained inputs. |
-| `device_install` | Installs one package on one iOS or Android device. |
+| `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`. |
 | `device_retry` | Reviewed device reinstallation. |
 | `apple_devices` | CoreDevice commands. |
 | `apple_simulators` | Simulator lifecycle. |

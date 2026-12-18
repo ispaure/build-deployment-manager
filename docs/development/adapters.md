@@ -98,7 +98,9 @@ the [registered results layout](project-integration.md#preserve-history-when-cha
 Projects can declare a `test_evidence` list of checkout-relative folders, such
 as `tmp/evidence`, to include older saved runs, loose logs, screenshots or recordings, and
 unstructured evidence folders. Declare only generated evidence folders. The
-manager inspects direct entries, requires matching plan and result records for
+manager inspects direct entries, and runs one topic folder down (such as
+`tmp/test-results/<topic>/<run>`), which History and storage list as runs of
+their own. It requires matching plan and result records for
 runs, and refuses linked locations. A direct folder without run records is
 removed whole by **Remove bulky files**. A `.keep` pin, a workflow hold, an
 active, held or unknown nested run, or a file written within one day protects

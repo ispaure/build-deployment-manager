@@ -189,10 +189,11 @@ class ManagerAPI:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('History limit must be 1–100.')
         bridge = self._project(project)
-        from .test_storage import history_roots
-        roots = history_roots(bridge)
+        from .test_storage import run_listing
+        primary, extras, plan_required = run_listing(bridge)
         return dict(directory=str(bridge.results_directory),
-                    runs=recent_runs(roots[0], limit, extra_directories=roots[1:]) if roots else [])
+                    runs=recent_runs(primary, limit, extra_directories=extras,
+                                     plan_required=plan_required) if primary else [])
 
 
 def plan_info(plan):

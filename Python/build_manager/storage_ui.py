@@ -114,6 +114,7 @@ class StorageDialog(QDialog):
         self._render_selection = {}
         self._preview = None
         self.last_outcome = None
+        self.outcome_text = ''
         self._mutation = False
         self._project_identity = None
         self.cache = None
@@ -397,6 +398,8 @@ class StorageDialog(QDialog):
             message = f'Cleanup · {done} of {total} processed · {message}'
         elif self.mode == 'refresh':
             message = f'Refreshing after cleanup · {message}'
+            if self.outcome_text:
+                message = self.outcome_text + '\n' + message
         if self.task.cancelled.is_set():
             stopping = ('Stopping after the current item finishes…' if self._mutation
                         else 'Stopping storage work…')
@@ -452,7 +455,7 @@ class StorageDialog(QDialog):
                 self.render_timer.stop()
                 self.busy = False
                 if self.mode == 'enroll' and not error:
-                    QMessageBox.information(self, 'Storage adopted', 'The reviewed location is now project-owned. Refreshing its inventory.')
+                    self.outcome_text = 'Storage adopted: the reviewed location is now project-owned.'
                 else:
                     self.show_outcome(value)
                 self.reload(after_cleanup=self.mode == 'delete')
@@ -534,8 +537,11 @@ class StorageDialog(QDialog):
         self.evidence_tab_changed(self.tabs.currentIndex())
         if not cached:
             issues = value.get('issues', ())
-            self.status.setText('Some sizes could not be measured. Open storage details for more information.'
-                                if issues else '')
+            text = [self.outcome_text] if self.outcome_text else []
+            if issues:
+                text.append('Some sizes could not be measured. Open storage details for more information.')
+            self.status.setText('\n'.join(text))
+            self.outcome_text = ''
 
     def category_activated(self, item, column=0):
         from .storage_inventory import SAVED_RUNS
@@ -699,6 +705,24 @@ class StorageDialog(QDialog):
                 QTimer.singleShot(0, self.reject)
             self.update_buttons()
 
+    def select_run(self, run):
+        """Select one saved run folder in an already open window (from Home)."""
+        self.focus_run = str(run)
+        self.more.setChecked(True)
+        self.tabs.setCurrentIndex(self.evidence_tab)
+        if not self.evidence_loaded or any(job['tree'] is self.evidence for job in self._render_jobs):
+            return  # The pending render selects it.
+        for index in range(self.evidence.topLevelItemCount()):
+            item = self.evidence.topLevelItem(index)
+            row = item.data(0, Qt.ItemDataRole.UserRole)
+            if row.get('key', row.get('path')) == self.focus_run:
+                self.evidence.clearSelection()
+                item.setSelected(True)
+                self.evidence.setCurrentItem(item)
+                self.evidence.scrollToItem(item)
+                break
+        self.focus_run = None
+
     def evidence_tab_changed(self, index):
         self.details.clear()
         if not self.snapshot or self.close_requested or not self.more.isChecked():
@@ -835,6 +859,7 @@ class StorageDialog(QDialog):
         box = QMessageBox(QMessageBox.Icon.Warning, 'Review cleanup', message,
                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
         box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setWindowModality(Qt.WindowModality.WindowModal)
         box.button(QMessageBox.StandardButton.Yes).setText(
             {'outputs': 'Delete reviewed files', 'caches': 'Remove caches',
              'bulky': 'Remove bulky files', 'runs': 'Delete entire runs'}[preview.action])
@@ -879,7 +904,9 @@ class StorageDialog(QDialog):
                 message += '\n' + label + ':\n' + '\n'.join(result[key])
         if result.get('skipped') or result.get('failed'):
             message += '\nAn incomplete removal may have removed some files. Refreshing the inventory before another review.'
-        QMessageBox.information(self, title, message)
+        # Report in the window, not another popup: the user already confirmed once.
+        self.outcome_text = title + ': ' + message
+        self.status.setText(self.outcome_text)
 
     def retire_selected(self):
         if self.busy or not self._project_identity:
@@ -892,6 +919,7 @@ class StorageDialog(QDialog):
                           f'Retire {len(rows)} workflows? ' + CONSEQUENCES['retire'],
                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
         box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setWindowModality(Qt.WindowModality.WindowModal)
         box.setDetailedText('\n'.join(row['path'] for row in rows))
         if box.exec() == QMessageBox.StandardButton.Yes:
             project, identity = self.project, self._project_identity
@@ -915,6 +943,7 @@ class StorageDialog(QDialog):
             'Choose only disposable build or QA state.\n\n' + location,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
         box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setWindowModality(Qt.WindowModality.WindowModal)
         if box.exec() == QMessageBox.StandardButton.Yes:
             project = self.project
             self.start(lambda task: project.enroll_storage(kind, location), 'enroll', mutation=True)

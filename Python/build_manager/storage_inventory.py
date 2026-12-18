@@ -19,7 +19,7 @@ from .adapter_sdk import supports
 from .locking import WorkspaceBusy
 from .registry import config_directory
 from .run_retirement import list_held_or_retired_runs
-from .test_storage import inventory as evidence_inventory, result_roots
+from .test_storage import inventory as evidence_inventory, result_roots, run_directories
 
 
 BUILDS = 'Builds and working files'
@@ -74,7 +74,7 @@ def read_owned_inventory(project, *, cancelled=lambda: False,
     evidence = tuple(evidence_inventory(project))
     check_cancelled(cancelled)
     workflows = []
-    for folder in result_roots(project):
+    for folder in run_directories(project):
         check_cancelled(cancelled)
         workflows.extend(list_held_or_retired_runs(folder))
     check_cancelled(cancelled)

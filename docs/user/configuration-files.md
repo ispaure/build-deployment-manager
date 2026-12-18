@@ -8,7 +8,7 @@ data folder is `~/Library/Application Support/BuildDeploymentManager` on macOS,
 
 | Path under application data | What it stores |
 | --- | --- |
-| `configuration/devices/ios.ini`, `configuration/devices/android.ini` | Shared device IDs and labels. |
+| `configuration/devices/ios.ini`, `configuration/devices/android.ini` | Shared device IDs, labels and whether each device opens the app after an install. |
 | `configuration/projects/<name>/registration.json` | Checkout path, last run choices and private presets. |
 | `configuration/projects/<name>/profile.json` | Per-checkout adapter settings where supported. |
 | `configuration/projects/index.json` | Stable registration IDs and current selection. |
@@ -33,7 +33,20 @@ case-sensitive ID and display label per line.
 [devices]
 LabPhone42 = Build lab phone
 LabTablet84 = QA tablet
+
+[open after install]
+LabPhone42 = no
+LabTablet84 = yes
 ```
+
+The optional `[open after install]` section says, per device, whether the app
+opens once Build Manager has installed and verified it. A device missing from
+it stays closed, and **Settings › Devices** writes an explicit `yes` or `no`
+for every device (new devices start at `no`); **Open after install…** switches
+the selected device. `no` is also a standing rule for people and agents working
+by hand: leave the app closed on that device, and read nothing from it, unless
+the owner asks for that specific device. If opening fails (a locked phone), the
+install still counts and the step says why.
 
 Use the hardware serial for Logistics on Android and the UDID for iOS.
 Save and choose **Reload** in the recipient picker. When the project also lists

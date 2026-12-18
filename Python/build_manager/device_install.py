@@ -242,9 +242,22 @@ def android_install(device, package, package_name=None):
     yield dict(installed=installed)
 
 
+# Opening after install ------------------------------------------------------
+# Only for devices whose catalog entry says "open after install = yes".
+
+def ios_open(device, bundle_id):
+    from .apple_devices import device_json
+    device_json(['device', 'process', 'launch', '--device', device, bundle_id], timeout=60)
+
+
+def android_open(device, package_name):
+    adb_run('-s', android_ready(device), 'shell', 'monkey', '-p', package_name,
+            '-c', 'android.intent.category.LAUNCHER', '1')
+
+
 # Commands ----------------------------------------------------------------
 
-def install(platform, device, package, receipt, identity=None):
+def install(platform, device, package, receipt, identity=None, open_app=False):
     device, package, receipt = checked_device(device), Path(package), Path(receipt)
     attempt = receipt.with_name(receipt.stem + '.attempt.json')
     if receipt.exists() or attempt.exists():
@@ -259,6 +272,16 @@ def install(platform, device, package, receipt, identity=None):
     write_json(receipt, dict(record, status='installed'))
     attempt.unlink()
     print('Installed on ' + device + '.', flush=True)
+    if open_app:
+        name = record.get('bundleIdentifier') or record.get('packageName') or identity
+        try:
+            if not name:
+                raise ValueError('the app identifier is unknown')
+            (ios_open if platform == 'ios' else android_open)(device, name)
+            print('Opened the app on ' + device + '.', flush=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            # The install itself succeeded and is recorded.
+            print('Installed, but the app could not be opened on ' + device + ': ' + str(error), file=sys.stderr, flush=True)
     return record
 
 
@@ -271,6 +294,7 @@ def main(argv=None):
     parser.add_argument('--receipt', type=Path)
     parser.add_argument('--bundle-id', help='Expected iOS bundle ID')
     parser.add_argument('--package-name', help='Expected Android package name')
+    parser.add_argument('--open', action='store_true', help='Open the app once it is installed and verified')
     args = parser.parse_args(argv)
     device = checked_device(args.device)
     if args.action == 'ready':
@@ -280,7 +304,7 @@ def main(argv=None):
     if not args.package or not args.receipt:
         parser.error('install needs --package and --receipt.')
     install(args.platform, device, args.package, args.receipt,
-            args.bundle_id if args.platform == 'ios' else args.package_name)
+            args.bundle_id if args.platform == 'ios' else args.package_name, open_app=args.open)
     return 0
 
 
