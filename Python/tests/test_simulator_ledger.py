@@ -191,7 +191,14 @@ class SimulatorCommandTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'does not match'):
                 self.api.delete_simulator(DEVICE, name='Something else', confirmed=True)
             self.assertEqual(calls, [])
-            result = self.api.delete_simulator(DEVICE, name='Portal 2 Client Check', confirmed=True)
+            lent = [{'udid': DEVICE.lower(), 'state': 'active'}]
+            with patch('build_manager.simulator_pool.pool_status', return_value=lent), \
+                    self.assertRaisesRegex(ValueError, 'lent to a running test'):
+                self.api.delete_simulator(DEVICE, name='Portal 2 Client Check', confirmed=True)
+            self.assertEqual(calls, [])
+            others = [{'udid': self.default, 'state': 'active'}, {'udid': DEVICE, 'state': 'idle'}]
+            with patch('build_manager.simulator_pool.pool_status', return_value=others):
+                result = self.api.delete_simulator(DEVICE, name='Portal 2 Client Check', confirmed=True)
         self.assertEqual(result['status'], 'deleted')
         self.assertEqual(calls, ['list', 'delete'])
         self.assertEqual(self.api.simulators()['records'], [])

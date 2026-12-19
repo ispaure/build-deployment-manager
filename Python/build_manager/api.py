@@ -278,7 +278,7 @@ class ManagerAPI:
         if by_udid[udid].get('name') != name:
             raise ValueError('The name does not match the recorded simulator; refusing to delete.')
         from .simulator_pool import pool_status
-        if any(row.get('udid') == record['udid'] and row['state'] == 'active' for row in pool_status()):
+        if any(str(row.get('udid', '')).upper() == udid and row['state'] == 'active' for row in pool_status()):
             raise ValueError('That shared simulator is lent to a running test; delete it once the lease ends.')
         AppleSimulators().remove(udid, name)
         return dict(udid=udid, name=name, status='deleted')
