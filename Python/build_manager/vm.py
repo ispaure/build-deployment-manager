@@ -5,6 +5,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 from .retention import linked
 import platform
@@ -19,12 +20,26 @@ from .profiles import save_json
 from .redaction import Redactor
 
 
+VM_HOME_ENVIRONMENT = 'BUILD_MANAGER_VM_HOME'
+
+
+def vm_home():
+    """The Manager checkout whose VM/ folder holds the dedicated guests' ownership receipts.
+
+    Project tooling imports a pinned copy of this package from its own folder,
+    which has no VM/. The running Manager names its checkout in
+    BUILD_MANAGER_VM_HOME for every step; without it, this package's checkout.
+    """
+    configured = os.environ.get(VM_HOME_ENVIRONMENT, '').strip()
+    return Path(configured).resolve() if configured else Path(__file__).resolve().parents[2]
+
+
 def dedicated_guest(kind, checkout=None):
     """Read the owned registration without starting or probing the guest OS."""
     classes = {'linux': LinuxVM, 'windows': WindowsVM}
     if kind not in classes:
         raise ValueError('Choose linux or windows for a dedicated test machine.')
-    checkout = checkout or Path(__file__).resolve().parents[2]
+    checkout = checkout or vm_home()
     vm = classes[kind](checkout)
     if not vm.read_ownership_receipt():
         return ''
@@ -33,8 +48,8 @@ def dedicated_guest(kind, checkout=None):
 
 
 def resume_dedicated_guest(selected, *, client, checkout=None):
-    """Resume only this checkout's recorded test guest; never adopt a held VM."""
-    checkout = checkout or Path(__file__).resolve().parents[2]
+    """Resume only the Manager checkout's recorded test guest; never adopt a held VM."""
+    checkout = checkout or vm_home()
     for cls in (LinuxVM, WindowsVM):
         vm = cls(checkout, client)
         record = vm.read_ownership_receipt()

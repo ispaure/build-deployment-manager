@@ -68,6 +68,18 @@ class DedicatedVMTests(unittest.TestCase):
             self.assertEqual(client.start(row['uuid'])['status'], 'suspended')
             resume.assert_called_once_with(row, client=client)
 
+    def test_pinned_copy_resumes_the_guest_owned_by_the_checkout_the_manager_names(self):
+        from build_manager import vm
+        with patch.dict(vm.os.environ, {vm.VM_HOME_ENVIRONMENT: ''}):
+            self.assertEqual(vm.vm_home(), Path(vm.__file__).resolve().parents[2])
+        with patch.dict(vm.os.environ, {vm.VM_HOME_ENVIRONMENT: self.folder.name}):
+            self.assertEqual(vm.vm_home(), Path(self.folder.name).resolve())
+            with self.owned(status='suspended'), patch('build_manager.vm.LinuxVM', return_value=self.vm) as linux, \
+                    patch.object(self.vm, 'power') as power:
+                vm.resume_dedicated_guest(dict(uuid='{' + self.record['uuid'] + '}'), client=self.client)
+                power.assert_called_once_with('start')
+                self.assertEqual(linux.call_args.args[0], Path(self.folder.name).resolve())
+
     def test_resume_rejects_unowned_moved_and_busy_guests_without_mutation(self):
         from build_manager.vm import resume_dedicated_guest
         with patch.object(self.vm, 'run') as run:

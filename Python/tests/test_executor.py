@@ -421,6 +421,8 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual(environment['BUILD_MANAGER_CLI'], str(launcher))
                 pinned = executor.phase_environment(Phase('two', ('true',), '.', environment={'BUILD_MANAGER_CLI': 'own'}))
                 self.assertEqual(pinned['BUILD_MANAGER_CLI'], 'own')
+                from build_manager.vm import vm_home
+                self.assertEqual(environment['BUILD_MANAGER_VM_HOME'], str(vm_home()))
 
     def test_secret_values_cannot_be_written_into_serialized_phase_environment(self):
         with self.assertRaisesRegex(ValueError,'inherited'):

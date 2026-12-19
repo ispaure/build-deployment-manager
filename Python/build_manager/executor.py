@@ -106,6 +106,7 @@ def phase_environment(phase):
 
     ``BUILD_MANAGER_CLI`` names the running Manager's command, so project tooling
     can ask it for services, such as ``simulator lease``, without importing it.
+    ``BUILD_MANAGER_VM_HOME`` names the checkout that owns the dedicated test VMs.
     """
     from .test_workers import ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED
     environment = {key: value for key, value in os.environ.items()
@@ -113,6 +114,9 @@ def phase_environment(phase):
     cli = manager_cli()
     if cli:
         environment[MANAGER_CLI_ENVIRONMENT] = cli
+    from .vm import VM_HOME_ENVIRONMENT, vm_home
+    # Steps may run a pinned copy of this package; ownership receipts stay with this checkout.
+    environment[VM_HOME_ENVIRONMENT] = str(vm_home())
     environment.update(phase.environment)
     # Logs and structured progress are decoded as UTF-8. Redirected Python
     # output otherwise defaults to the Windows code page and loses Unicode.

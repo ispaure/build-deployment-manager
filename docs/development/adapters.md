@@ -517,6 +517,13 @@ than fall back to Xcode's default simulators. Projects that run against a
 pinned Manager snapshot reach the running Manager this way too, because the
 snapshot can predate leases.
 
+Every phase also gets `BUILD_MANAGER_VM_HOME`, the running Manager's checkout.
+Its `VM/` folder holds the ownership receipts of the dedicated Linux and Windows
+test machines. A pinned snapshot has no `VM/` of its own, so `build_manager.vm`
+reads the receipts there: that is how a step can resume the Manager's own
+suspended test machine, for example after the host restarts. Guests without a
+receipt there are still never resumed or adopted.
+
 `simulator_pool.SimulatorPool` keeps up to `capacity` simulators per
 (device type, runtime) profile. The default capacity is the Manager's
 per-platform [test worker](project-integration.md) limit, so a phase that
