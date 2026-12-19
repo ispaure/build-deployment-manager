@@ -24,6 +24,8 @@ class RunView(QWidget):
     review_requested = Signal()
     attention_changed = Signal()
     diagnostics_requested = Signal(str)
+    artifact_launch_requested = Signal(str)
+    selection_launch_requested = Signal(tuple)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -146,6 +148,17 @@ class RunView(QWidget):
         self.outcome_view.blocker_requested.connect(self.show_blocking_step)
         self.outcome_view.files_requested.connect(lambda: self.tabs.setCurrentWidget(self.delivery_page))
         self.outcome_view.diagnostics_requested.connect(lambda: self.diagnostics_requested.emit(self.selected))
+        # The selected card's or step's builds open from the side pane, in List and Map alike.
+        self.selection_launcher = None
+        self.selection_launch = style_button(QPushButton())
+        self.selection_launch.setAccessibleName('Open the selected build')
+        self.selection_launch.hide()
+        self.selection_launch.clicked.connect(lambda: self.selection_launch_requested.emit(self.selection_launch_steps))
+        self.selection_launch_steps = ()
+        launch_row = QHBoxLayout()
+        launch_row.addWidget(self.selection_launch)
+        launch_row.addStretch()
+        self.results_workspace.run_summary_layout.insertLayout(1, launch_row)
         self.delivered = QTreeWidget()
         self.delivered.setHeaderLabels(['Destination / prepared file', 'Outcome', 'Identity / location'])
         self.delivered.setAccessibleName('Delivery outcomes and retained files')
@@ -164,6 +177,14 @@ class RunView(QWidget):
                                                                 self.inspect_delivery.setVisible(item is not None)))
         self.inspect_delivery.hide()
         delivery_layout.addWidget(self.inspect_delivery)
+        # The caller says which retained files open here (set_artifact_launcher).
+        self.artifact_launcher = None
+        self.launch_artifact = style_button(QPushButton('Open build'))
+        self.launch_artifact.setAccessibleName('Open the selected retained build')
+        self.launch_artifact.hide()
+        self.launch_artifact.clicked.connect(self.request_artifact_launch)
+        self.delivered.currentItemChanged.connect(self.refresh_artifact_launch)
+        delivery_layout.addWidget(self.launch_artifact)
         layout.addWidget(self.pages, 1)
         summary_layout = self.results_workspace.run_summary_layout
         summary_layout.insertWidget(1, self.activity)
@@ -501,7 +522,27 @@ class RunView(QWidget):
             self.live_facts().get(self.selected, {}), state, reason, self.phases)
         self.show_detail(self.rows.get(self.selected))
 
+    def set_selection_launcher(self, lookup):
+        """lookup(step IDs) -> app_launch.Launchables, for the selection's Summary button."""
+        self.selection_launcher = lookup
+        self.refresh_selection_launch()
+
+    def refresh_selection_launch(self):
+        grouped = self.results_workspace.flow
+        narrowed = bool(self.selected) or grouped.has_group_scope()
+        steps = tuple(self.scoped_facts()) if self.plan is not None and narrowed else ()
+        if set(steps) == set(self.facts):
+            steps = ()      # the whole run: the footer's Launch build already offers it
+        builds = [item for item in (self.selection_launcher(steps) if steps and self.selection_launcher else ())
+                  if item.available]
+        self.selection_launch_steps = steps
+        if builds:
+            self.selection_launch.setText(builds[0].label() if len(builds) == 1 else f'Launch one of {len(builds)} builds…')
+            self.selection_launch.setToolTip('Opens the retained build; the run and its evidence stay unchanged.')
+        self.selection_launch.setVisible(bool(builds))
+
     def refresh_outcome(self):
+        self.refresh_selection_launch()
         if not self.plan:
             if self.run_error:
                 self.diagnosis = diagnose(None, {}, outcome=self.outcome, run_error=self.run_error)
@@ -901,6 +942,10 @@ class RunView(QWidget):
                 row.setToolTip(2, path)
                 row.setData(0, Qt.ItemDataRole.UserRole, key)
                 row.setData(0, Qt.ItemDataRole.UserRole + 1, ('artifact', key, path))
+                build = self.artifact_launcher(path) if self.artifact_launcher else None
+                if build is not None:
+                    row.setToolTip(0, build.label() + (' · ' + build.issue if build.issue else '') +
+                                   '\nSHA-256: ' + artifact.get('sha256', 'Not recorded'))
                 self.delivered.addTopLevelItem(row)
         for index in range(self.delivered.topLevelItemCount()):
             row = self.delivered.topLevelItem(index)
@@ -910,6 +955,32 @@ class RunView(QWidget):
                     self.delivered.setCurrentItem(item)
         self.delivered.verticalScrollBar().setValue(scroll)
         self.filter_delivered()
+
+    def set_artifact_launcher(self, lookup):
+        """lookup(recorded path) -> app_launch.Launchable or None, for the Artifacts tab's Open build."""
+        self.artifact_launcher = lookup
+        self.refresh_artifact_launch(self.delivered.currentItem())
+
+    def selected_launchable(self, item=None):
+        item = self.delivered.currentItem() if item is None else item
+        identity = item.data(0, Qt.ItemDataRole.UserRole + 1) if item is not None else None
+        if not identity or identity[0] != 'artifact' or self.artifact_launcher is None:
+            return None
+        return self.artifact_launcher(identity[2])
+
+    def refresh_artifact_launch(self, item=None, previous=None):
+        build = self.selected_launchable(item)
+        self.launch_artifact.setVisible(build is not None)
+        if build is not None:
+            self.launch_artifact.setText(build.label())
+            self.launch_artifact.setEnabled(build.available)
+            self.launch_artifact.setToolTip(build.issue or 'Opens the retained build; the run and its evidence stay unchanged.')
+
+    def request_artifact_launch(self):
+        item = self.delivered.currentItem()
+        identity = item.data(0, Qt.ItemDataRole.UserRole + 1) if item is not None else None
+        if identity and identity[0] == 'artifact':
+            self.artifact_launch_requested.emit(identity[2])
 
     def refresh_artifact_availability(self):
         for index in range(self.delivered.topLevelItemCount()):

@@ -168,14 +168,31 @@ class GroupedFlowView(QWidget):
         self.set_facts({})
         self.timer.start(0)
 
-    def set_card_actions(self, actions):
+    def set_card_actions(self, actions, *fallbacks, several=None):
+        """One action per card: the first mapping in which exactly one of its steps has one.
+
+        When several of a card's steps match the last mapping, ``several`` (a
+        label) stands for them all and targets the first; otherwise that card
+        gets no action.
+        """
         grouped = {}
+        mappings = (actions, *fallbacks)
         if self.plan is not None:
             for key, members in self.grouped.members.items():
-                matches = [step for step in members if step in actions]
-                if len(matches) == 1:
-                    grouped[key] = (actions[matches[0]], matches[0])
+                for choices in mappings:
+                    matches = [step for step in members if step in choices]
+                    if len(matches) == 1:
+                        grouped[key] = (choices[matches[0]], matches[0])
+                    elif matches and several is not None and choices is mappings[-1]:
+                        grouped[key] = (several, matches[0])
+                    if matches:
+                        break
         self.canvas.set_card_actions(grouped)
+
+    def card_steps(self, step):
+        """Every step of the card that holds step."""
+        return next((tuple(members) for members in self.grouped.members.values() if step in members), (step,)) \
+            if self.plan is not None else (step,)
 
     def fit(self):
         self.map._end_pointer_follow()

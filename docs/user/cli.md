@@ -115,6 +115,15 @@ Inspect each fresh plan with `show-plan`, execute it in a new run directory
 with the required confirmation and complete any per-step review. Both commands
 preserve the original evidence.
 
+## Open a retained build
+
+`launch RUN --list` lists the builds a saved run can open, with an index, the
+step that built each one, where it opens and, for another operating system,
+why it cannot open here. `launch RUN --index N` opens one; plain `launch RUN`
+opens the run's only build when exactly one can open here. Progress goes to
+standard error and the JSON result names what was opened. The same rules as
+[the GUI](guided-ui.md#open-a-build) choose the simulator or emulator.
+
 ## Cancel a live run
 
 Interrupt the original process for cooperative cleanup. From another terminal,

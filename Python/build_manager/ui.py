@@ -369,7 +369,18 @@ class ManagerPanel(QWidget):
         self.run_problems = QPushButton('View problems', self)
         self.run_problems.clicked.connect(self.run_view.show_problems)
         self.run_view.review_requested.connect(self.continue_run.click)
-        self.run_view.results_workspace.flow.card_action_requested.connect(self.retry_device_install)
+        from .launch_ui import LaunchController
+        self.launcher = LaunchController(self, status=lambda text: self.status.setText(self.redact(text)),
+                                         error=self.show_launch_error)
+        self.launch_build = self.launcher.button
+        self.launcher.changed.connect(lambda: (self.run_view.refresh_artifact_launch(),
+                                               self.run_view.refresh_selection_launch()))
+        self.run_view.set_selection_launcher(lambda steps: [item for item in self.launcher.items if item.step in steps])
+        self.run_view.selection_launch_requested.connect(self.launcher.request_steps)
+        self.run_view.set_artifact_launcher(self.launcher.for_record)
+        self.run_view.artifact_launch_requested.connect(self.launch_recorded_build)
+        self.card_retry_steps = set()
+        self.run_view.results_workspace.flow.card_action_requested.connect(self.card_action)
         self.run_view.attention_changed.connect(self.update_run_actions)
         self.stages.addWidget(run_page)
 
@@ -419,8 +430,8 @@ class ManagerPanel(QWidget):
         for left, right in (
                 ((), (self.prepare,)),
                 ((self.back,), (self.start,)),
-                ((self.cancel,), (self.open_results, self.run_problems, self.retry_device, self.continue_run,
-                                  self.more_run_actions)),
+                ((self.cancel,), (self.open_results, self.run_problems, self.launch_build, self.retry_device,
+                                  self.continue_run, self.more_run_actions)),
                 ((self.refresh_history_button, self.resume), (self.view_history_button,))):
             page = QWidget()
             actions = WrappingLayout(page)
@@ -732,8 +743,12 @@ class ManagerPanel(QWidget):
         retry_phases = candidates(self.run_view.plan,
             dict(status=self.run_view.outcome, phases=list(self.run_view.facts.values()))) if self.run_view.plan else []
         retryable = bool(retry_phases)
-        self.run_view.results_workspace.flow.set_card_actions(
-            {phase.id: 'Retry install' for phase in retry_phases} if not getattr(self, 'is_busy', False) else {})
+        retry_actions = {phase.id: 'Retry install' for phase in retry_phases} if not getattr(self, 'is_busy', False) else {}
+        self.card_retry_steps = set(retry_actions)
+        # Builds open while other work continues; a retry stays the card's first action.
+        launch_actions = self.launcher.refresh(self.run_view.facts.values(), self.run_view.evidence_root)
+        self.run_view.results_workspace.flow.set_card_actions(retry_actions, launch_actions, several=(
+            'Launch…', 'Choose which of this card\'s builds to open. The run and its evidence stay unchanged.'))
         self.retry_device.setVisible(retryable)
         self.retry_device.setEnabled(retryable and not getattr(self, 'is_busy', False))
         self.retained_delivery.setEnabled(bool(self.result) and not getattr(self, 'is_busy', False))
@@ -743,9 +758,9 @@ class ManagerPanel(QWidget):
             row.get('status') == 'awaiting_review' for row in self.run_view.facts.values()))
         unknown = self.run_view.outcome == 'unknown' or any(row.get('status') == 'unknown' for row in self.run_view.facts.values())
         primary = self.run_problems if unknown else self.continue_run if approval else self.run_problems if problems else (
-            self.continue_run if review else self.open_results)
+            self.continue_run if review else self.launch_build if self.launcher.available() else self.open_results)
         # One filled next step; the other run actions stay reachable as quiet commands.
-        for button in (self.open_results, self.run_problems, self.continue_run):
+        for button in (self.open_results, self.run_problems, self.launch_build, self.continue_run):
             style_button(button, 'primary' if button is primary else 'quiet')
         # The results folder is a footer button only when it is the next step.
         self.open_results.setVisible(primary is self.open_results)
@@ -1050,6 +1065,22 @@ class ManagerPanel(QWidget):
         self.set_busy(True)
         self.status.setText('Queued…')
         self.session.launch(self.project.interpreter, path, run, confirmed=confirmed, preset=self.preset_label())
+
+    def card_action(self, step):
+        """A workflow card's button: retry its device install, or open the build it retained."""
+        if step in self.card_retry_steps:
+            self.retry_device_install(step)
+        else:
+            self.launcher.request_steps(self.run_view.results_workspace.flow.card_steps(step))
+
+    def launch_recorded_build(self, path):
+        build = self.launcher.for_record(path)
+        if build is not None:
+            self.launcher.start(build)
+
+    def show_launch_error(self, title, message):
+        from .ui_components import show_error
+        show_error(self.window() or self, title, self.redact(message))
 
     def retry_device_install(self, step=None):
         from .device_retry import RETRY_CONNECTION, candidates, prepare

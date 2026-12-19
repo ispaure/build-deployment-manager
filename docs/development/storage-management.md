@@ -72,6 +72,13 @@ named **Dead app copies**, not counted twice. These copies are left behind when
 an app is reinstalled. Group and simulator notes total them. The window's
 summary line repeats the count and size of unowned simulators.
 
+Opening a retained build (`app_launch`) unpacks or copies it into
+`launches/<checksum prefix>/` under the Manager's cache folder
+(`registry.cache_directory()`), never into a checkout or run folder. Each
+launch reuses a verified copy and removes all but the five most recently
+launched ones under `launches.lock`. A build installed into a simulator or
+emulator then lives in that device, like any other installed app.
+
 ## Preview and deletion authority
 
 A cleanup preview binds the selected project and inventory identities, intended

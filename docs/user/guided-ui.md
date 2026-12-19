@@ -174,8 +174,9 @@ the next failed step. When a step fails because of a test, **Summary** names the
 failing test and shows its full traceback. **Tests** lists failed and erroring
 tests first and opens the first one with its traceback.
 
-The footer offers one filled next step, such as **View problems** or **Review
-and continue this run…**. **Open results folder…** appears there when it is the
+The footer offers one filled next step, such as **View problems**, **Review
+and continue this run…** or, after a successful build, **Launch build…**
+([open a build](#open-a-build)). **Open results folder…** appears there when it is the
 next step; otherwise it is in **More**, with **Prepare delivery from saved
 run…** where the project offers it.
 
@@ -188,6 +189,38 @@ switch evidence for the selected card or step.
 | **Tests** | Declared cases, outcomes and reported timings. Search or filter by outcome and, when the report includes stage metadata, by Smoke, Regression, Extended or Unspecified. Filters change the visible results only. |
 | **Logs** | Output captured for the selected step. A saved log can be missing after storage cleanup. |
 | **Artifacts / Deliveries** | Packages, recipients, action outcomes and available receipts, when present. |
+
+### Open a build
+
+When a build step passes, the run offers to open what it built, from a live
+run or a saved one:
+
+| Build | Where it opens |
+| --- | --- |
+| macOS app (a ZIP holding a `.app`) | On this Mac |
+| iOS Simulator app (a ZIP or IPA holding a simulator `.app`) | In an iOS Simulator |
+| Android APK | In an Android emulator |
+| Linux or Windows program (an `.AppImage`, ELF program or `.exe`, alone or in a ZIP) | On that system only, when the Manager runs there |
+
+Use **Launch build…** in the footer for the whole run. Select a card or step
+in **List** or **Map** and **Summary** offers that selection's build, such as
+**Open Sarahmon in iOS Simulator**. In **Map**, the build's card also carries
+**Launch app**, **Open in Simulator** or **Open in Emulator**. When a run (or
+one card) produced several builds, the button offers a menu of them. In
+**Artifacts**, select a package and use its **Open …** button. A Linux or
+Windows build listed on another system says so; the Manager does not start a
+virtual machine to show it.
+
+The Manager checks the saved file against its recorded checksum, then unpacks
+a copy into its own cache (the five most recent builds are kept), so the run
+and its evidence are unchanged. The iOS Simulator used is one of Xcode's own:
+the one already running, otherwise the one you used last that fits the app
+(iPhone or iPad, minimum iOS). Shared test simulators and project simulators
+are never used. An Android build goes to an emulator you already have running,
+otherwise your most recently used one starts; Manager test emulators and
+physical phones are never used. If an app with the same package but a
+different signature is already installed there, the Manager reports it instead
+of removing it. Device builds go to phones through a reviewed delivery.
 
 The workflow cards beside these tabs show live or saved state, dependencies,
 waiting reasons and step durations. Switch between **List** and **Map**, then

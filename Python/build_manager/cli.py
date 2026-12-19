@@ -226,6 +226,11 @@ def parser_for_cli():
     retry.add_argument('--step', required=True)
     retry.add_argument('--connection', metavar='IP:PORT', help='New wireless debugging endpoint for the same supported Android recipient')
     retry.add_argument('--output', type=Path, required=True, help='New plan file; does not execute the install')
+    launch = sub.add_parser('launch', help='List or open the builds a saved run retained: on this Mac, in an iOS Simulator or Android emulator, or on Linux/Windows when this is that OS')
+    launch.add_argument('run', type=Path, help='Run folder or its result.json')
+    which = launch.add_mutually_exclusive_group()
+    which.add_argument('--list', action='store_true', help='Only list the run\'s launchable builds')
+    which.add_argument('--index', type=int, help='Open the build with this index from --list')
     retained = sub.add_parser('retained-delivery', help='Prepare a new project-owned delivery from a saved run; does not execute it')
     retained.add_argument('run_directory', type=Path)
     retained.add_argument('--project')
@@ -405,6 +410,17 @@ def execute(args, api):
         prepared = prepare(args.run, args.step, connection=args.connection)
         prepared.save(args.output)
         return dict(plan=str(args.output.resolve()), identity=prepared.identity, warning=prepared.settings['warning'])
+    if command == 'launch':
+        from .app_launch import describe, launch, run_launchables
+        items = run_launchables(args.run)
+        rows = [describe(item, index) for index, item in enumerate(items)]
+        available = [index for index, item in enumerate(items) if item.available]
+        index = args.index if args.index is not None else available[0] if len(available) == 1 and not args.list else None
+        if index is None:
+            return dict(builds=rows, launched=None)
+        if not 0 <= index < len(items):
+            raise ValueError('Choose a build index from --list.')
+        return dict(builds=rows, launched=index, message=launch(items[index], progress=lambda text: print(text, file=sys.stderr, flush=True)))
     if command == 'retained-delivery':
         if args.output.exists():
             raise ValueError('Choose a new plan path; preserve existing evidence.')

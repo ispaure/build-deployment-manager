@@ -117,6 +117,7 @@ through them.
 | `retained_delivery` | Fresh delivery from retained inputs. |
 | `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`. |
 | `device_retry` | Reviewed device reinstallation. |
+| `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system; never on test infrastructure. |
 | `apple_devices` | CoreDevice commands. |
 | `legacy_ios` | iPhones and iPads on iOS 16 and older, which CoreDevice cannot reach: listing, installing and copying into an app's Documents over USB through the external pymobiledevice3 tool. |
 | `apple_signing` | Apple development signing settings, profile resolution and Xcode-driven profile refresh. |
@@ -198,6 +199,7 @@ through them.
 | `workflow_icons` | Platform and service badges. |
 | `grouped_workflow_ui` | Dormant nested card browser; kept intentionally. |
 | `retained_delivery_ui` | Delivery from a saved run. |
+| `launch_ui` | Launch buttons and menus for a run's retained builds. |
 | `deployment_commands_ui` | Interactive deployment commands. |
 | `storage_ui` | Storage and cleanup. |
 | `bulk_cleanup_ui` | Bulk clean up analysis and progress windows. |

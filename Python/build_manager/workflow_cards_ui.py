@@ -111,6 +111,10 @@ class CardActivityLabel(QLabel):
         layout.endLayout()
 
 
+RETRY_TOOLTIP = ('Retry the same prepared app on this device. The earlier installation may have completed; '
+                 'its result is preserved.')
+
+
 class FlowCanvas(QWidget):
     selected = Signal(str)
     card_action_requested = Signal(str)
@@ -174,10 +178,12 @@ class FlowCanvas(QWidget):
                 button.setVisible(visible)
                 if action:
                     label, target = action
+                    # A label may carry its own tooltip as (label, tooltip).
+                    label, tooltip = label if isinstance(label, tuple) else (label, RETRY_TOOLTIP)
                     button.setText(label)
                     button.setProperty('actionKey', target)
                     button.setAccessibleName(label + ': ' + target)
-                    button.setToolTip('Retry the same prepared app on this device. The earlier installation may have completed; its result is preserved.')
+                    button.setToolTip(tooltip)
         if changed:
             self.adjustSize()
             self.updateGeometry()
