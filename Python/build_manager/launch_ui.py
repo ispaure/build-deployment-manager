@@ -111,12 +111,7 @@ class LaunchController(QObject):
         else:
             self.button.setText('Launch build…')
             self.button.setToolTip('Open one of the builds this run retained.')
-            for item in self.items:
-                action = self.menu.addAction(item.label() + ('' if item.available else ' — not on this computer'))
-                action.setToolTip(item.issue or item.name + ' from ' + item.step)
-                action.setEnabled(item.available and item.sha256 not in self.running)
-                action.triggered.connect(lambda checked=False, item=item: self.start(item))
-            self.menu.setToolTipsVisible(True)
+            self.add_menu_actions(self.menu, self.items)
             self.button.setMenu(self.menu if self.items else None)
         self.button.setVisible(bool(available))
         self.button.setEnabled(bool(available) and not (busy and len(available) == 1))
@@ -129,17 +124,31 @@ class LaunchController(QObject):
         if len(available) == 1 and len(self.items) == 1:
             self.start(available[0])
 
+    def add_menu_actions(self, menu, items):
+        """One action per build in menu (a context menu or the button's), disabled with the reason
+        when it cannot open here or is already opening. Returns the actions added."""
+        actions = []
+        for item in items:
+            action = menu.addAction(item.label() + ('' if item.available else ' — not on this computer'))
+            action.setToolTip(item.issue or item.name + ' from ' + item.step)
+            action.setEnabled(item.available and item.sha256 not in self.running)
+            action.triggered.connect(lambda checked=False, item=item: self.start(item))
+            actions.append(action)
+        if actions:
+            menu.setToolTipsVisible(True)
+        return actions
+
+    def builds_of(self, steps):
+        return [item for item in self.items if item.step in steps]
+
     def request_steps(self, steps):
         """A card's action: open its one build, or choose among its several."""
-        items = [item for item in self.items if item.step in steps and item.available]
+        items = [item for item in self.builds_of(steps) if item.available]
         if len(items) == 1:
             self.start(items[0])
         elif items:
             menu = QMenu(self.button)
-            for item in items:
-                action = menu.addAction(item.label())
-                action.setEnabled(item.sha256 not in self.running)
-                action.triggered.connect(lambda checked=False, item=item: self.start(item))
+            self.add_menu_actions(menu, items)
             self.popup(menu)
 
     def popup(self, menu):

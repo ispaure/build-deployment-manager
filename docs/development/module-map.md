@@ -117,7 +117,7 @@ through them.
 | `retained_delivery` | Fresh delivery from retained inputs. |
 | `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`. |
 | `device_retry` | Reviewed device reinstallation. |
-| `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system; never on test infrastructure. |
+| `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system, plus the checkout's own launch script for this system; never on test infrastructure. |
 | `apple_devices` | CoreDevice commands. |
 | `legacy_ios` | iPhones and iPads on iOS 16 and older, which CoreDevice cannot reach: listing, installing and copying into an app's Documents over USB through the external pymobiledevice3 tool. |
 | `apple_signing` | Apple development signing settings, profile resolution and Xcode-driven profile refresh. |

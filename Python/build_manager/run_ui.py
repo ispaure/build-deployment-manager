@@ -166,6 +166,8 @@ class RunView(QWidget):
         self.delivered.setColumnWidth(1, 150)
         self.delivered.setAlternatingRowColors(True)
         self.delivered.itemActivated.connect(self.inspect_delivered)
+        self.delivered.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.delivered.customContextMenuRequested.connect(self.delivered_menu)
         self.delivery_page = QWidget()
         delivery_layout = QVBoxLayout(self.delivery_page)
         delivery_layout.addWidget(self.delivered, 1)
@@ -179,6 +181,7 @@ class RunView(QWidget):
         delivery_layout.addWidget(self.inspect_delivery)
         # The caller says which retained files open here (set_artifact_launcher).
         self.artifact_launcher = None
+        self.artifact_menu_actions = None   # (menu, [build]) -> actions, from the caller's launcher
         self.launch_artifact = style_button(QPushButton('Open build'))
         self.launch_artifact.setAccessibleName('Open the selected retained build')
         self.launch_artifact.hide()
@@ -975,6 +978,22 @@ class RunView(QWidget):
             self.launch_artifact.setText(build.label())
             self.launch_artifact.setEnabled(build.available)
             self.launch_artifact.setToolTip(build.issue or 'Opens the retained build; the run and its evidence stay unchanged.')
+
+    def delivered_menu(self, point):
+        """Right-click in Artifacts: inspect the row, or open the build it is."""
+        item = self.delivered.itemAt(point)
+        if item is None:
+            return
+        self.delivered.setCurrentItem(item)
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self.delivered)
+        menu.addAction('Inspect result', lambda: self.inspect_delivered(item))
+        build = self.selected_launchable(item)
+        if build is not None and self.artifact_menu_actions is not None:
+            menu.addSeparator()
+            self.artifact_menu_actions(menu, [build])
+        self.results_workspace.show_menu(menu, self.delivered.viewport().mapToGlobal(point))
+        menu.deleteLater()
 
     def request_artifact_launch(self):
         item = self.delivered.currentItem()

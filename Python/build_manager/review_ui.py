@@ -175,6 +175,10 @@ class ReviewPlanView(QWidget):
         self.tasks.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         self.tasks.setColumnWidth(2, 80)
         self.tasks.currentItemChanged.connect(self.task_changed)
+        # The caller may add right-click actions for a card's or step's IDs (task_menu_actions).
+        self.task_menu_actions = None
+        self.tasks.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tasks.customContextMenuRequested.connect(self.task_menu)
         self.tasks.itemExpanded.connect(lambda _: self.size_task_list(False))
         self.tasks.itemExpanded.connect(lambda _: self.refresh_rows(force_tests=True))
         self.tasks.itemCollapsed.connect(lambda _: self.refresh_rows(force_tests=True))
@@ -588,6 +592,25 @@ class ReviewPlanView(QWidget):
             self.tasks.setEnabled(True)
             self.flow.setEnabled(True)
             self.rendering_finished.emit()
+
+    def task_menu(self, point):
+        """Right-click on a card or step row: the caller's actions for its steps, if any."""
+        item = self.tasks.itemAt(point)
+        if item is None or self.task_menu_actions is None:
+            return
+        group, step = item.data(0, Qt.ItemDataRole.UserRole + 3), item.data(0, Qt.ItemDataRole.UserRole)
+        steps = (tuple(key for key, owner in self.task_owners.items() if owner == group) if group
+                 else (step,) if step else ())
+        if not steps:
+            return
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self.tasks)
+        if self.task_menu_actions(menu, steps):
+            self.show_menu(menu, self.tasks.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def show_menu(self, menu, position):
+        menu.exec(position)
 
     def card_row(self, group):
         if group not in self.card_rows:

@@ -17,9 +17,14 @@ one started from the CLI, shows **● Live** and updates as that process saves i
 progress; viewing never takes the run's locks, so it cannot slow or block it.
 History lists each run's preset; filter by it beside the search. Click a column
 heading to sort; newest runs come first. Right-click a
-run to open it, show its folder, or **Clean up this run…**, which opens storage
-cleanup with that run selected; pinned, held and active runs are kept.
+run to open it, show its folder, open one of its builds without opening the run
+(see [open a build](#open-a-build); progress shows below the list), or **Clean
+up this run…**, which opens storage cleanup with that run selected; pinned,
+held and active runs are kept.
 **Clean up…** opens the same cleanup for the whole project.
+Right-click a project, or use **Open a build** above its history, to open the
+newest build of each kind from its recent runs (each shows how old its run is)
+or to start the app with the checkout's own launch script for this system.
 
 **Disk space…** shows what the project takes on disk: **Git history**, **Saved
 runs**, **Other tmp files** and **Checkout files**, with each share. Switch between the
@@ -202,14 +207,25 @@ run or a saved one:
 | Android APK | In an Android emulator |
 | Linux or Windows program (an `.AppImage`, ELF program or `.exe`, alone or in a ZIP) | On that system only, when the Manager runs there |
 
-Use **Launch build…** in the footer for the whole run. Select a card or step
-in **List** or **Map** and **Summary** offers that selection's build, such as
-**Open Sarahmon in iOS Simulator**. In **Map**, the build's card also carries
+The quickest way is to right-click the project in **Home**: it lists the
+newest build of each kind across the project's recent runs. Right-click a run
+in **Home › Run history** for that run's builds, under **Open a build**. In a run window, use **Launch
+build…** in the footer for the whole run, or right-click a card or step in
+**List**, or a package in **Artifacts**. Select a card or step in **List** or
+**Map** and **Summary** also offers that selection's build, such as **Open
+Sarahmon in iOS Simulator**. In **Map**, the build's card also carries
 **Launch app**, **Open in Simulator** or **Open in Emulator**. When a run (or
 one card) produced several builds, the button offers a menu of them. In
 **Artifacts**, select a package and use its **Open …** button. A Linux or
 Windows build listed on another system says so; the Manager does not start a
 virtual machine to show it.
+
+A desktop project whose checkout has launch scripts beside it, such as
+`LaunchFoo_MAC.command`, `LaunchFoo_WIN.bat` or `LaunchFoo_LINUX.sh`, also
+offers **Launch Foo from its checkout** in Home. Only the script for the system
+the Manager runs on is listed. It runs the checkout's current source, not a
+saved build: a `.command` opens in Terminal, a `.bat` in a console window and a
+Linux script in a terminal emulator when one is installed.
 
 The Manager checks the saved file against its recorded checksum, then unpacks
 a copy into its own cache (the five most recent builds are kept), so the run

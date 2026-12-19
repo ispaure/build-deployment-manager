@@ -98,9 +98,20 @@ class ReadProjects(QRunnable):
                 primary, extras, plan_required = run_listing(ProjectBridge(self.registry, key))
                 rows = recent_runs(primary, 100, self.cancelled.is_set, extra_directories=extras,
                                    plan_required=plan_required) if primary else []
-                self.results.put((key, rows, ''))
             except Exception as error:  # a moved or broken checkout is shown, never raised
-                self.results.put((key, [], str(error)))
+                self.results.put((key, [], str(error), []))
+                continue
+            try:
+                # Reports are read once per change; the newest build of each kind opens from Home,
+                # after the checkout's own launch script for this system, if it has one.
+                from .app_launch import checkout_launchers, latest_builds
+                project = self.registry.read()['projects'].get(key, {})
+                builds = [(item, dict(path=item.path)) for item in
+                          checkout_launchers(project.get('root', ''), project.get('name') or key)]
+                builds += latest_builds(rows)
+            except Exception:  # a build list never hides the run history
+                builds = []
+            self.results.put((key, rows, '', builds))
 
 
 class HomeView(QWidget):
@@ -120,6 +131,7 @@ class HomeView(QWidget):
         super().__init__(parent)
         self.registry = registry
         self.history = {}
+        self.builds = {}    # key -> [(app_launch.Launchable, history row)], newest of each kind
         self.errors = {}
         self.running = {}
         self.job = None
@@ -168,6 +180,8 @@ class HomeView(QWidget):
         self.projects.setStyleSheet('QListWidget::item { padding: 6px 4px; }')
         self.projects.currentItemChanged.connect(self.show_project)
         self.projects.itemActivated.connect(lambda item: self.new_run_requested.emit(item.data(Qt.ItemDataRole.UserRole)))
+        self.projects.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.projects.customContextMenuRequested.connect(self.project_menu)
         side.addWidget(self.projects, 1)
         splitter.addWidget(left)
 
@@ -277,6 +291,17 @@ class HomeView(QWidget):
         self.space_button.setToolTip('See what this project takes on disk: checkout, Git, saved runs, tmp and '
                                      'simulators outside the checkout')
         self.space_button.clicked.connect(lambda: self.space_requested.emit(self.key()))
+        self.builds_button = QToolButton()
+        self.builds_button.setText('Open a build')
+        self.builds_button.setAccessibleName('Open one of this project\'s latest builds')
+        self.builds_button.setToolTip('The checkout\'s launch script for this computer, and the newest build of '
+                                      'each kind in this project\'s saved runs: a Mac app, an iOS Simulator app, an APK…')
+        self.builds_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.builds_menu = QMenu(self.builds_button)
+        self.builds_menu.aboutToShow.connect(lambda: self.fill_build_menu(self.builds_menu, self.key()))
+        self.builds_button.setMenu(self.builds_menu)
+        self.builds_button.hide()
+        history_row.addWidget(self.builds_button)
         history_row.addWidget(self.space_button)
         history_row.addWidget(self.cleanup_button)
         history_row.addWidget(self.refresh_button)
@@ -289,6 +314,15 @@ class HomeView(QWidget):
         self.history_view.tree.currentItemChanged.connect(
             lambda item, *_: self.open_saved_button.setEnabled(item is not None))
         body.addWidget(self.history_view, 1)
+        # Builds open from a run's right-click menu; progress and outcome show here.
+        self.launch_status = QLabel()
+        self.launch_status.setWordWrap(True)
+        self.launch_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.launch_status.setAccessibleName('Build launch status')
+        self.launch_status.hide()
+        body.addWidget(self.launch_status)
+        from .launch_ui import LaunchController
+        self.launcher = LaunchController(self, status=self.show_launch_status, error=self.show_launch_error)
 
         self.empty = QWidget()
         empty = QVBoxLayout(self.empty)
@@ -371,10 +405,11 @@ class HomeView(QWidget):
         changed = False
         while True:
             try:
-                key, rows, error = self.results.get_nowait()
+                key, rows, error, builds = self.results.get_nowait()
             except Empty:
                 break
             self.history[key], changed = rows, True
+            self.builds[key] = builds
             if error:
                 self.errors[key] = error
             else:
@@ -434,6 +469,7 @@ class HomeView(QWidget):
         self.active_list.setFixedHeight(max(1, rows_shown) * max(self.active_list.sizeHintForRow(0), 20)
                                         + 2 * self.active_list.frameWidth() + 4)
         rows = self.history.get(key)
+        self.builds_button.setVisible(bool(self.builds.get(key)))
         self.update_quick(row)
         self.update_latest(rows)
         shown_key, shown_rows = getattr(self, 'shown', (None, None))
@@ -501,6 +537,13 @@ class HomeView(QWidget):
         if item is None:
             return
         tree.setCurrentItem(item)
+        menu = self.build_run_menu(item)
+        menu.exec(tree.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def build_run_menu(self, item):
+        """Open, show the folder, open one of the run's builds, or clean the run up."""
+        tree = self.history_view.tree
         from pathlib import Path
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
@@ -510,13 +553,70 @@ class HomeView(QWidget):
         menu.addAction('Open', self.open_saved)
         menu.addAction('Show in Finder' if __import__('sys').platform == 'darwin' else 'Show folder',
                        lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+        builds = self.run_builds(item.data(0, Qt.ItemDataRole.UserRole))
+        if builds:
+            menu.addSection('Open a build')
+            self.launcher.add_menu_actions(menu, builds)
         menu.addSeparator()
         remove = menu.addAction('Clean up this run…', lambda: self.cleanup_requested.emit(self.key(), str(folder)))
         remove.setToolTip('Opens storage cleanup with this run selected; pinned, held and active runs are kept')
         running = item.data(0, Qt.ItemDataRole.UserRole + 1) in {'running', 'queued'}
         remove.setEnabled(not running)
-        menu.exec(tree.viewport().mapToGlobal(point))
+        return menu
+
+    def run_builds(self, result):
+        """The builds a saved run retained (app_launch), or [] when its report is unreadable."""
+        from .app_launch import cached_run_launchables
+        try:
+            return cached_run_launchables(result)
+        except (OSError, ValueError):
+            return []
+
+    def fill_build_menu(self, menu, key):
+        """The Open a build button's menu: the newest build of each kind, each with its run's age."""
+        menu.clear()
+        if not self.add_build_actions(menu, key):
+            menu.addAction('No builds in recent runs').setEnabled(False)
+
+    def project_menu(self, point):
+        item = self.projects.itemAt(point)
+        if item is None:
+            return
+        self.projects.setCurrentItem(item)
+        menu = self.build_project_menu(item.data(Qt.ItemDataRole.UserRole))
+        menu.exec(self.projects.viewport().mapToGlobal(point))
         menu.deleteLater()
+
+    def build_project_menu(self, key):
+        """Right-click on a project: start a run, its settings, or open its latest builds."""
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self.projects)
+        menu.addAction('New run…', lambda: self.new_run_requested.emit(key))
+        menu.addAction('Project settings…', lambda: self.settings_requested.emit(key))
+        if self.builds.get(key):
+            menu.addSection('Launch or open a build')
+            self.add_build_actions(menu, key)
+        return menu
+
+    def add_build_actions(self, menu, key):
+        """Add the project's newest build of each kind to menu; returns the actions."""
+        pairs = self.builds.get(key) or []
+        actions = self.launcher.add_menu_actions(menu, [item for item, _ in pairs])
+        for action, (item, row) in zip(actions, pairs):
+            when = ago(row.get('started_at', ''))
+            if when:
+                action.setText(action.text() + ' · ' + when)
+            action.setToolTip(item.path + '\nRuns the checkout\'s current source, not a saved build.' if item.script
+                              else (item.issue or item.name + ' from ' + item.step) + '\nRun: ' + str(row.get('path', '')))
+        return actions
+
+    def show_launch_status(self, text):
+        self.launch_status.setText(text)
+        self.launch_status.setVisible(bool(text))
+
+    def show_launch_error(self, title, message):
+        from .ui_components import show_error
+        show_error(self.window() or self, title, message)
 
     def open_saved(self, *_):
         item = self.history_view.tree.currentItem()

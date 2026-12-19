@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from build_manager import Phase, Plan, app_launch
@@ -160,6 +161,111 @@ class LaunchUITests(unittest.TestCase):
         self.assertEqual(launch.call_args.args[0].target, 'ios-simulator')
         view.select_phase('')
         self.assertTrue(view.selection_launch.isHidden())
+
+    def test_right_click_on_a_card_or_step_in_list_opens_its_builds(self):
+        mac = mac_app(self.output / 'artifacts' / 'mac.zip')
+        sim = ios_app(self.output / 'artifacts' / 'sim.zip')
+        report = self.output / 'artifacts' / 'report.json'
+        report.write_text('{}')
+        panel = self.panel({'package-mac': [mac], 'package-sim': [sim], 'verify': [report]})
+        workspace = panel.run_view.results_workspace
+        tree = workspace.tasks
+        card = tree.topLevelItem(0)
+        steps = {card.child(i).data(0, Qt.ItemDataRole.UserRole): card.child(i) for i in range(card.childCount())}
+        shown = []
+        with patch.object(workspace, 'show_menu', side_effect=lambda menu, position: shown.append(
+                [action.text() for action in menu.actions()])):
+            for row in (card, steps['package-sim'], steps['verify']):
+                workspace.task_menu(tree.visualItemRect(row).center())
+        self.assertEqual(shown, [['Launch Foo on this Mac', 'Open Sim Foo in iOS Simulator'],
+                                 ['Open Sim Foo in iOS Simulator']])      # no menu for a step without a build
+
+    def test_right_click_in_artifacts_offers_the_build_beside_inspect(self):
+        mac = mac_app(self.output / 'artifacts' / 'mac.zip')
+        panel = self.panel({'package-mac': [mac]})
+        view = panel.run_view
+        view.refresh_delivered()
+        row = view.delivered.topLevelItem(0)
+        menus = []
+        with patch.object(view.results_workspace, 'show_menu', side_effect=lambda menu, position: menus.append(
+                {action.text(): action for action in menu.actions() if action.text()})), \
+                patch('build_manager.launch_ui.launch', return_value='Opened Foo.') as launch:
+            view.delivered_menu(view.delivered.visualItemRect(row).center())
+            self.assertEqual(list(menus[0]), ['Inspect result', 'Launch Foo on this Mac'])
+            menus[0]['Launch Foo on this Mac'].trigger()
+            self.wait_idle(panel)
+        launch.assert_called_once()
+
+    def test_right_click_on_a_saved_run_in_home_opens_its_builds(self):
+        from build_manager.home_ui import HomeView
+        from build_manager.registry import Registry
+        mac = mac_app(self.output / 'artifacts' / 'mac.zip')
+        exe = self.output / 'artifacts' / 'Tool.exe'
+        exe.write_bytes(b'MZ\x90')
+        (self.output / 'result.json').write_text(json.dumps(dict(status='passed', phases=[
+            row('package-mac', mac), row('package-win', exe)])))
+        bare = self.root / 'bare'
+        bare.mkdir()
+        (bare / 'result.json').write_text(json.dumps(dict(status='failed', phases=[dict(id='x', status='failed')])))
+        home = HomeView(Registry(self.root / 'registry'))
+        self.addCleanup(home.stop)
+        self.addCleanup(home.deleteLater)
+        home.history_view.set_rows([
+            dict(path=str(self.output / 'result.json'), status='passed', operation='Build', started_at=''),
+            dict(path=str(bare / 'result.json'), status='failed', operation='Test', started_at='')])
+        items = {home.history_view.tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole):
+                 home.history_view.tree.topLevelItem(i) for i in range(2)}
+        menu = home.build_run_menu(items[str(self.output / 'result.json')])
+        actions = {action.text(): action for action in menu.actions() if action.text()}
+        self.assertEqual(list(actions), ['Open', 'Show in Finder' if sys.platform == 'darwin' else 'Show folder',
+                                         'Open a build', 'Launch Foo on this Mac',
+                                         'Launch Tool on Windows — not on this computer', 'Clean up this run…'])
+        self.assertFalse(actions['Launch Tool on Windows — not on this computer'].isEnabled())
+        with patch('build_manager.launch_ui.launch', return_value='Opened Foo on this Mac.'):
+            actions['Launch Foo on this Mac'].trigger()
+            deadline = time.monotonic() + 5
+            while home.launcher.running:
+                self.qt_app.processEvents()
+                self.assertLess(time.monotonic(), deadline)
+            self.qt_app.processEvents()
+        self.assertEqual(home.launch_status.text(), 'Opened Foo on this Mac.')
+        self.assertFalse(home.launch_status.isHidden())
+        plain = [action.text() for action in home.build_run_menu(items[str(bare / 'result.json')]).actions()]
+        self.assertNotIn('Open a build', plain)
+
+    def test_right_click_on_a_project_in_home_offers_its_newest_builds(self):
+        from build_manager.home_ui import HomeView
+        from build_manager.registry import Registry
+        mac = mac_app(self.output / 'artifacts' / 'mac.zip')
+        sim = ios_app(self.output / 'artifacts' / 'sim.zip')
+        (self.output / 'result.json').write_text(json.dumps(dict(status='passed', phases=[
+            row('package-mac', mac), row('package-sim', sim)])))
+        home = HomeView(Registry(self.root / 'registry'))
+        self.addCleanup(home.stop)
+        self.addCleanup(home.deleteLater)
+        rows = [dict(path=str(self.output / 'result.json'), status='passed', operation='Build',
+                     started_at='2026-12-01T00:00:00+00:00')]
+        home.results.put(('fixture', rows, '', app_launch.latest_builds(rows)))
+        home.history['fixture'] = None
+        home.collect()
+        menu = home.build_project_menu('fixture')
+        actions = {action.text().split(' · ')[0]: action for action in menu.actions() if action.text()}
+        self.assertEqual(list(actions), ['New run…', 'Project settings…', 'Launch or open a build',
+                                         'Launch Foo on this Mac', 'Open Sim Foo in iOS Simulator'])
+        self.assertIn(' ago', menu.actions()[-1].text())
+        home.fill_build_menu(home.builds_menu, 'fixture')
+        self.assertEqual(len(home.builds_menu.actions()), 2)
+        with patch('build_manager.launch_ui.launch', return_value='Opened Sim Foo.') as launch:
+            actions['Open Sim Foo in iOS Simulator'].trigger()
+            deadline = time.monotonic() + 5
+            while home.launcher.running:
+                self.qt_app.processEvents()
+                self.assertLess(time.monotonic(), deadline)
+        self.assertEqual(launch.call_args.args[0].target, 'ios-simulator')
+        self.assertEqual([action.text() for action in home.build_project_menu('other').actions()],
+                         ['New run…', 'Project settings…'])
+        home.fill_build_menu(home.builds_menu, 'other')
+        self.assertEqual([action.text() for action in home.builds_menu.actions()], ['No builds in recent runs'])
 
     def test_failure_is_reported_and_the_build_can_be_tried_again(self):
         app = mac_app(self.output / 'artifacts' / 'mac.zip')

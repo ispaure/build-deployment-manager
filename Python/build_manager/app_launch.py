@@ -70,6 +70,7 @@ class Launchable:
     minimum_os: str = ''
     families: tuple = ()  # UIDeviceFamily values for iOS apps
     issue: str = ''     # why it cannot open on this host; '' when it can
+    script: bool = False  # a launch script in the checkout, not a retained build
 
     @property
     def available(self):
@@ -81,6 +82,8 @@ class Launchable:
 
     def label(self):
         """'Open Foo in iOS Simulator' or 'Launch Foo on this Mac', for menus and buttons."""
+        if self.script:
+            return 'Launch ' + self.title + ' from its checkout'
         if self.target in ('ios-simulator', 'android-emulator'):
             return 'Open ' + self.title + ' in ' + self.where
         return 'Launch ' + self.title + ' on ' + ('this Mac' if self.target == 'macos' else self.where)
@@ -590,6 +593,70 @@ def _launch_android(item, progress):
 
 # Entry points -----------------------------------------------------------------------
 
+# Checkout launch scripts ------------------------------------------------------------
+
+# LaunchFoo_MAC.command, LaunchFoo_WIN.bat, LaunchFoo_LINUX_UV.sh; a bare Launch.command is a Mac script.
+_SCRIPT = re.compile(r'Launch[A-Za-z0-9 ._-]*?(?:_(MAC|WIN|LINUX)[A-Za-z0-9_]*)?\.(command|bat|cmd|sh)', re.IGNORECASE)
+_SCRIPT_HOSTS = {'MAC': 'macos', 'WIN': 'windows', 'LINUX': 'linux'}
+_TERMINALS = (('x-terminal-emulator', '-e'), ('gnome-terminal', '--'), ('konsole', '-e'), ('xterm', '-e'))
+
+
+def _script_target(name):
+    match = _SCRIPT.fullmatch(name)
+    if not match:
+        return None
+    suffix = match[2].lower()
+    if match[1]:
+        target = _SCRIPT_HOSTS[match[1].upper()]
+        fits = {'macos': ('command', 'sh'), 'windows': ('bat', 'cmd'), 'linux': ('sh',)}[target]
+        return target if suffix in fits else None
+    return {'command': 'macos', 'bat': 'windows', 'cmd': 'windows'}.get(suffix)
+
+
+def checkout_launchers(root, title, *, platform=None):
+    """The checkout's own launch scripts for this host's system, such as LaunchFoo_MAC.command.
+
+    They start the app from the checkout's current source, not from a saved
+    build. Scripts for other systems are left out: they say nothing new here.
+    """
+    platform = platform or sys.platform
+    host = 'macos' if platform == 'darwin' else 'windows' if platform == 'win32' else 'linux'
+    try:
+        entries = sorted(Path(root).iterdir())
+    except OSError:
+        return []
+    found = []
+    for path in entries:
+        if path.is_file() and _script_target(path.name) == host:
+            from commonUtils.runtime.streams import file_sha256
+            found.append(Launchable(step='', path=str(path), name=path.name, sha256=file_sha256(path),
+                                    target=host, title=title, script=True))
+    return found
+
+
+def _launch_script(item, progress):
+    script = Path(item.path)
+    if not script.is_file():
+        raise LaunchError(item.name + ' is no longer in the checkout.')
+    progress('Starting ' + item.name + '…')
+    if item.target == 'macos':
+        # Terminal runs a .command file and keeps its output in view.
+        result = subprocess.run(['/usr/bin/open', '-a', 'Terminal', str(script)], capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise LaunchError('Terminal could not run ' + item.name + ': ' + (result.stderr.strip()[-400:] or 'no reason given.'))
+        return f'Started {item.name} in Terminal.'
+    if item.target == 'windows':
+        _detached(['cmd', '/c', 'start', '', str(script)], script.parent)
+        return f'Started {item.name} in a console window.'
+    for terminal, flag in _TERMINALS:
+        found = shutil.which(terminal)
+        if found:
+            _detached([found, flag, 'bash', str(script)], script.parent)
+            return f'Started {item.name} in {terminal}.'
+    _detached(['bash', str(script)], script.parent)
+    return f'Started {item.name}.'
+
+
 _LAUNCHERS = {'macos': _launch_mac, 'ios-simulator': _launch_simulator, 'android-emulator': _launch_android,
               'linux': _launch_program, 'windows': _launch_program}
 
@@ -600,7 +667,7 @@ def launch(item, *, progress=None):
         raise LaunchError(item.issue)
     report = progress or (lambda text: None)
     try:
-        return _LAUNCHERS[item.target](item, report)
+        return (_launch_script if item.script else _LAUNCHERS[item.target])(item, report)
     except LaunchError:
         raise
     except subprocess.CalledProcessError as error:
@@ -623,6 +690,43 @@ def run_launchables(run_directory, *, platform=None):
     if not isinstance(report, dict) or not isinstance(report.get('phases'), list):
         raise LaunchError('The run report has no steps.')
     return launchables(report['phases'], result.parent, platform=platform)
+
+
+_runs = {}
+
+
+def cached_run_launchables(result, *, platform=None):
+    """run_launchables, reused while the report keeps its size and modification time."""
+    path = Path(result)
+    path = path if path.name == 'result.json' else path / 'result.json'
+    try:
+        stat = path.stat()
+    except OSError:
+        return []
+    key = (str(path), stat.st_mtime_ns, stat.st_size, platform)
+    if key not in _runs:
+        try:
+            value = run_launchables(path, platform=platform)
+        except LaunchError:
+            value = []
+        if len(_runs) > 512:
+            _runs.clear()
+        _runs[key] = value
+    return _runs[key]
+
+
+def latest_builds(rows, *, limit=40, platform=None):
+    """The newest build of each app and target across history rows (newest run first): [(Launchable, row)].
+
+    Builds that cannot open on this host come last.
+    """
+    found = {}
+    for row in rows[:limit]:
+        if not isinstance(row, dict) or not row.get('path'):
+            continue
+        for item in cached_run_launchables(row['path'], platform=platform):
+            found.setdefault((item.target, item.title), (item, row))
+    return sorted(found.values(), key=lambda pair: not pair[0].available)
 
 
 def describe(item, index):

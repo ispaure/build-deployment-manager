@@ -129,6 +129,80 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual((items[0].path, items[0].name), (str(app), 'Foo-macOS.zip'))
 
 
+class LatestBuildTests(unittest.TestCase):
+    def test_newest_build_of_each_kind_wins_and_other_systems_come_last(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def run(name, *builds):
+                directory = root / name
+                directory.mkdir()
+                paths = []
+                for index, make in enumerate(builds):
+                    paths.append(make(directory / f'{index}.zip'))
+                (directory / 'result.json').write_text(json.dumps(dict(status='passed', phases=[
+                    row('build', *paths)])))
+                return dict(path=str(directory / 'result.json'), started_at=name)
+            newest = run('3-test')
+            exe_run = root / 'win'
+            exe_run.mkdir()
+            exe = exe_run / 'Tool.exe'
+            exe.write_bytes(b'MZ')
+            (exe_run / 'result.json').write_text(json.dumps(dict(status='passed', phases=[row('win', exe)])))
+            rows = [newest, dict(path=str(exe_run / 'result.json')), run('2-sim', ios_app), run('1-both', mac_app, ios_app),
+                    dict(path=str(root / 'missing/result.json')), dict(status='no path')]
+            with patch.object(app_launch.shutil, 'which', return_value='/usr/bin/xcrun'):
+                found = app_launch.latest_builds(rows, platform='darwin')
+            self.assertEqual([(item.target, Path(source['path']).parent.name) for item, source in found],
+                             [('ios-simulator', '2-sim'), ('macos', '1-both'), ('windows', 'win')])
+            self.assertEqual(app_launch.latest_builds(rows, limit=1, platform='darwin'), [])
+            # A finished report is read once; a changed one is read again.
+            with patch.object(app_launch, 'run_launchables', wraps=app_launch.run_launchables) as reads:
+                app_launch.latest_builds(rows, platform='darwin')
+                reads.assert_not_called()
+                Path(rows[2]['path']).write_text(json.dumps(dict(status='failed', phases=[])))
+                again = app_launch.latest_builds(rows, platform='darwin')
+                self.assertEqual(reads.call_count, 1)
+            self.assertEqual(Path(again[0][1]['path']).parent.name, '1-both')
+
+
+class CheckoutScriptTests(unittest.TestCase):
+    def test_only_this_systems_launch_scripts_are_offered(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('LaunchFoo_MAC.command', 'LaunchFoo_WIN.bat', 'LaunchFoo_LINUX_UV.sh', 'LaunchFoo_LINUX_UV.desktop',
+                         'Launch.command', 'PackageSnapshot.command', 'launch_config.ini', 'LaunchFoo_WIN.sh', 'setup.sh'):
+                (root / name).write_text('echo\n')
+            (root / 'LaunchDir.command').mkdir()
+
+            def names(platform):
+                found = app_launch.checkout_launchers(root, 'Foo', platform=platform)
+                self.assertTrue(all(item.script and item.available and item.sha256 for item in found))
+                return [item.name for item in found]
+            self.assertEqual(names('darwin'), ['Launch.command', 'LaunchFoo_MAC.command'])
+            self.assertEqual(names('win32'), ['LaunchFoo_WIN.bat'])
+            self.assertEqual(names('linux'), ['LaunchFoo_LINUX_UV.sh'])
+            self.assertEqual(app_launch.checkout_launchers(root / 'missing', 'Foo'), [])
+            item = app_launch.checkout_launchers(root, 'Foo', platform='darwin')[1]
+            self.assertEqual(item.label(), 'Launch Foo from its checkout')
+
+            with patch.object(app_launch.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+                self.assertEqual(app_launch.launch(item), 'Started LaunchFoo_MAC.command in Terminal.')
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/open', '-a', 'Terminal', item.path])
+            windows = app_launch.checkout_launchers(root, 'Foo', platform='win32')[0]
+            with patch.object(app_launch, '_detached') as detached:
+                app_launch.launch(windows)
+            self.assertEqual(detached.call_args.args, (['cmd', '/c', 'start', '', windows.path], root))
+            linux = app_launch.checkout_launchers(root, 'Foo', platform='linux')[0]
+            with patch.object(app_launch, '_detached') as detached, \
+                    patch.object(app_launch.shutil, 'which', side_effect=lambda name: '/usr/bin/xterm' if name == 'xterm' else None):
+                self.assertEqual(app_launch.launch(linux), 'Started LaunchFoo_LINUX_UV.sh in xterm.')
+            self.assertEqual(detached.call_args.args[0], ['/usr/bin/xterm', '-e', 'bash', linux.path])
+            Path(item.path).unlink()
+            with self.assertRaisesRegex(LaunchError, 'no longer in the checkout'):
+                app_launch.launch(item)
+
+
 class LaunchCacheTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()

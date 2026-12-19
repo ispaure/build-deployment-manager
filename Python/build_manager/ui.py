@@ -377,6 +377,9 @@ class ManagerPanel(QWidget):
                                                self.run_view.refresh_selection_launch()))
         self.run_view.set_selection_launcher(lambda steps: [item for item in self.launcher.items if item.step in steps])
         self.run_view.selection_launch_requested.connect(self.launcher.request_steps)
+        self.run_view.artifact_menu_actions = self.launcher.add_menu_actions
+        self.run_view.results_workspace.task_menu_actions = lambda menu, steps: self.launcher.add_menu_actions(
+            menu, self.launcher.builds_of(steps))
         self.run_view.set_artifact_launcher(self.launcher.for_record)
         self.run_view.artifact_launch_requested.connect(self.launch_recorded_build)
         self.card_retry_steps = set()
