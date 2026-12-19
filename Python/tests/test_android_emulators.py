@@ -136,6 +136,28 @@ class AndroidLeaseTests(unittest.TestCase):
             run.assert_not_called()
             self.assertFalse(client.workspace.exists())
 
+    def test_retried_setup_sets_aside_only_a_finished_cleanups_evidence(self):
+        with TemporaryDirectory() as folder:
+            root=Path(folder);client=AndroidEmulator(root/'sdk',root/'emulator'/'device')
+            client.workspace.mkdir(parents=True)
+            (client.workspace/'emulator.log').write_text('first boot')
+            (client.workspace/'removed-lease.json').write_text('{}')
+            retired=client.retire_released_workspace()
+            self.assertFalse(client.workspace.exists())
+            self.assertEqual(retired.parent,client.workspace.parent)
+            self.assertEqual((retired/'emulator.log').read_text(),'first boot')
+            # A live lease or AVD files are never moved: setup must still refuse.
+            for leftover in ('lease.json','avds'):
+                with self.subTest(leftover=leftover):
+                    client.workspace.mkdir()
+                    (client.workspace/'removed-lease.json').write_text('{}')
+                    (client.workspace/leftover).mkdir() if leftover=='avds' else (client.workspace/leftover).write_text('{}')
+                    self.assertIsNone(client.retire_released_workspace())
+                    with patch.object(client,'inspect') as inspect, self.assertRaisesRegex(ValueError,'fresh owned'):
+                        client.start('image','model')
+                    inspect.assert_not_called()
+                    import shutil;shutil.rmtree(client.workspace)
+
     def test_mismatched_avd_name_never_kills_or_removes_owned_workspace(self):
         with TemporaryDirectory() as folder:
             root=Path(folder);client=AndroidEmulator(root/'sdk',root/'owned');client.workspace.mkdir()

@@ -109,7 +109,24 @@ class AndroidEmulator:
             self.admission['kvm_device_accessible'] = True
         return output.strip()
 
+    def retire_released_workspace(self):
+        """Set aside a finished cleanup's evidence so a retried setup can start fresh.
+
+        Cleanup keeps emulator.log and removed-lease.json in the workspace. A
+        workspace holding only those is moved beside itself; anything else
+        (a live lease, AVD files, other content) still makes setup refuse.
+        """
+        if not self.workspace.exists() or self.workspace.is_symlink():
+            return None
+        names = {path.name for path in self.workspace.iterdir()}
+        if 'removed-lease.json' not in names or not names <= {'removed-lease.json', 'emulator.log'}:
+            return None
+        retired = self.workspace.with_name(f'{self.workspace.name}.released-{uuid4().hex[:12]}')
+        self.workspace.rename(retired)
+        return retired
+
     def start(self, image, model):
+        self.retire_released_workspace()
         if self.workspace.exists():
             raise ValueError('Select a fresh owned emulator workspace.')
         self.inspect(image)
