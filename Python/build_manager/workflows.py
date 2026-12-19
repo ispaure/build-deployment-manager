@@ -123,9 +123,15 @@ def retained_phase_records(plan, previous, *, retry_failed=True):
         statuses.update({'failed', 'skipped', 'cancelled', 'timeout', 'interrupted'})
     rows = {row['id']: row for row in previous if row['status'] in statuses}
     pending = {phase.id for phase in plan.phases if phase.id not in rows}
+    ran = {row['id'] for row in previous if row['status'] == 'passed'}
     changed = True
     while changed:
         changed = False
+        # A cleanup that already ran and must run again has released its resources,
+        # so setup steps holding the same resource cannot be reused by the retry.
+        released = {key for cleanup in plan.phases
+                    if cleanup.always and cleanup.kind == 'cleanup' and cleanup.id in pending and cleanup.id in ran
+                    for key in cleanup.resources}
         for phase in plan.phases:
             row = rows.get(phase.id)
             effect = phase.effect if phase.effect != 'inherit' else plan.effect
@@ -133,7 +139,8 @@ def retained_phase_records(plan, previous, *, retry_failed=True):
                 continue
             prerequisites = (*phase.dependencies, *phase.waits_for)
             stale = (any(name in pending for name in prerequisites)
-                     or phase.always and not prerequisites and bool(pending))
+                     or phase.always and not prerequisites and bool(pending)
+                     or phase.kind == 'setup' and not released.isdisjoint(phase.resources))
             if effect in EXTERNAL:
                 if phase.always and stale and row['status'] in {'passed', 'unknown'}:
                     raise ValueError('External cleanup cannot be automatically repeated or reused for a retried owner: '

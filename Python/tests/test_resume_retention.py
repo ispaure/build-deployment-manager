@@ -30,6 +30,23 @@ class ResumeRetentionTests(unittest.TestCase):
         self.assertEqual(set(retained), {'delivered', 'stable'})
         self.assertEqual(previous[1]['status'], 'passed')
 
+    def test_rerun_cleanup_invalidates_the_setup_whose_shared_resource_it_released(self):
+        device = {'device-workspace:/fixture': 1}
+        plan = Plan('Fixture', 'resume', {}, (
+            phase('checks'), phase('build', dependencies=('checks',)),
+            phase('ready', dependencies=('build',), kind='setup', resources=device),
+            phase('native', dependencies=('ready',)), phase('runtime', dependencies=('ready',)),
+            phase('cleanup', dependencies=('ready', 'native', 'runtime'), always=True, kind='cleanup', resources=device),
+            phase('lint', kind='setup'),
+        ), '.')
+        previous = records(checks='passed', build='passed', ready='passed', native='failed',
+                           runtime='passed', cleanup='passed', lint='passed')
+        # The earlier cleanup already released the device; a retry must prepare it again.
+        self.assertEqual(set(retained_phase_records(plan, previous)), {'checks', 'build', 'lint'})
+        # A cleanup that never ran released nothing, so its setup is still usable.
+        previous = records(checks='passed', build='passed', ready='passed', native='failed', runtime='passed', lint='passed')
+        self.assertEqual(set(retained_phase_records(plan, previous)), {'checks', 'build', 'ready', 'runtime', 'lint'})
+
     def test_no_retry_preserves_failed_owner_and_its_cleanup(self):
         plan = Plan('Fixture', 'resume', {}, (phase('owner'), phase('cleanup', dependencies=('owner',), always=True)), '.')
         previous = records(owner='failed', cleanup='passed')
