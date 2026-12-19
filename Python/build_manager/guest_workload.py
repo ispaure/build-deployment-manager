@@ -103,6 +103,27 @@ def prepare_windows(client, vm, output, tools, *, python, guest_architecture, py
             guest_architecture=guest_architecture, python_architecture=python_architecture)
 
 
+def _prepare_windows_guest(client, uuid, token, script, parameters, *, attempts=3):
+    """Run the preparation script, replaying it only when Parallels lost the job before it began.
+
+    Guest tools sometimes report a lost job handle (exit 255) for a command
+    that never started. A read-only inspection of the token's workspace decides:
+    absent means nothing ran and the same script is safe to replay; present
+    means it may have run, so the failure stands for a person to inspect.
+    """
+    from .windows_guest import LOST_JOB_ERRORS
+    for attempt in range(attempts):
+        try:
+            return client.powershell(uuid, script, parameters, timeout=360)
+        except RuntimeError as error:
+            lost = '(255)' in str(error) and any(detail in str(error) for detail in LOST_JOB_ERRORS)
+            if not lost or attempt == attempts - 1:
+                raise
+            if client.inspect_windows_workspace(uuid, token)['exists']:
+                raise
+            time.sleep(5)
+
+
 def _prepare_windows(client, vm, output, tools, *, python, guest_architecture, python_architecture):
     from .guest_tools import WINDOWS_PREPARE, windows_parameters
     token = uuid4().hex
@@ -115,7 +136,7 @@ def _prepare_windows(client, vm, output, tools, *, python, guest_architecture, p
     record = dict(token=token, vm=guest['uuid'], status='preparing', tests_run=False)
     save_json(output, record)
     try:
-        prepared = json.loads(client.powershell(guest['uuid'], WINDOWS_PREPARE, parameters, timeout=360))
+        prepared = json.loads(_prepare_windows_guest(client, guest['uuid'], token, WINDOWS_PREPARE, parameters))
         if prepared.get('token') != token:
             raise ValueError('Prepared workspace token mismatch.')
         record.update(prepared, status='prepared', original_state=guest['status'])

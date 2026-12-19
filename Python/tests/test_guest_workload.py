@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
-from unittest.mock import Mock
+from unittest.mock import patch, Mock
 
 from build_manager import Phase, Plan
 from build_manager.guest_workload import run_workload, prepare_windows, source_zip, LinuxSession, WindowsSession, GuestResultLifecycle
@@ -120,6 +120,31 @@ class GuestWorkloadTests(unittest.TestCase):
             self.assertEqual(receipt['status'], 'failed'); self.assertFalse(receipt['tests_run'])
             with self.assertRaises(ValueError): prepare_windows(client, 'vm', path, tools, **options)
             self.assertEqual(client.start.call_count, 1)
+
+    def test_windows_preparation_replays_a_lost_job_only_while_no_workspace_exists(self):
+        lost = RuntimeError('Windows guest command failed (255): PrlJob_GetRetCode: Invalid argument')
+        tools = {k: {'url': 'https://github.com/example/' + k + '.zip', 'sha256': 'a'*64} for k in ('uv', 'git')}
+        options = dict(python='3.12.2', guest_architecture='ARM64', python_architecture='x86_64')
+        for exists in (False, True):
+            with self.subTest(exists=exists), TemporaryDirectory() as folder, \
+                    patch('build_manager.guest_workload.time.sleep'):
+                failures = [lost]
+                def powershell(uuid, script, values, timeout):
+                    if failures:
+                        raise failures.pop()
+                    return json.dumps({'token': values['token']}).encode()
+                client = Mock()
+                client.start.return_value = {'uuid': 'vm', 'status': 'stopped'}
+                client.inspect_windows_workspace.return_value = {'exists': exists}
+                client.powershell.side_effect = powershell
+                path = Path(folder) / 'prepared.json'
+                if exists:
+                    with self.assertRaises(RuntimeError): prepare_windows(client, 'vm', path, tools, **options)
+                    self.assertEqual(client.powershell.call_count, 1)
+                    continue
+                self.assertEqual(prepare_windows(client, 'vm', path, tools, **options)['status'], 'prepared')
+                first, second = client.powershell.call_args_list
+                self.assertEqual(first, second)
 
     def test_source_members_and_workspaces_cannot_escape(self):
         with TemporaryDirectory() as folder:
