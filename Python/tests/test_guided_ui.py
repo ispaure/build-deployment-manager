@@ -108,14 +108,14 @@ class GuidedUITests(unittest.TestCase):
 
     def test_unavailable_preset_cannot_silently_fall_back_to_local_execution(self):
         project = fixtures.OtherProject(self.root)
-        project.workflow_presets = {'Native release': dict(platform='example', operation='Test', backend='Unavailable host')}
         panel = self.panel(project)
-        panel.preset.setCurrentText('Native release')
-        panel.request_plan_preparation()
-        self.assertFalse(panel.preparing)
+        available = panel.choices()
+        panel.restore_selection(dict(goal='advanced', platform='example', operation='Test', backend='Unavailable host'))
+        self.inspect(panel)
         self.assertIsNone(panel.plan)
-        self.assertIn('backend is unavailable', panel.status.text())
-        panel.preset.setCurrentIndex(0)
+        self.assertFalse(panel.start.isEnabled())
+        self.assertIn('execution host do not work together', panel.status.text())
+        panel.restore_selection(available)
         self.inspect(panel)
         self.assertTrue(panel.start.isEnabled())
 

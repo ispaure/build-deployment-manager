@@ -2,10 +2,14 @@
 
 ## Home
 
-The window opens on **Home**. The left list shows every registered project with
-its last saved run, or **Running now** while one of its runs is working; the dot
-is blue while running, green after a completed run, amber when a run needs
-approval or was cancelled, red after a failure and grey before the first run.
+The window opens on **Home**. The left list shows every registered project in
+three columns: **Project**, **Last success** (how long ago its newest completed
+run started; **Never** before the first) and **Last run** (whether its newest run
+completed, or **Running** while one of its runs is working). The dot beside the
+last run is blue while running, green after a completed run, amber when a run
+needs approval or was cancelled, red after a failure and grey before the first
+run. The list sorts by **Last success**, newest first; click a heading to sort
+by another column. Hover over a time or outcome for the date and operation.
 Select a project to see its checkout path, a **Latest run** card (outcome, when,
 how long, and how many runs completed in the last 30 days), its **Open runs** and
 its **Run history**.
@@ -117,7 +121,9 @@ selected platforms' checks, then packages and delivers. Without destinations,
 | **Build only** | A declared Build operation that produces artifacts without tests or delivery. |
 | **Project operation** | The project's named operations and backends, including Package where offered. Package can have its own gates. |
 
-Start with a **Preset** or choose **Custom run**; change a preset's run by
+Start with a **Preset** or choose **Custom run**. Presets live in the Manager's
+registration for the project (see [configuration files](configuration-files.md)),
+never in the project checkout. Change a preset's run by
 editing its tabs. Preset names cannot contain "&"; write "and". The Manager
 remembers the last choices per checkout. Changes to the draft are **Overrides
 for this run** until you explicitly save them in the preset menu.
@@ -125,7 +131,7 @@ for this run** until you explicitly save them in the preset menu.
 | Preset action | Result |
 | --- | --- |
 | **Reset overrides** | Reload the selected preset. |
-| **Save as new preset…** | Save a private copy, including changes to a project suggestion. |
+| **Save as new preset…** | Save the current choices as a new preset. |
 | **Save changes to selected preset…** | Replace the selected private preset after confirmation. |
 | **Delete preset** | Remove the private preset and keep the current draft. |
 

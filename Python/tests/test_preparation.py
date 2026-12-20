@@ -44,7 +44,7 @@ class PreparationTests(unittest.TestCase):
     def test_preset_and_gui_share_options_and_keep_project_defaults(self):
         choices = dict(goal='advanced', operation='Test', platform='host', backend='Local',
                        suite='portable', run_options={'verbose': True})
-        project = SimpleNamespace(row={'presets': {'Checks': choices}}, workflow_presets={},
+        project = SimpleNamespace(row={'presets': {'Checks': choices}},
                                   run_options={'verbose': {}}, make_plan=Mock())
         api = ManagerAPI.__new__(ManagerAPI)
         api.registry = Mock()
@@ -59,7 +59,7 @@ class PreparationTests(unittest.TestCase):
     def test_preset_journey_fills_missing_selected_backend_only(self):
         choices = dict(goal='validate', selected_platforms=['host', 'other'],
                        platform_backends={'host': 'VM'})
-        project = SimpleNamespace(row={'presets': {'Checks': choices}}, workflow_presets={},
+        project = SimpleNamespace(row={'presets': {'Checks': choices}},
             platforms=['host', 'other'], journey_capability={'platforms': {
                 'host': {'backend': 'Local'}, 'other': {'backend': 'Local'}}}, make_journey=Mock())
         api = ManagerAPI.__new__(ManagerAPI)

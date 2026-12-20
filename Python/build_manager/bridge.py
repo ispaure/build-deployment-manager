@@ -32,7 +32,6 @@ class ProjectBridge:
             self.root, self.descriptor, self.row.get('results_layout'))
         checked_writer(self.root, self.results_directory)
         self.run_options = self.descriptor.get('run_options', {})
-        self.workflow_presets = self.descriptor.get('presets', {})
         self.test_suites = self.descriptor.get('test_suites', [])
         self.run_fields = self.descriptor.get('run_fields', [])
         from .journeys import resolve_host_backends

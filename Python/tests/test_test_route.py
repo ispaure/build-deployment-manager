@@ -503,9 +503,7 @@ class TestRouteTests(unittest.TestCase):
             id='compile', effect='build', artifacts=['product.zip'],
             argv=[sys.executable, '-c', "from pathlib import Path; (Path(r'{output}') / 'product.zip').write_bytes(b'p')"])]
         data.update(results='tmp/test-results/build-manager',
-                    command_storage=dict(generated={'Build': ['source/build']}, keep_completed=1, max_completed_bytes=0),
-                    presets={'test': dict(operation='Test', platform='host', backend='Local'),
-                             'build': dict(operation='Build', platform='host', backend='Local')})
+                    command_storage=dict(generated={'Build': ['source/build']}, keep_completed=1, max_completed_bytes=0))
         (self.root / 'build-project.json').write_text(json.dumps(data))
         from contextlib import redirect_stdout
         from io import StringIO
@@ -520,6 +518,8 @@ class TestRouteTests(unittest.TestCase):
             return row
 
         key = cli('add', self.root)['registration']
+        for name, operation in (('test', 'Test'), ('build', 'Build')):
+            self.registry.save_preset(key, name, dict(goal='advanced', operation=operation, platform='host', backend='Local'))
         for number, preset in enumerate(('test', 'build', 'build')):
             output = self.root / 'tmp/test-results' / f'route-{number}'
             result = cli('start', '--project', key, '--preset', preset, '--output', output)

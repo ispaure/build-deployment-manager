@@ -9,7 +9,7 @@ data folder is `~/Library/Application Support/BuildDeploymentManager` on macOS,
 | Path under application data | What it stores |
 | --- | --- |
 | `configuration/devices/ios.ini`, `configuration/devices/android.ini` | Shared device IDs, labels and whether each device opens the app after an install. |
-| `configuration/projects/<name>/registration.json` | Checkout path, last run choices and private presets. |
+| `configuration/projects/<name>/registration.json` | Checkout path, last run choices and the project's presets. |
 | `configuration/projects/<name>/profile.json` | Per-checkout adapter settings where supported. |
 | `configuration/projects/index.json` | Stable registration IDs and current selection. |
 | `configuration/shared-settings.json` | Named account references, project bindings and machine settings. |

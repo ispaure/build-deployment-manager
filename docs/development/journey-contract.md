@@ -7,7 +7,7 @@ journey evidence is absent. Metadata inspection and validation remain headless.
 
 ## Descriptor
 
-Add `journey` alongside existing `capabilities`, presets and suites:
+Add `journey` alongside existing `capabilities` and suites:
 
 ```json
 {

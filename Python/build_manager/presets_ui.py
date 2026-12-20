@@ -17,7 +17,6 @@ class PresetController(QObject):
         self.picker = self.configuration.preset
         self.menu_button = self.configuration.preset_menu
         self.work_type = self.configuration.goal
-        self.suggestions = getattr(panel.project, 'workflow_presets', {})
         self.presets = {}
         self.active_choice = ('custom', None)
         self.baseline = None
@@ -64,10 +63,7 @@ class PresetController(QObject):
         with QSignalBlocker(self.picker):
             self.picker.clear()
             self.add_choice('custom', None, 'Custom run')
-            for kind, choices, heading in (
-                ('private', self.presets, 'Private presets'),
-                ('suggestion', self.suggestions, 'Project suggestions'),
-            ):
+            for kind, choices, heading in (('private', self.presets, 'Saved presets'),):
                 if not choices:
                     continue
                 index = self.picker.count()
@@ -110,8 +106,6 @@ class PresetController(QObject):
         if kind == 'private':
             self.panel.preset_error = ''
             self.panel.restore_selection(self.presets[name])
-        elif kind == 'suggestion':
-            self.panel.select_preset(name)
         elif self.panel.preset_error:
             self.panel.preset_error = ''
             self.panel.invalidate()
@@ -151,7 +145,7 @@ class PresetController(QObject):
         configuration.override_goal.setEnabled(self.editable)
         configuration.preset_note.setVisible(overridden)
         changed_elsewhere = private and self.saved_version != self.presets.get(name)
-        description = 'Private preset' if private else 'Project suggestion' if selected else 'Custom run'
+        description = 'Saved preset' if private else 'Custom run'
         if changed_elsewhere:
             description += '. Saved choices changed. Select this preset again to load them.'
         self.picker.setToolTip(description)
@@ -190,8 +184,6 @@ class PresetController(QObject):
     def reset_overrides(self):
         kind, name = self.active_choice
         if self.baseline is None:
-            if kind == 'suggestion':
-                self.load_choice(self.active_choice)
             return
         self.panel.restore_selection(self.baseline)
         self.goal_open = False

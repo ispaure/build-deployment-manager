@@ -31,7 +31,6 @@ class ToolbarGoalTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.tooling_enabled = False
-        self.suggestions = {}
         self.data = dict(projects={key: dict(name=key, root=str(self.root / key), presets={})
             for key in ('one', 'two')}, selected='one')
         owner = self
@@ -51,7 +50,6 @@ class ToolbarGoalTests(unittest.TestCase):
             project.journey_capability = deepcopy(CAPABILITY)
             project.journey_capability['platforms']['ios']['label'] = 'iOS'
             project.row = deepcopy(self.data['projects'][key])
-            project.workflow_presets = deepcopy(self.suggestions)
             project.operations = ('Test', 'Package')
             project.test_suites = [dict(id='package-checks', label='Package checks', tier='portable',
                                        platforms=['example'], operations=['Package'])]
@@ -217,37 +215,6 @@ class ToolbarGoalTests(unittest.TestCase):
         self.assertTrue(view.config_tabs.isTabEnabled(2))
         view.choose_goal('advanced')
         self.assertEqual(view.config_tabs.currentIndex(), 1)
-        panel.project.make_plan.assert_not_called()
-        panel.project.make_journey.assert_not_called()
-
-    def test_project_suggestion_uses_its_exact_operation_and_can_only_be_copied(self):
-        suggestion = dict(platform='example', operation='Package', backend='Local fixture', suite='package-checks')
-        self.suggestions['Package with checks'] = suggestion
-        window = ManagerWindow(self.window.registry)
-        self.addCleanup(window.close)
-        panel = window.panel
-        panel.preset.setCurrentText('Package with checks')
-        self.assertEqual(panel.choices()['goal'], 'advanced')
-        self.assertEqual({key: panel.choices()[key] for key in suggestion}, suggestion)
-        self.assertEqual(panel.configuration.preset_work_type.text(), 'Project operation')
-        self.assertTrue(panel.goal.isHidden())
-        self.assertFalse(window.preset_actions['Save changes to selected preset…'].isEnabled())
-        self.assertFalse(window.preset_actions['Delete preset'].isEnabled())
-        self.assertTrue(panel.configuration.override_goal.isHidden())
-        panel.configuration.run_kind_buttons['build'].click()
-        self.assertEqual(panel.choices()['goal'], 'build')
-        self.assertFalse(panel.preset_note.isHidden())
-        window.preset_actions['Reset overrides'].trigger()
-        self.assertTrue(panel.preset_note.isHidden())
-        self.assertEqual({key: panel.choices()[key] for key in suggestion}, suggestion)
-        with patch('build_manager.presets_ui.QInputDialog.getText', return_value=('Package with checks', True)):
-            window.preset_actions['Save as new preset…'].trigger()
-        self.flush_selections(window)
-        self.assertEqual(panel.project.workflow_presets['Package with checks'], suggestion)
-        self.assertTrue(window.preset_actions['Delete preset'].isEnabled())
-        panel.preset.setCurrentIndex(panel.preset.count() - 1)
-        self.assertEqual(panel.preset.currentText(), 'Package with checks')
-        self.assertFalse(window.preset_actions['Delete preset'].isEnabled())
         panel.project.make_plan.assert_not_called()
         panel.project.make_journey.assert_not_called()
 

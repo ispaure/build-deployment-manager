@@ -5,8 +5,9 @@ from threading import Event
 
 from PySide6.QtCore import QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-                               QSplitter, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QPushButton, QSplitter, QToolButton, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from .history_ui import RunHistoryView
 from .ui_components import HeadingLabel, style_button
@@ -67,16 +68,105 @@ def success_rate(rows, days=30, now=None):
     return len(recent), sum(row['status'] == 'passed' for row in recent)
 
 
-def last_run_text(rows):
+def moment_of(row):
+    """A saved run's start as an aware datetime, or None when it has no readable time."""
+    try:
+        moment = datetime.fromisoformat((row or {}).get('started_at', ''))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def newest_first(rows):
+    """Saved runs by start time, newest first.
+
+    History reads the most recently written records; storage retention rewrites an older
+    run's record when it compacts it, so write order is not run order. Unreadable times sort last.
+    """
+    return sorted(rows, key=lambda row: (moment_of(row) or datetime.min.replace(tzinfo=timezone.utc)), reverse=True)
+
+
+def last_success(rows):
+    """The newest saved run that completed, or None."""
+    return next((row for row in rows or () if row.get('status') == 'passed'), None)
+
+
+def last_success_text(rows, now=None):
     if rows is None:
-        return 'Reading saved runs…'
-    if not rows:
-        return 'No saved runs yet'
-    row = rows[0]
-    when = ago(row.get('started_at', ''))
-    operation = row.get('operation', '')
-    return ' · '.join(part for part in ('Last run: ' + OUTCOMES.get(row['status'], row['status']),
-                                        operation, when) if part)
+        return '…'
+    row = last_success(rows)
+    return (ago(row.get('started_at', ''), now) or 'Yes') if row else 'Never'
+
+
+def last_run_state(rows, busy=False, unavailable=False):
+    """The Last run column's state: running, the newest run's outcome, or None."""
+    if busy:
+        return 'running'
+    if unavailable:
+        return 'unreadable'
+    return rows[0]['status'] if rows else None
+
+
+def last_run_text(state, rows):
+    if state == 'running':
+        return 'Running'
+    if state == 'unreadable' and not rows:
+        return 'Unavailable'
+    if rows is None:
+        return 'Reading…'
+    if state is None:
+        return 'No runs'
+    return OUTCOMES.get(state, state)
+
+
+# Project list columns; the list sorts by Last success, newest first, until another header is clicked.
+NAME_COLUMN, SUCCESS_COLUMN, RESULT_COLUMN = range(3)
+SORT_ROLE = Qt.ItemDataRole.UserRole + 1
+RESULT_ORDER = {'running': 0, 'queued': 0, 'failed': 1, 'unknown': 1, 'unreadable': 1, 'awaiting_review': 2,
+                'cancelled': 3, 'passed': 4, None: 5}
+
+
+class ProjectItem(QTreeWidgetItem):
+    """One project row; time and outcome columns sort by value, not by their text."""
+
+    def __lt__(self, other):
+        column = self.treeWidget().sortColumn() if self.treeWidget() else NAME_COLUMN
+        mine, theirs = self.data(column, SORT_ROLE), other.data(column, SORT_ROLE)
+        if mine is None or theirs is None or mine == theirs:
+            return self.text(NAME_COLUMN).casefold() < other.text(NAME_COLUMN).casefold()
+        return mine < theirs
+
+
+class ProjectList(QTreeWidget):
+    """The Home project list: Project, Last success and Last run columns."""
+
+    def __init__(self):
+        super().__init__()
+        self.setColumnCount(3)
+        self.setHeaderLabels(['Project', 'Last success', 'Last run'])
+        self.setRootIsDecorated(False)
+        self.setUniformRowHeights(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header = self.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(NAME_COLUMN, QHeaderView.ResizeMode.Stretch)
+        for column in (SUCCESS_COLUMN, RESULT_COLUMN):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSortIndicatorShown(True)
+        self.setSortingEnabled(True)
+        self.sortByColumn(SUCCESS_COLUMN, Qt.SortOrder.DescendingOrder)
+        self.headerItem().setToolTip(SUCCESS_COLUMN, 'How long ago the newest completed run started')
+        self.headerItem().setToolTip(RESULT_COLUMN, 'Whether the newest run completed')
+
+    def count(self):
+        return self.topLevelItemCount()
+
+    def item(self, index):
+        return self.topLevelItem(index)
+
+    def addItem(self, item):
+        self.addTopLevelItem(item)
 
 
 class ReadProjects(QRunnable):
@@ -96,8 +186,8 @@ class ReadProjects(QRunnable):
                 return
             try:
                 primary, extras, plan_required = run_listing(ProjectBridge(self.registry, key))
-                rows = recent_runs(primary, 100, self.cancelled.is_set, extra_directories=extras,
-                                   plan_required=plan_required) if primary else []
+                rows = newest_first(recent_runs(primary, 100, self.cancelled.is_set, extra_directories=extras,
+                                                plan_required=plan_required)) if primary else []
             except Exception as error:  # a moved or broken checkout is shown, never raised
                 self.results.put((key, [], str(error), []))
                 continue
@@ -173,13 +263,12 @@ class HomeView(QWidget):
         self.add_button.clicked.connect(self.add_requested)
         search_row.addWidget(self.add_button)
         side.addLayout(search_row)
-        self.projects = QListWidget()
+        self.projects = ProjectList()
         self.projects.setAccessibleName('Registered projects')
-        self.projects.setWordWrap(True)
-        self.projects.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.projects.setStyleSheet('QListWidget::item { padding: 6px 4px; }')
+        self.projects.setStyleSheet('QTreeWidget::item { padding: 4px 2px; }')
         self.projects.currentItemChanged.connect(self.show_project)
-        self.projects.itemActivated.connect(lambda item: self.new_run_requested.emit(item.data(Qt.ItemDataRole.UserRole)))
+        self.projects.itemActivated.connect(
+            lambda item, _column: self.new_run_requested.emit(item.data(NAME_COLUMN, Qt.ItemDataRole.UserRole)))
         self.projects.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.projects.customContextMenuRequested.connect(self.project_menu)
         side.addWidget(self.projects, 1)
@@ -347,7 +436,7 @@ class HomeView(QWidget):
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([280, 900])
+        splitter.setSizes([380, 820])
         self.reload()
 
     def apply_search(self, *_):
@@ -355,7 +444,7 @@ class HomeView(QWidget):
         projects = self.registry.read()['projects']
         for i in range(self.projects.count()):
             item = self.projects.item(i)
-            row = projects.get(item.data(Qt.ItemDataRole.UserRole), {})
+            row = projects.get(item.data(NAME_COLUMN, Qt.ItemDataRole.UserRole), {})
             item.setHidden(bool(query) and query not in (row.get('name', '') + ' ' + row.get('root', '')).casefold())
         current = self.projects.currentItem()
         if current is not None and current.isHidden():
@@ -366,7 +455,7 @@ class HomeView(QWidget):
 
     def key(self):
         item = self.projects.currentItem()
-        return item.data(Qt.ItemDataRole.UserRole) if item else ''
+        return item.data(NAME_COLUMN, Qt.ItemDataRole.UserRole) if item else ''
 
     def reload(self, selected=None):
         """Rebuild the project list from the registry and re-read saved runs."""
@@ -375,14 +464,15 @@ class HomeView(QWidget):
         self.projects.blockSignals(True)
         self.projects.clear()
         for key, row in data['projects'].items():
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, key)
-            item.setToolTip(row['root'])
+            item = ProjectItem()
+            item.setData(NAME_COLUMN, Qt.ItemDataRole.UserRole, key)
+            item.setText(NAME_COLUMN, row.get('name', key))
+            item.setToolTip(NAME_COLUMN, row['root'])
             self.projects.addItem(item)
             if key == selected:
                 self.projects.setCurrentItem(item)
         if self.projects.currentItem() is None and self.projects.count():
-            self.projects.setCurrentRow(0)
+            self.projects.setCurrentItem(self.projects.item(0))
         self.projects.blockSignals(False)
         self.apply_search()
         self.update_items()
@@ -390,7 +480,7 @@ class HomeView(QWidget):
         self.refresh()
 
     def refresh(self):
-        keys = [self.projects.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.projects.count())]
+        keys = [self.projects.item(i).data(NAME_COLUMN, Qt.ItemDataRole.UserRole) for i in range(self.projects.count())]
         if self.job is not None:
             self.job.cancelled.set()
         self.history = {key: self.history.get(key) for key in keys}
@@ -432,18 +522,33 @@ class HomeView(QWidget):
         data = self.registry.read()['projects']
         for i in range(self.projects.count()):
             item = self.projects.item(i)
-            key = item.data(Qt.ItemDataRole.UserRole)
+            key = item.data(NAME_COLUMN, Qt.ItemDataRole.UserRole)
             row = data.get(key, {})
             busy = [entry for entry in self.running.get(key, []) if entry[1] == 'Running']
-            status = (f'● Running now ({len(busy)})' if len(busy) > 1 else '● Running now') if busy else \
-                ('⚠︎ ' + 'Checkout unavailable' if key in self.errors else last_run_text(self.history.get(key)))
-            item.setText(row.get('name', key) + '\n' + status)
             rows = self.history.get(key)
-            state = 'running' if busy else 'failed' if key in self.errors else (rows[0]['status'] if rows else None)
+            unavailable = key in self.errors
+            item.setText(NAME_COLUMN, row.get('name', key))
+            item.setData(NAME_COLUMN, SORT_ROLE, row.get('name', key).casefold())
+            success = last_success(rows)
+            moment = moment_of(success)
+            item.setText(SUCCESS_COLUMN, last_success_text(rows))
+            item.setData(SUCCESS_COLUMN, SORT_ROLE, moment.timestamp() if moment else float('-inf'))
+            item.setToolTip(SUCCESS_COLUMN, ' · '.join(part for part in (
+                moment.astimezone().strftime('%Y-%m-%d %H:%M') if moment else '',
+                success.get('operation', '') if success else '') if part) or 'No completed run yet')
+            state = last_run_state(rows, bool(busy), unavailable)
+            text = last_run_text(state, rows)
+            if len(busy) > 1:
+                text += f' ({len(busy)})'
+            item.setText(RESULT_COLUMN, text)
+            item.setData(RESULT_COLUMN, SORT_ROLE, RESULT_ORDER.get(state, 1))
+            item.setToolTip(RESULT_COLUMN, ('This checkout could not be read: ' + self.errors[key]) if unavailable else
+                            ' · '.join(part for part in (rows[0].get('operation', ''), ago(rows[0].get('started_at', '')))
+                                       if part) if rows else '')
             colour = DOT_COLOURS.get(state, DOT_COLOURS[None])
             if colour not in self.dots:
                 self.dots[colour] = dot(colour)
-            item.setIcon(self.dots[colour])
+            item.setIcon(RESULT_COLUMN, self.dots[colour])
 
     def show_project(self, *_):
         key = self.key()
@@ -583,7 +688,7 @@ class HomeView(QWidget):
         if item is None:
             return
         self.projects.setCurrentItem(item)
-        menu = self.build_project_menu(item.data(Qt.ItemDataRole.UserRole))
+        menu = self.build_project_menu(item.data(NAME_COLUMN, Qt.ItemDataRole.UserRole))
         menu.exec(self.projects.viewport().mapToGlobal(point))
         menu.deleteLater()
 

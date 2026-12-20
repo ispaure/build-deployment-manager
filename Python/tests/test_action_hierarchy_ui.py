@@ -35,8 +35,8 @@ class ActionHierarchyTests(unittest.TestCase):
     def project(self):
         project = OtherProject(self.root)
         project.journey_capability = deepcopy(CAPABILITY)
-        project.row = dict(trusted=True, selections={})
-        project.workflow_presets = {'Project checks': dict(platform='example', operation='Test', backend='Local fixture')}
+        project.row = dict(trusted=True, selections={}, presets={
+            'Project checks': dict(goal='advanced', platform='example', operation='Test', backend='Local fixture')})
         return project
 
     def test_primary_action_uses_current_palette_accent(self):

@@ -5,7 +5,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from build_manager.home_ui import ago, last_run_text, success_rate
+from build_manager.home_ui import ago, last_run_state, last_run_text, last_success_text, newest_first, success_rate
 
 
 class HomeSummaryTests(unittest.TestCase):
@@ -14,15 +14,44 @@ class HomeSummaryTests(unittest.TestCase):
         self.assertEqual(ago((now - timedelta(hours=3)).isoformat(), now), '3 h ago')
         self.assertEqual(ago((now - timedelta(seconds=20)).isoformat(), now), 'just now')
         self.assertEqual(ago('not a time', now), '')
-        self.assertEqual(last_run_text(None), 'Reading saved runs…')
-        self.assertEqual(last_run_text([]), 'No saved runs yet')
-        self.assertTrue(last_run_text([dict(status='failed', operation='Build', started_at='')])
-                        .startswith('Last run: Failed · Build'))
+        self.assertEqual(last_run_text(last_run_state(None), None), 'Reading…')
+        self.assertEqual(last_run_text(last_run_state([]), []), 'No runs')
+        failed = [dict(status='failed', operation='Build', started_at=(now - timedelta(hours=1)).isoformat()),
+                  dict(status='passed', operation='Build', started_at=(now - timedelta(days=2)).isoformat())]
+        self.assertEqual(last_run_text(last_run_state(failed), failed), 'Failed')
+        self.assertEqual(last_run_text(last_run_state(failed, busy=True), failed), 'Running')
+        self.assertEqual(last_run_text(last_run_state([], unavailable=True), []), 'Unavailable')
+        self.assertEqual(last_success_text(failed, now), '2 d ago')
+        self.assertEqual(last_success_text(failed[:1], now), 'Never')
+        self.assertEqual(last_success_text(None, now), '…')
+        # Retention rewrites an older record later; Home still orders by start time.
+        rewritten = [dict(status='passed', started_at=(now - timedelta(days=1)).isoformat()),
+                     dict(status='passed', started_at=(now - timedelta(hours=2)).isoformat()), dict(status='failed')]
+        self.assertEqual([row.get('started_at') for row in newest_first(rewritten)],
+                         [rewritten[1]['started_at'], rewritten[0]['started_at'], None])
+        self.assertEqual(last_success_text(newest_first(rewritten), now), '2 h ago')
         rows = [dict(status='passed', started_at=(now - timedelta(days=1)).isoformat()),
                 dict(status='failed', started_at=(now - timedelta(days=2)).isoformat()),
                 dict(status='passed', started_at=(now - timedelta(days=40)).isoformat()),
                 dict(status='unreadable')]
         self.assertEqual(success_rate(rows, now=now), (2, 1))
+
+
+class ProjectListTests(unittest.TestCase):
+    def test_projects_sort_by_last_success_newest_first_and_never_last(self):
+        from PySide6.QtWidgets import QApplication
+        from build_manager.home_ui import NAME_COLUMN, SORT_ROLE, SUCCESS_COLUMN, ProjectItem, ProjectList
+        QApplication.instance() or QApplication([])
+        projects = ProjectList()
+        self.addCleanup(projects.deleteLater)
+        for name, stamp in (('Older', 100.0), ('Never built', float('-inf')), ('Newest', 300.0), ('Middle', 200.0)):
+            item = ProjectItem()
+            item.setText(NAME_COLUMN, name)
+            item.setData(SUCCESS_COLUMN, SORT_ROLE, stamp)
+            projects.addItem(item)
+        self.assertEqual([projects.item(i).text(NAME_COLUMN) for i in range(projects.count())],
+                         ['Newest', 'Middle', 'Older', 'Never built'])
+        self.assertEqual(projects.headerItem().text(SUCCESS_COLUMN), 'Last success')
 
 
 class HistoryPresetTests(unittest.TestCase):

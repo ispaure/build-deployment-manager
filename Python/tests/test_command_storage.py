@@ -43,13 +43,17 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.data = dict(schema=1, adapter_api=1, project_id='fixture.storage', name='Example',
                          results='tmp/test-results/build-manager',
                          commands=dict(source=[], operations={'Build': [step]}),
-                         presets={'native': dict(operation='Build', platform='host', backend='Local')},
                          command_storage=dict(generated={'Build': ['source/build/example', 'mobile-project-*']}))
+        # Presets are saved in the registration, never declared by the project.
+        self.presets = {'native': dict(goal='advanced', operation='Build', platform='host', backend='Local')}
         self.descriptor.write_text(json.dumps(self.data))
         self.key = self.cli('add', self.root)['registration']
         self.bridge = ProjectBridge(self.registry, self.key)
 
     def cli(self, *argv, code=0):
+        if argv and argv[0] in ('start', 'plan') and '--preset' in argv:
+            for name, choices in self.presets.items():
+                self.registry.save_preset(self.key, name, choices)
         stream = StringIO()
         with redirect_stdout(stream):
             status = main(['--registry', str(self.registry.directory), *map(str, argv)])
@@ -210,8 +214,8 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
             report_args=['--suite', '{suite}', '--output', '{junit}'], interpreters={'project': '@manager'}))
         self.data.update(journey=dict(destinations={'phones': dict(
             provider='ios-device', build='Build', artifact='product.zip', bundle_id='org.example.app')}))
-        self.data['presets']['deliver'] = dict(goal='deliver', selected_platforms=[],
-                                               selected_destinations=['phones'])
+        self.presets['deliver'] = dict(goal='deliver', selected_platforms=[],
+                                         selected_destinations=['phones'])
         self.data['command_storage'].update(keep_completed=1, max_completed_bytes=0)
         self.descriptor.write_text(json.dumps(self.data))
         self.registry.trust(self.key)
@@ -324,7 +328,7 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         failing = dict(id='compile', effect='build', artifacts=['product.zip'],
                        argv=[sys.executable, '-B', '-c', 'raise SystemExit(3)'])
         self.data['commands']['operations']['Fail'] = [failing]
-        self.data['presets']['broken'] = dict(operation='Fail', platform='host', backend='Local')
+        self.presets['broken'] = dict(goal='advanced', operation='Fail', platform='host', backend='Local')
         self.data['command_storage'].update(keep=0, age_days=0)
         self.descriptor.write_text(json.dumps(self.data))
         self.registry.trust(self.key)

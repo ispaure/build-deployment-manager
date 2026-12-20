@@ -119,9 +119,10 @@ class SettingsAsyncTests(unittest.TestCase):
             self.assertFalse(panel.start.isEnabled())
             self.assertTrue(panel.destination_checks['firebase'].isChecked())
             panel.close()
-            project.workflow_presets = {'Firebase workflow': dict(platform='android', operation='Test', backend='Local fixture')}
             panel = ManagerPanel(project)
             self.addCleanup(panel.close)
+            panel.preset_controller.replace_presets({'Firebase workflow': dict(
+                goal='advanced', platform='android', operation='Test', backend='Local fixture')})
             panel.preset.setCurrentText('Firebase workflow')
             panel.platform.setCurrentText('ios')
             self.assertEqual(panel.preset.currentText(), 'Firebase workflow')

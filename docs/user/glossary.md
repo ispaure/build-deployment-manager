@@ -18,7 +18,7 @@ each term are linked from the [developer guide](../development/development.md).
 | **Pin** | Explicitly kept output that cleanup must not remove. |
 | **Plan** | The ordered steps prepared for one operation. You review it before starting. |
 | **Plan identity** | The plan's SHA-256 digest. Running or resuming refuses a plan that changed after you reviewed it. |
-| **Preset** | Saved choices for preparing a fresh plan. Projects can also suggest presets. |
+| **Preset** | Saved choices for preparing a fresh plan, kept in the project's Manager registration. Projects do not declare presets. |
 | **Receipt** | A saved record of an external operation's outcome, such as an install or upload. |
 | **Registration** | The Manager's private record of one checkout. Several checkouts of one project each have their own. |
 | **Retire** | Close a saved run: release its holds and stop offering continuation, while keeping the original evidence. |

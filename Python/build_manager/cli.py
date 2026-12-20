@@ -152,7 +152,7 @@ def parser_for_cli():
         command = sub.add_parser(name, help={
             'capabilities': 'Discover declared operations, suites, inputs and host backends',
             'inputs': 'Query trusted adapter input defaults and dynamic choices',
-            'history': 'List recent project-owned runs', 'presets': 'List saved and suggested project presets'}[name])
+            'history': 'List recent project-owned runs', 'presets': 'List saved project presets'}[name])
         command.add_argument('--project')
         if name == 'history':
             command.add_argument('--limit', type=int, default=20)
@@ -193,7 +193,7 @@ def parser_for_cli():
     version.add_argument('--project')
     plan = sub.add_parser('plan', help='Prepare a project-owned operation without executing it')
     plan.add_argument('--project')
-    plan.add_argument('--preset', help='Use a saved or suggested project preset')
+    plan.add_argument('--preset', help='Use a saved project preset')
     plan.add_argument('--authorize-deliveries', action='store_true',
                       help='Prepare selected Firebase, Google Play, TestFlight and GitHub deliveries for confirmation at run start')
     plan.add_argument('--operation')

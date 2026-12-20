@@ -132,15 +132,27 @@ print(json.dumps(dict(schema=1, result=result)))
         key = self.invoke('add', root)['registration']
         return root, key
 
+    def save_check_preset(self, key):
+        source = self.root / 'check-preset.json'
+        source.write_text(json.dumps(dict(goal='advanced', operation='Check', platform='native', backend='Local')))
+        self.invoke('save-preset', 'check', '--project', key, '--file', source)
+
+    def test_project_declared_presets_are_ignored(self):
+        _, key = self.fixture_project(presets={'check': dict(operation='Check', platform='native', backend='Local')})
+        self.assertEqual(self.invoke('presets', '--project', key), dict(
+            self.invoke('presets', '--project', key), saved={}))
+        self.assertNotIn('suggested', self.invoke('presets', '--project', key))
+        self.invoke('start', '--project', key, '--preset', 'check', code=1)
+
     def test_run_storage_maintenance_gets_exact_run_context(self):
-        _, key = self.fixture_project(adapter_actions=['plan', 'run_storage_maintenance'],
-            presets={'check': dict(operation='Check', platform='native', backend='Local')})
+        _, key = self.fixture_project(adapter_actions=['plan', 'run_storage_maintenance'])
+        self.save_check_preset(key)
         result = self.invoke('start', '--project', key, '--preset', 'check')
         self.assertEqual(result['storage_maintenance'], dict(status='passed', output=result['output']))
 
     def test_registered_layout_preserves_old_plan_maintenance_history_and_original_log(self):
-        root, key = self.fixture_project(adapter_actions=['plan', 'storage_maintenance'],
-            presets={'check': dict(operation='Check', platform='native', backend='Local')})
+        root, key = self.fixture_project(adapter_actions=['plan', 'storage_maintenance'])
+        self.save_check_preset(key)
         descriptor = (root / 'build-project.json').read_bytes()
         origin = self.invoke('list')['projects'][key]['descriptor']
         old = Path(self.invoke('start', '--project', key, '--preset', 'check')['output'])
@@ -483,7 +495,7 @@ assert published.exists()
                 patch('build_manager.bridge.ProjectBridge.make_journey', return_value=plan) as make:
             from build_manager.bridge import ProjectBridge
             bridge = ProjectBridge(None)
-            bridge.key=key; bridge.row={'presets':{'Delivery':choices}}; bridge.workflow_presets={}
+            bridge.key=key; bridge.row={'presets':{'Delivery':choices}}
             bridge.platforms=('native',); bridge.journey_capability={'platforms':{'native':{'backend':'Local'}}}
             with patch.object(api, '_project', return_value=bridge):
                 self.assertEqual(api.prepare_preset('Delivery').identity, plan.identity)

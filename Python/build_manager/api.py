@@ -70,10 +70,9 @@ class ManagerAPI:
         return self._project(project).make_journey(goal, platforms, destinations, **values)
 
     def presets(self, project=None):
-        """Return the registration's saved presets and the adapter's suggested ones."""
+        """Return the registration's saved presets; projects do not declare presets."""
         bridge = self._project(project)
-        return dict(project=bridge.key, saved=bridge.row.get('presets', {}),
-                    suggested=bridge.workflow_presets)
+        return dict(project=bridge.key, saved=bridge.row.get('presets', {}))
 
     def save_preset(self, name, choices, *, project=None, replace=False):
         """Save validated choices as a private preset; replacing one needs ``replace=True``."""
@@ -84,12 +83,12 @@ class ManagerAPI:
         return dict(project=bridge.key, preset=name.strip(), choices=choices)
 
     def prepare_preset(self, name, *, project=None, run_overrides=None, exclude_destinations=None):
-        """Prepare a Plan from a saved or suggested preset, with per-run inputs and exclusions."""
+        """Prepare a Plan from a saved preset, with per-run inputs and exclusions."""
         bridge = self._project(project)
         saved = bridge.row.get('presets', {})
-        if name not in saved and name not in bridge.workflow_presets:
+        if name not in saved:
             raise ValueError('Unknown project preset: ' + name)
-        choices = saved[name] if name in saved else bridge.workflow_presets[name]
+        choices = saved[name]
         self.registry.validate_selections(choices)
         if exclude_destinations:
             if choices.get('goal') != 'deliver':

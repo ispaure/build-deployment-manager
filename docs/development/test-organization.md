@@ -46,8 +46,8 @@ Platforms/operations must be declared capabilities. Allowed tiers are `unit`,
 `values.suite` only when a suite is selected. It must reject unknown/inapplicable
 IDs and combine any focused pattern within that suite, never broaden it silently.
 No suite selected preserves the adapter's full declared-suite behavior. Old
-descriptors remain supported. Presets may declare a `suite` ID as well as platform,
-operation and backend. Descriptor updates retain registration-based authorization; validation and identity checks still apply.
+descriptors remain supported. Saved presets may record a `suite` ID as well as
+platform, operation and backend. Descriptor updates retain registration-based authorization; validation and identity checks still apply.
 
 With the [Manager test route](test-manifests.md#manager-test-route), the Manager
 handles selection for the route operation: the selected suite ID is used as a
