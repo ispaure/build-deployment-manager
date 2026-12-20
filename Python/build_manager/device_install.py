@@ -18,6 +18,8 @@ The project builds and signs the package; this module only checks that the
 package suits the device, installs those exact bytes without uninstalling,
 re-signing or downgrading, and reads the installed identity back. An attempt
 record precedes every install, so an interrupted one is reconciled, not repeated.
+Within one step, an install whose Wi-Fi connection drops is checked on the
+device once it reconnects and copied again only if it did not arrive.
 """
 import argparse
 import json
@@ -28,12 +30,21 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 import zipfile
 
 from commonUtils.runtime.streams import file_sha256
 
 UNAVAILABLE = 75
+# devicectl's words when the Wi-Fi tunnel to a device drops mid-install.
+DROPPED = ('RemotePairingError', 'Connection invalid', 'IXRemoteErrorDomain error 6',
+           'NWError error 60', 'tunnel connection failed', 'tunnel handshake',
+           'disconnected immediately after connecting', 'CoreDeviceError error 4000')
+INSTALL_ATTEMPTS = 3
+INSTALL_BUDGET = 840  # seconds; the planned install step stops at 900
+RETRY_ROOM = 150  # at least this long left to reconnect and copy again
+RECONNECT_POLL = 5
 DEVICE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}')
 
 
@@ -179,8 +190,65 @@ def ios_installed(device, bundle_id, transport='coredevice'):
     return matches[0] if len(matches) == 1 else None
 
 
-def ios_install(device, package, bundle_id=None):
+def dropped(error):
+    """Whether devicectl failed because the device's connection dropped, not because of the app."""
+    text = getattr(error, 'stderr', None)
+    return isinstance(text, str) and any(marker in text for marker in DROPPED)
+
+
+def matches(installed, expected):
+    return installed is not None and all(installed.get(key) == value for key, value in expected.items())
+
+
+def reconnected(device, deadline, clock, sleep):
+    """Wait, within the deadline, until the device is reachable again."""
+    while True:
+        sleep(RECONNECT_POLL)
+        try:
+            ios_ready(device)
+            return True
+        except DeviceUnavailable:
+            if clock() + RECONNECT_POLL > deadline:
+                return False
+
+
+def coredevice_install(device, app, expected, *, clock=time.monotonic, sleep=time.sleep):
+    """Install over CoreDevice, picking up again when the connection drops part way.
+
+    Wi-Fi tunnels to iPhones and iPads drop now and then during a long copy. The
+    same bytes are installed in place, so after a drop the device is asked
+    whether the app arrived anyway and, if not, the install runs again, within
+    the time the planned step allows. Any other failure is reported at once.
+    """
     from .apple_devices import device_json
+    started = clock()
+    for attempt in range(1, INSTALL_ATTEMPTS + 1):
+        remaining = started + INSTALL_BUDGET - clock()
+        try:
+            device_json(['device', 'install', 'app', '--device', device, str(app)],
+                        timeout=int(min(600, remaining)), keep_errors=True)
+            return attempt
+        except subprocess.CalledProcessError as error:
+            left = started + INSTALL_BUDGET - clock()
+            if attempt == INSTALL_ATTEMPTS or not dropped(error) or left < RETRY_ROOM:
+                raise
+        print('The connection to ' + device + ' dropped during the install; waiting for it to come back.',
+              file=sys.stderr, flush=True)
+        if not reconnected(device, started + INSTALL_BUDGET - RETRY_ROOM, clock, sleep):
+            raise RuntimeError('The connection to ' + device + ' dropped during the install and did not '
+                                    'come back; check whether the app was installed before retrying.')
+        try:
+            if matches(ios_installed(device, expected['bundleIdentifier']), expected):
+                print('The app had finished installing on ' + device + ' before the connection dropped.',
+                      file=sys.stderr, flush=True)
+                return attempt
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass  # Unreadable after the drop: installing the same bytes again is safe.
+        print('Installing on ' + device + ' again (attempt ' + str(attempt + 1) + ' of ' +
+              str(INSTALL_ATTEMPTS) + ').', file=sys.stderr, flush=True)
+
+
+def ios_install(device, package, bundle_id=None):
     transport, row = ios_transport(device)
     with TemporaryDirectory(prefix='build-manager-install-') as directory:
         app = extract_app(package, directory)
@@ -196,7 +264,7 @@ def ios_install(device, package, bundle_id=None):
             from . import legacy_ios
             legacy_ios.install(device, app)
         else:
-            device_json(['device', 'install', 'app', '--device', device, str(app)], timeout=600)
+            coredevice_install(device, app, expected)
     installed = ios_installed(device, expected['bundleIdentifier'], transport)
     if installed is None or any(installed.get(key) != value for key, value in expected.items()):
         raise RuntimeError('The installed app differs from the prepared package; installation is unverified.')

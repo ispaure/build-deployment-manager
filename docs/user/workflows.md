@@ -32,6 +32,11 @@ delivery. Leave **Retry failed checks and their blocked steps** unchecked to
 continue only the selected ready branches. The overall run can remain failed
 even when a selected delivery succeeds. Check that action's receipt.
 
+An iPhone or iPad that loses its Wi-Fi connection during an install is waited
+for within the same step. The Manager checks whether the app arrived and copies
+it again only if it did not, so a brief drop needs no retry. A device that stays
+away, or an install that fails for another reason, still ends the step.
+
 If the project supports **Retry device install…**, review a separate attempt for
 the same app and recipient after checking the original outcome. For supported
 Android retries, enter the current Wireless debugging IP and port, or leave the

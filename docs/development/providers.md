@@ -23,7 +23,17 @@ before enabling the capability; none is inferred from TestFlight or Firebase suc
 single `xcrun devicectl` command, checks its reported outcome and returns its
 JSON result object. It sets a tool deadline and bounds the subprocess wait.
 Callers provide their selected Xcode environment and decide which devices and
-app identities qualify. The transport runs each command once.
+app identities qualify. The transport runs each command once. With
+`keep_errors=True` it still writes devicectl's error text to the log and also
+leaves it on the raised `CalledProcessError`, so the caller can tell why it failed.
+
+`device_install` uses that for iOS installs over CoreDevice. When the text shows
+the device's connection dropped (`RemotePairingError`, `Connection invalid`, a
+network timeout), it waits for the device to come back. It reads the installed
+app and stops if the prepared identity is already there. Otherwise it installs the
+same bytes again: at most three copies within the planned 900-second step, and
+none starts with less than 150 seconds left. Any other failure ends the step at
+once, and its attempt record stays as before.
 
 The module uses only the standard library. NOLF copies it from the explicitly
 supplied Manager checkout into a fresh workspace for retained delivery.
