@@ -148,8 +148,20 @@ class ManagerWindow(QWidget):
         self.home.cleanup_requested.connect(lambda key, run: self.guarded(lambda: self.open_cleanup(key, run)))
         self.home.locate_requested.connect(lambda key: self.guarded(lambda: self.locate_key(key)))
         self.home.remove_requested.connect(lambda key: self.guarded(lambda: self.remove_key(key)))
+        # Home holds two tabs under the Manager bar: Projects and the shared test Devices.
+        from PySide6.QtWidgets import QTabWidget
+        from .devices_ui import DevicesView
+        self.devices = DevicesView(self.registry, self)
+        self.devices.settings_requested.connect(lambda: self.open_app_settings(page='Devices'))
+        self.home_tabs = QTabWidget()
+        self.home_tabs.setDocumentMode(True)
+        self.home_tabs.setAccessibleName('Projects and devices')
+        self.home_tabs.addTab(self.home, 'Projects')
+        self.home_tabs.addTab(self.devices, 'Devices')
+        self.home_tabs.setTabToolTip(0, 'Projects, open runs and run history')
+        self.home_tabs.setTabToolTip(1, 'Test devices: the builds each project last installed and whether they can be reached')
         self.pages = QStackedWidget()
-        self.pages.addWidget(self.home)
+        self.pages.addWidget(self.home_tabs)
         self.pages.addWidget(self.run_workspace)
         self.root_layout.addWidget(self.pages, 1)
         self.run_workspace.add_view(self.registry.read().get('selected') or '')
@@ -743,6 +755,8 @@ class ManagerWindow(QWidget):
         view = view or self.current_view
         if ApplicationSettingsDialog(view.project, view.window(),
                 directory=getattr(self.registry, 'directory', None), page=page).exec():
+            if hasattr(self, 'devices'):
+                self.devices.refresh()
             # Shared accounts, machines and devices can feed any project, so every idle plan is stale.
             for dock in self.run_workspace.all_docks:
                 other = dock.widget()
@@ -791,7 +805,7 @@ class ManagerWindow(QWidget):
         from shiboken6 import isValid
         if view is not None and not isValid(view):
             view = None
-        if view is None and error is None and hasattr(self, 'home') and self.pages.currentWidget() is self.home:
+        if view is None and error is None and hasattr(self, 'home') and self.pages.currentWidget() is self.home_tabs:
             # Home has no footer; say it where the person is looking.
             QMessageBox.information(self, title or 'Build Deployment Manager', text)
             return
@@ -1184,6 +1198,8 @@ class ManagerWindow(QWidget):
             return
         if hasattr(self, 'home'):
             self.home.stop()
+        if hasattr(self, 'devices'):
+            self.devices.stop()
         if self.selection_store.unsaved:
             choice = QMessageBox.question(self, 'Run choices were not saved',
                 'Retry saving, close without the unsaved run choices, or keep the window open?',

@@ -95,6 +95,32 @@ def copy_artifact(source, destination):
 MANAGER_CLI_ENVIRONMENT = 'BUILD_MANAGER_CLI'
 
 
+def keep_install_receipt(phase, output):
+    """Keep a passed device install's receipt with the run.
+
+    Install receipts are written into the prepared workspace, which retention
+    removes; the copy in ``device-installs/`` is what the Devices page reads.
+    """
+    if phase.effect != 'deploy':
+        return
+    argv = [str(value) for value in phase.argv]
+    if '--device' not in argv or '--receipt' not in argv:
+        return
+    try:
+        receipt = Path(argv[argv.index('--receipt') + 1])
+        if receipt.stat().st_size > 1_000_000:
+            return
+        data = json.loads(receipt.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or data.get('status') != 'installed':
+            return
+        from .profiles import save_json
+        folder = Path(output) / 'device-installs'
+        save_json(folder / (phase.id + '.json'), dict(data, device=data.get('device') or argv[argv.index('--device') + 1],
+                                                      installed_at=timestamp()))
+    except (IndexError, OSError, UnicodeError, ValueError):
+        pass  # the install itself passed; only the Devices page loses this record
+
+
 def manager_cli(executable=None):
     """The running Manager's ``build-manager`` launcher, beside its interpreter, or None."""
     launcher = Path(executable or sys.executable).with_name('build-manager.exe' if os.name == 'nt' else 'build-manager')
@@ -329,6 +355,8 @@ class Executor:
             row.update(launch_state=launch_state, launch_record=launch_record)
             if row['status'] != 'passed' and launch_state == 'not_started':
                 row['retryable'] = True
+            if row['status'] == 'passed':
+                keep_install_receipt(phase, output)
             return row
         try:
             with ExitStack() as locks:

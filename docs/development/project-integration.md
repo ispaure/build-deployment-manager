@@ -255,7 +255,12 @@ supervisor, workspace, and retention locks before removing generated trees.
 A delivery journey workspace enrolls the declared directories of each build
 operation it ran, named by its destinations, and counts as its own operation.
 Its install and upload receipts in `receipts/` are run evidence, like test-route
-reports, and do not block retention.
+reports, and do not block retention. When a `deploy` step that names
+`--device ID --receipt PATH` passes and its receipt says `"status": "installed"`,
+the executor copies that receipt into the run folder's `device-installs/`, so
+the **Devices** tab keeps the record after retention removes the workspace.
+Project install helpers get the same record by following that convention and
+writing `package_sha256`, the app identifier and its version in the receipt.
 
 The default policy keeps three completed workspaces with enrolled scratch per
 operation and requires at least one day since last use. The triggering run

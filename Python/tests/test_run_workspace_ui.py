@@ -84,7 +84,7 @@ class RunWorkspaceTests(unittest.TestCase):
         window.show_home()
         window.show()
         self.pump()
-        self.assertEqual(window.pages.currentWidget(), window.home)
+        self.assertEqual((window.pages.currentWidget(), window.home_tabs.currentWidget()), (window.home_tabs, window.home))
         key = first.project_key
         self.assertEqual(window.home.key(), key)
         self.assertFalse(first.past_runs.isVisibleTo(first))
@@ -106,7 +106,7 @@ class RunWorkspaceTests(unittest.TestCase):
                          ['Locate moved checkout…', 'Remove from this list…'])
         self.assertIs(window.open_new_run(key), run)
         self.assertEqual(len(window.run_workspace.detached_windows), 1)
-        self.assertEqual(window.pages.currentWidget(), window.home)
+        self.assertEqual((window.pages.currentWidget(), window.home_tabs.currentWidget()), (window.home_tabs, window.home))
         window.update_home()
         # Only runs in their own windows count as open; the hidden tab does not.
         self.assertEqual([entry[1] for entry in window.home.running[key]], ['Not started'])

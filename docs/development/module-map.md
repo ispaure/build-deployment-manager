@@ -116,6 +116,7 @@ through them.
 | `deployment_commands` | Interactive project deployment commands. |
 | `retained_delivery` | Fresh delivery from retained inputs. |
 | `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`. |
+| `device_inventory` | Devices tab data: catalog devices, verified installs from saved runs, outdated builds and read-only reachability. |
 | `device_retry` | Reviewed device reinstallation. |
 | `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system, plus the checkout's own launch script for this system; never on test infrastructure. |
 | `apple_devices` | CoreDevice commands. |
@@ -174,7 +175,8 @@ through them.
 | `manager_style` | Application style, splitter grips and palettes. |
 | `palette_ui` | Palette refresh after a theme change. |
 | `app_events` | One application event filter shared by font, palette and theme refreshers. |
-| `home_ui` | Home screen. |
+| `devices_ui` | Home's Devices tab. |
+| `home_ui` | Home screen: Projects tab. |
 | `history_ui` | Saved-run list. |
 | `configuration_ui` | Choose work. |
 | `configuration_source_ui` | Source choice widgets. |

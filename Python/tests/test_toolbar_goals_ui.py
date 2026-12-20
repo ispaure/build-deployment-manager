@@ -65,7 +65,7 @@ class ToolbarGoalTests(unittest.TestCase):
         self.window = ManagerWindow(Store())
         self.addCleanup(self.window.close)
         # These tests drive a run tab; the window itself opens on Home.
-        self.assertEqual(self.window.pages.currentWidget(), self.window.home)
+        self.assertEqual((self.window.pages.currentWidget(), self.window.home_tabs.currentWidget()), (self.window.home_tabs, self.window.home))
         self.window.show_runs()
         self.panel = self.window.panel
         self.view = self.panel.configuration
