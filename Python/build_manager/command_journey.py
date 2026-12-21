@@ -33,6 +33,9 @@ PROVIDERS = {
     'ios-device': dict(label='iPhone / iPad', category='Mobile dev devices', recipient_field='devices.ios',
                        device_platform='ios', testing_optional=True, approval_required=False,
                        description='Installs the prepared development app on each selected paired device.'),
+    'tvos-device': dict(label='Apple TV', category='Apple TV', recipient_field='devices.tvos',
+                        device_platform='tvos', testing_optional=True, approval_required=False,
+                        description='Installs the prepared tvOS development app on each selected paired Apple TV.'),
     'android-device': dict(label='Android test devices', category='Mobile dev devices',
                            recipient_field='devices.android', device_platform='android', testing_optional=True,
                            approval_required=False,
@@ -48,7 +51,7 @@ PROVIDERS = {
 NOTES_LABELS = {'firebase.release_notes': 'Release notes for Firebase testers',
                 'google_play.release_notes': 'Release notes for Google Play testers',
                 'testflight.what_to_test': 'What to test (TestFlight)'}
-RECIPIENT_LABELS = {'devices.ios': 'iOS devices', 'devices.android': 'Android devices'}
+RECIPIENT_LABELS = {'devices.ios': 'iOS devices', 'devices.tvos': 'Apple TV devices', 'devices.android': 'Android devices'}
 DECLARED = {'provider', 'build', 'artifact', 'label', 'description', 'category', 'bundle_id', 'package_name'}
 
 
@@ -178,11 +181,11 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
             evidence = dict(platforms=['host'] if testing else [], steps=[])
             if row.get('testing_optional'):
                 evidence['testing_optional'] = True
-            if provider in ('ios-device', 'android-device'):
+            if row.get('device_platform'):
                 platform = row['device_platform']
                 tool = (sys.executable, '-B', '-m', 'build_manager.device_install')
                 expected = (('--bundle-id', row.get('bundle_id') or settings.get('testflight.bundle_id', ''))
-                            if platform == 'ios' else
+                            if platform in ('ios', 'tvos') else
                             ('--package-name', row.get('package_name') or settings.get('firebase.package_name')
                              or settings.get('google_play.package_name', '')))
                 expected = expected if expected[1] else ()

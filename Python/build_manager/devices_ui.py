@@ -33,6 +33,8 @@ def version_text(row):
 
 
 def build_state_text(row, labels):
+    if row.get('verified') and not row.get('sha256'):
+        return 'On device'
     if not row.get('outdated'):
         return 'Up to date'
     newer = row['newer']
@@ -42,7 +44,8 @@ def build_state_text(row, labels):
 
 def outdated_count_text(builds):
     count = sum(1 for row in builds if row.get('outdated'))
-    return f'{count} outdated' if count else ('Up to date' if builds else 'No installs')
+    return f'{count} outdated' if count else ('On device' if builds and all(not row.get('sha256') for row in builds) else
+                                           'Up to date' if builds else 'No installs')
 
 
 class ReadInstalls(QRunnable):
@@ -82,6 +85,25 @@ class ReadStatuses(QRunnable):
             self.results.put(('statuses', {}, str(error)))
 
 
+class ReadApps(QRunnable):
+    """Inspect the selected Apple device without launching or modifying any app."""
+
+    def __init__(self, registry, device, recorded, results):
+        super().__init__()
+        self.registry, self.device, self.recorded, self.results = registry, device, recorded, results
+
+    def run(self):
+        from .device_inventory import apple_apps, project_app_ids
+        identity = self.device['id']
+        try:
+            identities = project_app_ids(self.registry, self.device['platform'])
+            for row in self.recorded:
+                identities.setdefault(row['app'], row['project'])
+            self.results.put(('apps', (identity, apple_apps(identity, identities)), ''))
+        except Exception:
+            self.results.put(('apps', (identity, None), 'Live app inventory is unavailable for this device.'))
+
+
 class SortedItem(QTreeWidgetItem):
     def __lt__(self, other):
         column = self.treeWidget().sortColumn() if self.treeWidget() else 0
@@ -117,6 +139,7 @@ class DevicesView(QWidget):
         super().__init__(parent)
         self.registry = registry
         self.devices, self.installs, self.statuses = [], [], {}
+        self.observed, self.reading_apps, self.app_errors = {}, set(), {}
         self.error, self.status_error = '', ''
         self.loading = self.checking = False
         self.job = None
@@ -152,7 +175,7 @@ class DevicesView(QWidget):
         self.list.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.list.setSortingEnabled(False)  # catalog order (iOS, then Android) until a header is clicked
         self.list.header().sectionClicked.connect(lambda *_: self.list.setSortingEnabled(True))
-        self.list.currentItemChanged.connect(self.show_device)
+        self.list.currentItemChanged.connect(self.select_device)
         side.addWidget(self.list, 1)
         self.hint = QLabel('Add or rename devices in Manager settings › Devices.')
         self.hint.setWordWrap(True)
@@ -190,7 +213,7 @@ class DevicesView(QWidget):
         body.addLayout(form)
         body.addSpacing(8)
         body.addWidget(HeadingLabel('Builds on this device', section=True))
-        self.builds = table(['Project', 'Version', 'Installed', 'Status'], 'Builds on this device')
+        self.builds = table(['Project', 'Version', 'Installed', 'Status', 'Source'], 'Builds on this device')
         self.builds.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         body.addWidget(self.builds, 1)
         self.empty = QLabel()
@@ -212,6 +235,8 @@ class DevicesView(QWidget):
         if self.job is not None:
             self.job.cancelled.set()
         self.loading = True
+        self.observed.clear()
+        self.app_errors.clear()
         self.job = ReadInstalls(self.registry, self.results)
         QThreadPool.globalInstance().start(self.job)
         self.timer.start()
@@ -237,10 +262,16 @@ class DevicesView(QWidget):
                     self.error = self.error or error
                 elif kind == 'statuses':
                     self.statuses, self.status_error, self.checking = value, error, False
+                elif kind == 'apps':
+                    identity, observed = value
+                    self.reading_apps.discard(identity)
+                    self.observed[identity] = observed
+                    self.app_errors[identity] = error
                 self.update_list()
+                self.check_apps()
         except Empty:
             pass
-        if not self.loading and not self.checking:
+        if not self.loading and not self.checking and not self.reading_apps:
             self.timer.stop()
 
     def showEvent(self, event):
@@ -267,8 +298,27 @@ class DevicesView(QWidget):
         return {row['id']: row['label'] for row in self.devices}
 
     def device_builds(self, device):
-        from .device_inventory import device_builds
-        return device_builds(self.installs, device)
+        from .device_inventory import device_builds, live_device_builds
+        row = next((row for row in self.devices if row['id'] == device), None)
+        return live_device_builds(device_builds(self.installs, device), self.observed.get(device),
+                                  row['platform'] if row else '')
+
+    def select_device(self, *_):
+        self.show_device()
+        if self.isVisible():
+            self.check_apps()
+
+    def check_apps(self):
+        from .device_inventory import APPLE_SYSTEMS, device_builds
+        identity = self.current_id()
+        row = next((row for row in self.devices if row['id'] == identity), None)
+        if (not self.isVisible() or self.loading or row is None or row['platform'] not in APPLE_SYSTEMS
+                or identity in self.observed or identity in self.reading_apps):
+            return
+        self.reading_apps.add(identity)
+        QThreadPool.globalInstance().start(ReadApps(self.registry, row, device_builds(self.installs, identity),
+                                                     self.results))
+        self.timer.start()
 
     def current_id(self):
         item = self.list.currentItem()
@@ -352,14 +402,16 @@ class DevicesView(QWidget):
         builds = [] if self.loading else self.device_builds(device['id'])
         labels = self.labels()
         for row in builds:
-            item = SortedItem([row['project'], version_text(row), ago(row['installed_at']),
-                               build_state_text(row, labels)])
+            item = SortedItem([row['project'], version_text(row), ago(row['installed_at']) if row['installed_at'] else '—',
+                               build_state_text(row, labels), row.get('source', 'Unknown')])
             item.setData(2, SORT_ROLE, row['installed_at'])
             item.setData(3, SORT_ROLE, 0 if row['outdated'] else 1)
             item.setIcon(3, self.icon(OUTDATED_COLOUR if row['outdated'] else CURRENT_COLOUR))
             item.setToolTip(0, row['app'])
             item.setToolTip(2, local_time(row['installed_at']) + (' · ' + row['operation'] if row['operation'] else ''))
-            details = [f"Installed here: {version_text(row)}, package {row['sha256'][:12]}"]
+            details = [f"Installed here: {version_text(row)}"]
+            if row['sha256']:
+                details[0] += f", package {row['sha256'][:12]}"
             if row['outdated']:
                 newer = row['newer']
                 details.append(f"Newest delivered: {version_text(newer)} to {labels.get(newer['device'], newer['device'])} "
@@ -369,8 +421,13 @@ class DevicesView(QWidget):
         self.builds.setSortingEnabled(True)
         if self.loading:
             self.empty.setText('Reading install records from every project’s saved runs…')
+        elif device['id'] in self.reading_apps:
+            self.empty.setText('Reading installed apps from the device…')
+        elif error := self.app_errors.get(device['id']):
+            self.empty.setText(error + ' Showing the Manager’s install records.')
         elif not builds:
-            self.empty.setText('No install on this device is recorded in any project’s saved runs.')
+            self.empty.setText('No registered project apps found on this device.' if device['id'] in self.observed
+                               else 'No install on this device is recorded in any project’s saved runs.')
         else:
             self.empty.setText('Outdated means a newer package of that app went to another test device. '
                                'Records come from saved runs; removing a run removes its record.')

@@ -12,6 +12,9 @@ from .credentials import reject_secrets
 from .run_fields import parse_multiselect_ids
 
 
+PLATFORM_LABELS = {'ios': 'iPhone / iPad', 'tvos': 'Apple TV', 'watchos': 'Apple Watch', 'android': 'Android'}
+
+
 def recipient_platforms_by_field(descriptor):
     fields = {}
     for row in (descriptor.get('journey') or {}).get('destinations', {}).values():
@@ -19,7 +22,7 @@ def recipient_platforms_by_field(descriptor):
         platforms = row.get('platforms', [])
         # Command journeys validate on the host, so they name the device platform explicitly.
         platform = row.get('device_platform') or (platforms[0] if len(platforms) == 1 else None)
-        if field and platform in ('ios', 'android'):
+        if field and platform in PLATFORM_LABELS:
             fields.setdefault(field, set()).add(platform)
     return {key: next(iter(platforms)) for key, platforms in fields.items() if len(platforms) == 1}
 
@@ -74,7 +77,7 @@ def merge_recipient_choices(directory, fields, rows):
     result = dict(rows)
     for field, platform in fields.items():
         path = directory / 'configuration' / 'devices' / (platform + '.ini')
-        labels = read_device_labels(path)
+        labels = read_device_labels(path) if path.is_file() else {}
         choices = result.get(field, [])
         # Keep adapter-specific metadata. The local catalog can relabel a device.
         merged = {}

@@ -1,5 +1,14 @@
 # Workflows, review and recovery
 
+## Apple TV and Apple Watch in the Devices hub
+
+Add paired Apple TVs and Apple Watches under **Manager settings → Devices**. An app that declares an Apple TV destination lists it separately from iPhone and iPad in its delivery plan. Select the TV for that project before building so its development profile can be checked against the selected device.
+
+Apple Watch companion apps installed through a paired iPhone appear under the watch's own **Builds on this device** list. NOLF2 declares its Watch bundle separately and still builds it using the existing **Apple Watch companion** option for the iPhone package.
+
+For the selected Apple device, the hub asks Xcode for installed apps and shows the version, build and reported source of the registered project apps. **Development** and **TestFlight** use explicit device evidence. **App Store / TestFlight** means Xcode reports a non-development install and does not identify the store channel. When the device is unavailable, the list shows the Manager's last verified install records.
+
+
 ## Execution and review
 
 Before starting, check the selected source, hosts, ordered prerequisites,

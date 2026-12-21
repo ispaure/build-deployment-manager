@@ -123,6 +123,24 @@ class DeviceBuildTests(unittest.TestCase):
         self.assertEqual(device_builds(installs, BOOX), [])
 
 
+class LiveAppleInventoryTests(unittest.TestCase):
+    def test_development_and_store_builds_use_device_evidence(self):
+        apps = {'com.example.Alpha': 'Alpha', 'com.example.Beta': 'Beta', 'com.example.Sample': 'Sample'}
+        rows = [dict(bundleIdentifier='com.example.Alpha', version='1.1', bundleVersion='2', builtByDeveloper=False),
+                dict(bundleIdentifier='com.example.Beta', version='2.0', bundleVersion='5', betaApp=True),
+                dict(bundleIdentifier='com.example.Sample', version='1.0', bundleVersion='1', builtByDeveloper=True),
+                dict(bundleIdentifier='com.example.Other', version='1.0', bundleVersion='2', betaApp=True)]
+        with mock.patch('build_manager.apple_devices.device_json', return_value={'apps': rows}) as query:
+            observed = device_inventory.apple_apps(DUO, apps)
+        self.assertIn('--include-all-apps', query.call_args.args[0])
+        recorded = [install('Alpha', DUO, 'old', '2026-12-18T11:00:00+00:00'),
+                    install('Sample', DUO, 'match', '2026-12-18T10:00:00+00:00'),
+                    install('Absent', DUO, 'stale', '2026-12-18T10:00:00+00:00')]
+        builds = device_inventory.live_device_builds(recorded, observed, 'ios')
+        self.assertEqual([(row['project'], row['source'], row['sha256']) for row in builds], [
+            ('Alpha', 'App Store / TestFlight', ''), ('Beta', 'TestFlight', ''), ('Sample', 'Development', 'match')])
+
+
 class ReachabilityTests(unittest.TestCase):
     def test_only_bonjour_names_are_resolved(self):
         with mock.patch('socket.getaddrinfo') as lookup:

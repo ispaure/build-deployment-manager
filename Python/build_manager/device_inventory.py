@@ -1,16 +1,7 @@
 # Copyright (c) 2026 ispaure
 # SPDX-License-Identifier: MIT
 
-"""What the Devices page shows: the shared test devices, the builds each project last
-installed on them, and whether each device can be reached right now.
-
-Install history comes only from saved runs: every device install step names
-``--device`` and ``--receipt``, and a receipt with ``status: installed`` records
-the app, its version and the package's SHA-256. Nothing here installs, opens or
-reads an app on a device. Reachability uses the same read-only listings as the
-install readiness checks (``devicectl list devices``, ``adb``) and the device's
-Bonjour name on the local network.
-"""
+"""Read-only physical-device inventory and the Manager's verified install history."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import ipaddress
@@ -20,8 +11,10 @@ import re
 import socket
 import subprocess
 
-PLATFORMS = ('ios', 'android')
-PLATFORM_LABELS = {'ios': 'iPhone / iPad', 'android': 'Android'}
+from .device_catalog import PLATFORM_LABELS
+
+PLATFORMS = tuple(PLATFORM_LABELS)
+APPLE_SYSTEMS = {'ios': 'iOS', 'tvos': 'tvOS', 'watchos': 'watchOS'}
 
 
 def catalog_path(directory, platform):
@@ -29,7 +22,7 @@ def catalog_path(directory, platform):
 
 
 def catalog_devices(directory):
-    """[{id, label, platform, opens}] for every device in the shared catalog, iOS first."""
+    """[{id, label, platform, opens}] for every device in the shared catalog."""
     from .device_catalog import read_device_catalog
     devices = []
     for platform in PLATFORMS:
@@ -161,6 +154,81 @@ def device_builds(installs, device):
     return sorted(latest, key=lambda row: row['project'].casefold())
 
 
+def project_app_ids(registry, platform):
+    """Bundle IDs the Hub may display. Registered projects can declare companion identities."""
+    from .registry import read_project_descriptor
+
+    identities = {}
+    for row in registry.read()['projects'].values():
+        try:
+            descriptor, _ = read_project_descriptor(row['root'])
+        except (OSError, ValueError):
+            continue
+        declared = descriptor.get('installed_apps', {})
+        bundles = declared.get(platform, []) if isinstance(declared, dict) else []
+        if not isinstance(bundles, list):
+            continue
+        if platform == 'ios':
+            apple = descriptor.get('apple_signing') or {}
+            settings = descriptor.get('settings') or {}
+            flight = settings.get('testflight.bundle_id') or {}
+            bundle = apple.get('bundle_id') or flight.get('value') or descriptor['project_id']
+            bundles = [*bundles, bundle]
+        for bundle in bundles:
+            if isinstance(bundle, str) and re.fullmatch(r'[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', bundle):
+                identities[bundle] = row['name']
+    return identities
+
+
+def apple_source(app):
+    """Use device evidence, never infer that a store build came through TestFlight."""
+    if app.get('BetaApp') is True or app.get('betaApp') is True:
+        return 'TestFlight'
+    if app.get('builtByDeveloper') is True:
+        return 'Development'
+    if app.get('builtByDeveloper') is False:
+        return 'App Store' if app.get('BetaApp') is False or app.get('betaApp') is False else 'App Store / TestFlight'
+    return 'Unknown'
+
+
+def apple_apps(device, identities):
+    """Ask for store apps as well as development apps and retain only registered IDs."""
+    from .apple_devices import device_json
+
+    if not identities:
+        return {}
+    apps = device_json(['device', 'info', 'apps', '--include-all-apps', '--device', device], timeout=18).get('apps')
+    if not isinstance(apps, list):
+        raise ValueError('Xcode did not return a list of installed apps.')
+    result = {}
+    for app in apps:
+        if not isinstance(app, dict):
+            continue
+        identifier = app.get('bundleIdentifier')
+        if isinstance(identifier, str) and identifier in identities:
+            result[identifier] = dict(project=identities[identifier], app=identifier,
+                                      version=str(app.get('version') or ''), build=str(app.get('bundleVersion') or ''),
+                                      source=apple_source(app))
+    return result
+
+
+def live_device_builds(recorded, observed, platform):
+    """Join rows to exact observed builds instead of reporting stale receipts as installed."""
+    if observed is None:
+        return [dict(row, source='Manager receipt') for row in recorded]
+    by_id = {row['app']: row for row in recorded}
+    builds = []
+    for bundle, app in observed.items():
+        receipt = by_id.get(bundle)
+        if (receipt and app['version'] and app['build'] and app['source'] in ('Development', 'Unknown')
+                and (receipt['version'], receipt['build']) == (app['version'], app['build'])):
+            builds.append(dict(receipt, source='Development', verified=True))
+        else:
+            builds.append(dict(app, platform=platform, installed_at='', operation='', sha256='',
+                               outdated=False, verified=True))
+    return sorted(builds, key=lambda row: (row['project'].casefold(), row['app']))
+
+
 # Reachability ----------------------------------------------------------------
 
 def _private_first(addresses):
@@ -207,12 +275,13 @@ def ios_status(devices):
         wired = connection.get('transportType') == 'wired'
         connected = connection.get('tunnelState') == 'connected'
         reachable = (wired and connected) or bool(addresses) or connected
+        system = APPLE_SYSTEMS.get(str(hardware.get('platform', 'ios')).casefold(), 'iOS')
         statuses[device] = dict(
             reachable=reachable,
             connection=('Connected by USB' if wired and connected else 'Connected' if connected else
                         'On the local network' if addresses else 'Not reachable'),
             addresses=addresses, hostname=bonjour, model=hardware.get('marketingName') or hardware.get('productType', ''),
-            os=('iOS ' + properties['osVersionNumber']) if properties.get('osVersionNumber') else '',
+            os=(system + ' ' + properties['osVersionNumber']) if properties.get('osVersionNumber') else '',
             name=properties.get('name', ''), last_seen=connection.get('lastConnectionDate', ''))
     return statuses
 
@@ -273,8 +342,9 @@ def device_statuses(devices):
     """Reachability for every catalog device: {device id: status}."""
     by_platform = {platform: [row['id'] for row in devices if row['platform'] == platform] for platform in PLATFORMS}
     statuses = {}
-    if by_platform['ios']:
-        statuses.update(ios_status(by_platform['ios']))
+    apple = [device for platform in APPLE_SYSTEMS for device in by_platform[platform]]
+    if apple:
+        statuses.update(ios_status(apple))
     if by_platform['android']:
         statuses.update(android_status(by_platform['android']))
     return statuses

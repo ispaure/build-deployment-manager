@@ -446,7 +446,7 @@ class DevicesPage(_Page):
              'when "Open after install" is Yes; with No, people and agents leave it closed unless the owner '
              'asks for that device.')
     headers = ('Name', 'Platform', 'Device ID', 'Open after install')
-    platforms = {'ios': 'iPhone / iPad', 'android': 'Android'}
+    from .device_catalog import PLATFORM_LABELS as platforms
 
     def __init__(self, store, parent=None):
         super().__init__(store, parent)

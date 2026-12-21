@@ -8,7 +8,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from commonUtils.persistence import atomic_write_bytes
-from .device_catalog import recipient_platforms_by_field
+from .device_catalog import PLATFORM_LABELS, recipient_platforms_by_field
 from .locking import workspace_lock
 from .profiles import load_profile, save_profile
 from .run_fields import parse_multiselect_ids
@@ -62,7 +62,7 @@ def ensure_configuration(directory):
             with TemporaryDirectory(dir=directory) as temporary:
                 tree = Path(temporary) / 'configuration'
                 rows = legacy.get('projects', {})
-                catalogs = {'ios': set(), 'android': set()}
+                catalogs = {platform: set() for platform in PLATFORM_LABELS}
                 for row in rows.values():
                     collect_saved_recipient_ids(catalogs, row)
                 write_named_projects(tree / 'projects', legacy, rows, directory)

@@ -1,12 +1,14 @@
 # Copyright (c) 2026 ispaure
 # SPDX-License-Identifier: MIT
 
-"""Install one prepared app on one selected iOS or Android device.
+"""Install one prepared app on one selected iOS, tvOS or Android device.
 
 Planned device steps run this module with ``python -m build_manager.device_install``:
 
     ready ios --device UDID                    # exit 75 while the device is unreachable
     install ios --device UDID --package app.zip|app.ipa|App.app --receipt r.json [--bundle-id ID]
+    ready tvos --device UDID
+    install tvos --device UDID --package app.zip --receipt r.json [--bundle-id ID]
     ready android --device SERIAL
     install android --device SERIAL --package app.apk --receipt r.json [--package-name ID]
 
@@ -158,7 +160,7 @@ def provisioning(app):
     return plistlib.loads(data)
 
 
-def ios_identity(app, device, bundle_id=None):
+def ios_identity(app, device, bundle_id=None, *, platform='ios'):
     info = plistlib.loads((app / 'Info.plist').read_bytes())
     identity = dict(bundleIdentifier=info.get('CFBundleIdentifier'), version=info.get('CFBundleShortVersionString'),
                     bundleVersion=info.get('CFBundleVersion'))
@@ -166,8 +168,10 @@ def ios_identity(app, device, bundle_id=None):
         raise ValueError('The app is missing its bundle ID, version or build.')
     if bundle_id and identity['bundleIdentifier'] != bundle_id:
         raise ValueError('The app bundle ID is not ' + bundle_id + '.')
-    if info.get('DTPlatformName', 'iphoneos') != 'iphoneos':
-        raise ValueError('The app was not built for iOS devices.')
+    sdk, label = ('appletvos', 'tvOS') if platform == 'tvos' else ('iphoneos', 'iOS')
+    default_sdk = 'iphoneos' if platform == 'ios' else None
+    if info.get('DTPlatformName', default_sdk) != sdk:
+        raise ValueError('The app was not built for ' + label + ' devices.')
     profile = provisioning(app)
     covered = {value.casefold() for value in profile.get('ProvisionedDevices', [])}
     if not profile.get('ProvisionsAllDevices') and device.casefold() not in covered:
@@ -248,18 +252,28 @@ def coredevice_install(device, app, expected, *, clock=time.monotonic, sleep=tim
               str(INSTALL_ATTEMPTS) + ').', file=sys.stderr, flush=True)
 
 
-def ios_install(device, package, bundle_id=None):
-    transport, row = ios_transport(device)
+def tvos_ready(device):
+    row = ios_match(ios_devices(), device)
+    if row is None:
+        raise DeviceUnavailable('Waiting for the paired Apple TV ' + device + '.')
+    hardware = row.get('hardwareProperties') or {}
+    if hardware.get('reality') == 'simulated' or hardware.get('platform', '').casefold() != 'tvos':
+        raise ValueError('The selected destination is not a physical Apple TV.')
+    return ios_ready(device, row)
+
+
+def ios_install(device, package, bundle_id=None, *, platform='ios'):
+    transport, row = ('coredevice', tvos_ready(device)) if platform == 'tvos' else ios_transport(device)
     with TemporaryDirectory(prefix='build-manager-install-') as directory:
         app = extract_app(package, directory)
-        expected = ios_identity(app, device, bundle_id)
+        expected = ios_identity(app, device, bundle_id, **({'platform': platform} if platform == 'tvos' else {}))
         if transport == 'legacy':
             minimum = plistlib.loads((app / 'Info.plist').read_bytes()).get('MinimumOSVersion', '0')
             from .legacy_ios import major
             if major(minimum) > major(row.get('ProductVersion')):
                 raise ValueError('The app needs iOS ' + minimum + '; ' + device + ' runs iOS ' +
                                  str(row.get('ProductVersion')) + '.')
-        yield dict(platform='ios', transport=transport, **expected)
+        yield dict(platform=platform, transport=transport, **expected)
         if transport == 'legacy':
             from . import legacy_ios
             legacy_ios.install(device, app)
@@ -385,7 +399,10 @@ def install(platform, device, package, receipt, identity=None, open_app=False):
     attempt = receipt.with_name(receipt.stem + '.attempt.json')
     if receipt.exists() or attempt.exists():
         raise ValueError('Reconcile the recorded installation on ' + device + ' before retrying.')
-    steps = (ios_install if platform == 'ios' else android_install)(device, package, identity)
+    if platform == 'tvos':
+        steps = ios_install(device, package, identity, platform='tvos')
+    else:
+        steps = (ios_install if platform == 'ios' else android_install)(device, package, identity)
     # The first yield follows every read-only check; record the attempt before installing.
     prepared = next(steps)
     record = dict(schema=1, device=device, package=str(package), package_sha256=file_sha256(package), **prepared,
@@ -400,7 +417,7 @@ def install(platform, device, package, receipt, identity=None, open_app=False):
         try:
             if not name:
                 raise ValueError('the app identifier is unknown')
-            (ios_open if platform == 'ios' else android_open)(device, name)
+            (android_open if platform == 'android' else ios_open)(device, name)
             print('Opened the app on ' + device + '.', flush=True)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             # The install itself succeeded and is recorded.
@@ -411,7 +428,7 @@ def install(platform, device, package, receipt, identity=None, open_app=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=('ready', 'install'))
-    parser.add_argument('platform', choices=('ios', 'android'))
+    parser.add_argument('platform', choices=('ios', 'tvos', 'android'))
     parser.add_argument('--device', required=True)
     parser.add_argument('--package', type=Path)
     parser.add_argument('--receipt', type=Path)
@@ -421,13 +438,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     device = checked_device(args.device)
     if args.action == 'ready':
-        (ios_ready if args.platform == 'ios' else android_ready)(device)
+        {'ios': ios_ready, 'tvos': tvos_ready, 'android': android_ready}[args.platform](device)
         print('Device is available: ' + device, flush=True)
         return 0
     if not args.package or not args.receipt:
         parser.error('install needs --package and --receipt.')
     install(args.platform, device, args.package, args.receipt,
-            args.bundle_id if args.platform == 'ios' else args.package_name, open_app=args.open)
+            args.package_name if args.platform == 'android' else args.bundle_id, open_app=args.open)
     return 0
 
 

@@ -74,6 +74,18 @@ class CommandJourneyTests(unittest.TestCase):
         steps = plan.journey['destinations']['ios-devices']['steps']
         self.assertEqual(['--open' in phases[step].argv for step in steps], [False, True])
 
+    def test_apple_tv_is_a_separate_recipient_and_signing_input(self):
+        self.descriptor(tv=dict(provider='tvos-device', build='Build', artifact='app-device.zip'))
+        bridge = self.bridge()
+        plan = bridge.make_journey('deliver', [], ['tv'], run_overrides={'devices.tvos': DEVICES})
+        phases = {phase.id: phase for phase in plan.phases}
+        installs = plan.journey['destinations']['tv']['steps']
+        self.assertEqual(len(installs), 2)
+        self.assertIn('tvos', phases[installs[0]].argv)
+        self.assertNotIn('--open', phases[installs[0]].argv)
+        self.assertEqual(json.loads(phases['compile'].environment['BUILD_MANAGER_TVOS_DEVICES']), json.loads(DEVICES))
+        self.assertNotIn('BUILD_MANAGER_IOS_DEVICES', phases['compile'].environment)
+
     def test_invalid_declarations_are_refused(self):
         for row, message in ((dict(provider='ios-device', build='Build', artifact='missing.zip'), 'artifact'),
                              (dict(provider='ios-device', build='Missing', artifact='app.zip'), 'build'),
