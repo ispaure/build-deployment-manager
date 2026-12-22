@@ -204,6 +204,33 @@ def matches(installed, expected):
     return installed is not None and all(installed.get(key) == value for key, value in expected.items())
 
 
+UNREAD = object()  # The installed app could not be listed before the install.
+
+
+def replaced(installed, previous):
+    """Whether the listed app is a new installation, not the copy that was there before.
+
+    Builds of one app often share their version and build number, so a matching
+    version proves nothing after a drop: the old app would match as well. Each
+    installation gets a new bundle folder on the device, so a changed folder (or
+    an app that was absent before) shows the copy arrived.
+    """
+    if installed is None or previous is UNREAD:
+        return False
+    if previous is None:
+        return True
+    url = installed.get('url')
+    return isinstance(url, str) and bool(url) and url != previous.get('url')
+
+
+def listed_before(device, bundle_id):
+    """The installed app before an install, None when absent, UNREAD when the device cannot say."""
+    try:
+        return ios_installed(device, bundle_id)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return UNREAD
+
+
 def reconnected(device, deadline, clock, sleep):
     """Wait, within the deadline, until the device is reachable again."""
     while True:
@@ -216,13 +243,16 @@ def reconnected(device, deadline, clock, sleep):
                 return False
 
 
-def coredevice_install(device, app, expected, *, clock=time.monotonic, sleep=time.sleep):
+def coredevice_install(device, app, expected, previous=UNREAD, *, clock=time.monotonic, sleep=time.sleep):
     """Install over CoreDevice, picking up again when the connection drops part way.
 
     Wi-Fi tunnels to iPhones and iPads drop now and then during a long copy. The
     same bytes are installed in place, so after a drop the device is asked
     whether the app arrived anyway and, if not, the install runs again, within
-    the time the planned step allows. Any other failure is reported at once.
+    the time the planned step allows. The app counts as arrived only when its
+    version matches and it is a new installation (see replaced): installing the
+    same bytes again keeps the app's data, so when in doubt it is copied again.
+    Any other failure is reported at once.
     """
     from .apple_devices import device_json
     started = clock()
@@ -242,7 +272,8 @@ def coredevice_install(device, app, expected, *, clock=time.monotonic, sleep=tim
             raise RuntimeError('The connection to ' + device + ' dropped during the install and did not '
                                     'come back; check whether the app was installed before retrying.')
         try:
-            if matches(ios_installed(device, expected['bundleIdentifier']), expected):
+            installed = ios_installed(device, expected['bundleIdentifier'])
+            if matches(installed, expected) and replaced(installed, previous):
                 print('The app had finished installing on ' + device + ' before the connection dropped.',
                       file=sys.stderr, flush=True)
                 return attempt
@@ -278,7 +309,7 @@ def ios_install(device, package, bundle_id=None, *, platform='ios'):
             from . import legacy_ios
             legacy_ios.install(device, app)
         else:
-            coredevice_install(device, app, expected)
+            coredevice_install(device, app, expected, listed_before(device, expected['bundleIdentifier']))
     installed = ios_installed(device, expected['bundleIdentifier'], transport)
     if installed is None or any(installed.get(key) != value for key, value in expected.items()):
         raise RuntimeError('The installed app differs from the prepared package; installation is unverified.')

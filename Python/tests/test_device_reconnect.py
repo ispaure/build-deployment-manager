@@ -15,6 +15,8 @@ from build_manager.apple_devices import device_json
 DEVICE = '00008130-001C30122612001C'
 APP = Path('/prepared/Kyodai.app')
 IDENTITY = dict(bundleIdentifier='org.example', version='1.0', bundleVersion='3')
+OLD = 'file:///private/var/containers/Bundle/Application/77BCC61B/Kyodai.app/'
+NEW = 'file:///private/var/containers/Bundle/Application/0F3A9E21/Kyodai.app/'
 TUNNEL = ('The tunnel connection failed while the system tried to connect to the device. '
           '(com.apple.dt.RemotePairingError error 4 (0x04))\n')
 XPC = 'Connection invalid (IXRemoteErrorDomain error 6 (0x06))\n'
@@ -38,7 +40,7 @@ class Clock:
 
 
 class ReconnectTests(unittest.TestCase):
-    def install(self, outcomes, installed=None, ready=None, drop_after=60):
+    def install(self, outcomes, installed=None, ready=None, drop_after=60, previous=device_install.UNREAD):
         """Run coredevice_install with devicectl install answering each outcome in turn."""
         clock = Clock()
         calls = []
@@ -57,7 +59,8 @@ class ReconnectTests(unittest.TestCase):
                 mock.patch.object(device_install, 'ios_installed', return_value=installed) as listed, \
                 mock.patch('sys.stderr', new_callable=io.StringIO) as errors:
             try:
-                result = device_install.coredevice_install(DEVICE, APP, IDENTITY, clock=clock, sleep=clock.sleep)
+                result = device_install.coredevice_install(DEVICE, APP, IDENTITY, previous,
+                                                           clock=clock, sleep=clock.sleep)
             except Exception as error:
                 result = error
         return result, calls, readiness, listed, errors.getvalue()
@@ -72,9 +75,31 @@ class ReconnectTests(unittest.TestCase):
         self.assertIn('attempt 3 of 3', errors)
 
     def test_an_app_that_arrived_before_the_drop_is_not_copied_again(self):
-        result, calls, _, _, errors = self.install([failure(TUNNEL)], installed=dict(IDENTITY))
+        result, calls, _, _, errors = self.install([failure(TUNNEL)], installed=dict(IDENTITY, url=NEW),
+                                                   previous=dict(IDENTITY, url=OLD))
         self.assertEqual((result, len(calls)), (1, 1))
         self.assertIn('finished installing', errors)
+        result, calls, *_ = self.install([failure(TUNNEL)], installed=dict(IDENTITY, url=NEW), previous=None)
+        self.assertEqual((result, len(calls)), (1, 1))
+
+    def test_the_old_copy_with_the_same_version_is_not_taken_for_the_new_one(self):
+        # Portal 2's builds all read 0.1 (1): after a drop the old app matched and stayed.
+        result, calls, *_ = self.install([failure(TUNNEL), 90], installed=dict(IDENTITY, url=OLD),
+                                         previous=dict(IDENTITY, url=OLD))
+        self.assertEqual((result, len(calls)), (2, 2))
+
+    def test_without_a_listing_from_before_the_app_is_copied_again(self):
+        result, calls, *_ = self.install([failure(TUNNEL), 90], installed=dict(IDENTITY, url=NEW))
+        self.assertEqual((result, len(calls)), (2, 2))
+        result, calls, *_ = self.install([failure(TUNNEL), 90], installed=dict(IDENTITY),
+                                         previous=dict(IDENTITY, url=OLD))
+        self.assertEqual((result, len(calls)), (2, 2))
+
+    def test_the_listing_before_the_install_tells_absent_from_unreadable(self):
+        with mock.patch.object(device_install, 'ios_installed', return_value=None):
+            self.assertIsNone(device_install.listed_before(DEVICE, 'org.example'))
+        with mock.patch.object(device_install, 'ios_installed', side_effect=RuntimeError('unreadable')):
+            self.assertIs(device_install.listed_before(DEVICE, 'org.example'), device_install.UNREAD)
 
     def test_an_older_build_on_the_device_is_replaced(self):
         result, calls, *_ = self.install([failure(TUNNEL), 90], installed=dict(IDENTITY, bundleVersion='2'))
