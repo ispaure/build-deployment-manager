@@ -701,6 +701,14 @@ def maintain(project, directory, run, cancelled):
         derived = dict(removed=[], skipped=[f'Xcode build data: {error}'])
     result['removed'].extend(derived['removed'])
     result['skipped'].extend(dict(workspace='', reason=reason) for reason in derived['skipped'])
+    # Profiling outside any workspace leaves kernel traces in the user temp folder.
+    from .instruments_scratch import sweep as sweep_traces
+    try:
+        traces = sweep_traces(cancelled=cancelled)
+    except OSError as error:
+        traces = dict(removed=[], skipped=[f'Instruments traces: {error}'])
+    result['removed'].extend(traces['removed'])
+    result['skipped'].extend(dict(workspace='', reason=reason) for reason in traces['skipped'])
     return result
 
 

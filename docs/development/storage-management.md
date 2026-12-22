@@ -166,7 +166,22 @@ readable metadata, a linked folder, or one whose project is outside `tmp/` or
 still exists is never offered. Command projects also run
 `xcode_derived_data.sweep` after each run's
 [command scratch maintenance](project-integration.md#command-scratch-retention). A
-workspace that cleanup removes is offered on the next analysis. After the projects, `analyze_simulators` sizes each device in
+workspace that cleanup removes is offered on the next analysis.
+
+Every xctrace or Instruments recording writes an `instruments<random>.ktrace`
+file into the per-user temporary folder (`DARWIN_USER_TEMP_DIR`, which `TMPDIR`
+does not redirect) and keeps it after saving the `.trace` document, which reads
+without it. A killed recording leaves one too, and one profiling session can
+leave tens of gigabytes that belong to no project. After the projects,
+`clean_all` runs `instruments_scratch.sweep`, which removes only regular,
+unlinked files with that exact name, owned by the user and unchanged for 15
+minutes, and nothing at all while an `xctrace` or `Instruments` process runs or
+the process list cannot be read. It reports them under the `instruments-scratch`
+results key, which the progress dialog shows as its own row. Command
+maintenance runs the same sweep after each run. Profiling agents should save
+`.trace` documents under the checkout's `tmp/evidence/<run-id>/`.
+
+After the projects, `analyze_simulators` sizes each device in
 CoreSimulator's default set with its owner from the
 [simulator ledger](adapters.md#simulator-ownership-ledger), its dead app copies and its
 installed apps. It reads plists, folders and the process list, since

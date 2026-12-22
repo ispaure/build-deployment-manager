@@ -128,7 +128,9 @@ caches (the same caches as **Clean up caches…**), its build outputs, its run
 and test files, the total it can clean up, the space protections keep and why,
 the size after cleanup and a recommendation. The caches include Xcode build data in
 `~/Library/Developer/Xcode/DerivedData` left by build folders in the
-project's `tmp/` that no longer exist. Build outputs are the prepared
+project's `tmp/` that no longer exist. After the projects, cleanup also removes
+the large kernel traces that Instruments and `xctrace` leave in the system
+temporary folder once no recording is running. Build outputs are the prepared
 builds, snapshots and working files that **Review cleanup…** could remove.
 For projects that run build commands, they also include old workspaces from
 plans that were never run, from failed or cancelled runs, and from before

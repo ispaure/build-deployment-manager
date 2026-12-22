@@ -28,6 +28,13 @@ class CommandStorageTests(unittest.TestCase):
         folder = Path(self.temp.name).resolve()
         self.root = folder / 'example project'
         self.root.mkdir()
+        # Never sweep this Mac's own temp folder or Xcode cache from a test.
+        for target, name in (('build_manager.instruments_scratch.default_root', 'user-temp'),
+                             ('build_manager.xcode_derived_data.default_root', 'DerivedData')):
+            (folder / name).mkdir()
+            isolated = patch(target, return_value=folder / name)
+            isolated.start()
+            self.addCleanup(isolated.stop)
         self.registry = Registry(folder / 'private')
         self.number = 0
         self.descriptor = self.root / 'build-project.json'

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+import time
 import unittest
 from unittest.mock import patch
 
@@ -51,6 +52,15 @@ class BulkCleanupTests(unittest.TestCase):
         derived = patch('build_manager.xcode_derived_data.default_root', return_value=self.derived)
         derived.start()
         self.addCleanup(derived.stop)
+        # Nor its temp folder, where xctrace leaves kernel traces.
+        self.user_temp = self.root / 'user-temp'
+        self.user_temp.mkdir()
+        traces = patch('build_manager.instruments_scratch.default_root', return_value=self.user_temp)
+        traces.start()
+        self.addCleanup(traces.stop)
+        recording = patch('build_manager.instruments_scratch.recording', return_value=False)
+        recording.start()
+        self.addCleanup(recording.stop)
 
     def project(self, name, caches=(), builds=()):
         folder = self.root / name
@@ -254,6 +264,22 @@ class BulkCleanupTests(unittest.TestCase):
         self.assertEqual(self.remaining(one.root / 'outputs'), ['release'])
         self.assertEqual(self.remaining(empty.root / 'outputs'), [])
         self.assertEqual(totals(analyze_all(registry, open_project=registry.open))['saved'], 0)
+
+    def test_clean_all_removes_idle_instruments_traces_in_their_own_row(self):
+        from build_manager.bulk_cleanup import INSTRUMENTS
+        one = self.project('one', caches=('compile',))
+        trace = self.user_temp / 'instrumentsAb12Cd.ktrace'
+        trace.write_bytes(b'k' * 8192)
+        old = time.time() - 3600
+        os.utime(trace, (old, old))
+        registry = Registrations({'one': one})
+        published = []
+        results = clean_all(registry, analyze_all(registry, open_project=registry.open), open_project=registry.open,
+                            publish=lambda key, result: published.append(key))
+        self.assertFalse(trace.exists())
+        self.assertEqual(results[INSTRUMENTS]['removed'], [str(trace)])
+        self.assertGreater(results[INSTRUMENTS]['regained'], 0)
+        self.assertEqual(published[-1], INSTRUMENTS)
 
     def test_clean_all_stops_before_the_next_project(self):
         one = self.project('one', caches=('compile',))

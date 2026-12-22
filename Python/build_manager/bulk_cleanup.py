@@ -397,8 +397,30 @@ def clean_all(registry, analyses, *, builds=True, evidence=True, open_project=No
                           cancelled=cancelled())
         results[analysis.key] = result
         publish(analysis.key, result)
+    if not cancelled():
+        report(len(planned), len(planned), 'Removing leftover Instruments traces…')
+        step(0, 0, 'Removing leftover Instruments traces…')
+        traces = clean_instruments_scratch(cancelled=cancelled)
+        if traces['removed'] or traces['skipped'] or traces['failed']:
+            results[INSTRUMENTS] = traces
+            publish(INSTRUMENTS, traces)
     report(len(planned), len(planned), 'Cleanup stopped' if cancelled() else 'Cleanup finished')
     return results
+
+
+# Results key for kernel trace scratch, which belongs to no project.
+INSTRUMENTS = 'instruments-scratch'
+INSTRUMENTS_LABEL = 'Leftover Instruments traces'
+
+
+def clean_instruments_scratch(*, cancelled=lambda: False, **options):
+    """Remove idle kernel traces that xctrace and Instruments leave in the user temp folder."""
+    from .instruments_scratch import sweep
+    try:
+        outcome = sweep(cancelled=cancelled, **options)
+    except OSError as error:
+        return dict(regained=0, removed=[], skipped=[], failed=[str(error)], cancelled=cancelled())
+    return dict(outcome, failed=[], cancelled=cancelled())
 
 
 # iOS simulators -------------------------------------------------------------
