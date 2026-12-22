@@ -331,7 +331,16 @@ PowerShell transport running `WINDOWS_PREPARE`. The program checks the interacti
 account, selected architecture, ownership token and unused workspace; verifies
 archive SHA-256 before extraction; then creates the isolated interpreter and
 returns the existing preparation receipt. It does not change global PATH or
-reuse an unowned workspace. The programs must run only in an explicitly selected
+reuse an unowned workspace. Each preparation owns a fresh `bm\<token>` tool
+workspace in Common Documents, about 1.7 GB, which operation cleanup keeps for
+that receipt's later operations. Once the new workspace is complete,
+`WINDOWS_RETIRE` removes the older ones it supersedes. The two newest stay, and
+so does any workspace used within a day, one whose marker does not name its
+folder, one with `active.json` or an uncollected `source-`, `reports-`,
+`environment-`, `plan-`, `operation-`, `cancel-` or `evidence-` entry, and one
+with a file another process holds open. Links inside are removed as links, and
+the marker goes last. The receipt lists `retired_workspaces`; a retention
+failure is recorded as `retention_error` and never fails preparation. The programs must run only in an explicitly selected
 guest under the existing ownership/cleanup lifecycle.
 
 Projects still select guests, archives, interpreter versions and test suites,
@@ -340,7 +349,8 @@ acceptance. First-boot guest provisioning (`vm_bootstrap`) remains a distinct
 stage, with its own interpreter and machine-creation lifecycle. Portable tests
 execute Linux bootstrap commands through a mocked subprocess boundary and check
 Windows parameters/guards; they do not establish native PowerShell execution or
-successful downloads in a real guest.
+successful downloads in a real guest. Workspace retirement was accepted natively
+in the ARM64 Windows guest on 2026-12-22 against a sandbox of fixture workspaces.
 
 
 ## Interactive deployment compatibility commands

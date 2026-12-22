@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import call, patch
 
 from build_manager.guest_tools import (
-    LINUX_BOOTSTRAP, WINDOWS_PREPARE, linux_parameters, windows_parameters,
+    LINUX_BOOTSTRAP, WINDOWS_PREPARE, WINDOWS_RETIRE, linux_parameters, windows_parameters,
 )
 
 
@@ -53,6 +53,36 @@ class GuestToolsTests(unittest.TestCase):
         self.assertIn('Get-FileHash -LiteralPath $zip -Algorithm SHA256', WINDOWS_PREPARE)
         self.assertIn('.manager-owned.json', WINDOWS_PREPARE)
         self.assertIn("throw 'Owned workspace already exists; inspect it before retry.'", WINDOWS_PREPARE)
+
+    def test_preparation_retires_superseded_tool_workspaces_without_failing(self):
+        retire = WINDOWS_PREPARE.index('function RetireIdleToolWorkspaces')
+        written = WINDOWS_PREPARE.index("'prepared.json'")
+        called = WINDOWS_PREPARE.index('RetireIdleToolWorkspaces (Split-Path -Parent $root) $p.token')
+        self.assertLess(retire, written)
+        self.assertLess(written, called, 'Retire older workspaces only once the new one is complete')
+        self.assertIn('catch { $record.retention_error=$_.Exception.Message }', WINDOWS_PREPARE)
+        for guard in ('Select-Object -Skip $keep', 'AddHours(-$idleHours)', '.token -ne $dir.Name',
+                      '[IO.FileShare]::None', 'cmd /c rmdir /s /q'):
+            self.assertIn(guard, WINDOWS_RETIRE)
+
+    def test_retirement_keeps_every_uncollected_operation_payload(self):
+        import re
+        from build_manager.guest_workload import WindowsSession
+        pattern = re.search(r"-match '(\^\(active.*?\)\$)'", WINDOWS_RETIRE).group(1)
+        prepared = dict(status='prepared', vm='vm', token='a' * 32, workspace='C:\\bm\\' + 'a' * 32,
+                        python='C:\\bm\\' + 'a' * 32 + '\\environment\\Scripts\\python.exe')
+        with patch('build_manager.windows_guest.WindowsGuest'):
+            session = WindowsSession(object(), prepared, operation='b' * 32)
+        payload = [session.source_name, session.source_name + '.zip', session.reports_name,
+                   session.environment_name, session.plan_name, 'operation-' + session.operation,
+                   'cancel-' + session.operation, 'evidence-' + session.operation + '.zip', 'active.json']
+        for name in payload:
+            self.assertRegex(name, pattern)
+        # What a collected operation leaves behind does not block retirement.
+        for name in ('.manager-owned.json', 'prepared.json', 'tools', 'python', 'cache', 'downloads', 'environment',
+                     session.source_name + '.manager-stage.claim', 'cancel-' + session.operation + '.manager-stage.claim',
+                     '.operation-' + session.operation + '.operation.lock'):
+            self.assertNotRegex(name, pattern)
 
     def test_bad_catalogs_and_selectors_are_rejected_before_transport(self):
         tools = {name: dict(url='https://github.com/example/tools/' + name + '.zip', sha256='a' * 64)

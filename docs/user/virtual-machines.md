@@ -21,7 +21,11 @@ material and receipts live in the checkout's ignored `VM/` directory.
 | Fedora ARM64 | Use **Initialize Fedora cloud image** with a verified cloud qcow2 on a new, stopped guest. It requires `qemu-img`, Parallels disk tools and `hdiutil`. Use **Verify and attach installer** for manual ISO setup. [Fedora Cloud images](https://fedoraproject.org/cloud/download/) |
 | Windows ARM64 | Use **Initialize fresh Windows guest** with the verified ISO and a stopped, never-started guest. Automated setup partitions the new disk and provisions its dedicated interactive account. Use **Verify and attach installer** for manual setup. [Windows 11 Arm64 media](https://www.microsoft.com/en-us/software-download/windows11arm64) |
 
-Allow space for expanding disks. Keep the recorded media and private setup
+Allow space for expanding disks. Each Windows run prepares its own tool
+folder in the guest; the next preparation removes older idle ones and keeps
+the two newest. An expanding disk does not shrink by itself: shut the guest
+down and run Parallels' **Reclaim disk space** to give freed space back to this
+Mac. Keep the recorded media and private setup
 files if you need to recreate the guest later. **Shut down** requests a normal
 ACPI shutdown.
 

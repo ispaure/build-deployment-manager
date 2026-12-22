@@ -39,7 +39,56 @@ def linux_parameters(*, uv_version, python):
     return dict(uv_version=uv_version, python=python)
 
 
-WINDOWS_PREPARE = r'''
+# Each preparation owns a fresh bm\<token> tool workspace of about 1.7 GB, and
+# operation cleanup keeps it for later operations of that receipt. Retire the
+# older ones a new preparation supersedes: owned, idle for a day, beyond the
+# newest few, holding no uncollected operation and no file another process has
+# open. Anything uncertain stays for a person to inspect.
+WINDOWS_RETIRE = r'''
+function RetireIdleToolWorkspaces([string]$parent, [string]$current, [int]$keep=2, [int]$idleHours=24) {
+ $retired=@()
+ $link=[IO.FileAttributes]::ReparsePoint
+ if ((Get-Item -LiteralPath $parent -Force).Attributes -band $link) { throw 'Workspace parent cannot be a reparse point.' }
+ $cutoff=[DateTime]::UtcNow.AddHours(-$idleHours)
+ $older=@(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {
+  $_.Name -match '^[a-f0-9]{32}$' -and $_.Name -ne $current -and -not ($_.Attributes -band $link)
+ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip $keep)
+ foreach ($dir in $older) {
+  $entries=@(Get-ChildItem -LiteralPath $dir.FullName -Force)
+  $used=$dir.LastWriteTimeUtc
+  # A link reports its target's time, which says nothing about this workspace's use.
+  foreach ($entry in $entries | Where-Object { -not ($_.Attributes -band $link) }) {
+   if ($entry.LastWriteTimeUtc -gt $used) { $used=$entry.LastWriteTimeUtc }
+  }
+  if ($used -gt $cutoff) { continue }
+  $marker=Join-Path $dir.FullName '.manager-owned.json'
+  if (!(Test-Path -LiteralPath $marker) -or ((Get-Item -LiteralPath $marker -Force).Attributes -band $link)) { continue }
+  try { if ((Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json).token -ne $dir.Name) { continue } } catch { continue }
+  # An invocation or uncollected operation payload keeps the workspace for reconciliation.
+  if ($entries | Where-Object { $_.Name -match '^(active\.json|(source|reports|environment|operation|cancel|evidence)-[a-f0-9]{32}(\.zip)?|plan-[a-f0-9]{32}\.json)$' }) { continue }
+  # A lease or claim another process still holds cannot be opened exclusively.
+  $busy=$false
+  foreach ($entry in $entries | Where-Object { -not $_.PSIsContainer }) {
+   try { [IO.File]::Open($entry.FullName,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None).Dispose() }
+   catch { $busy=$true; break }
+  }
+  if ($busy) { continue }
+  foreach ($entry in $entries | Where-Object { $_.Name -ne '.manager-owned.json' }) {
+   # rmdir removes a junction itself, never the folder it points to.
+   if ($entry.PSIsContainer) { cmd /c rmdir /s /q "$($entry.FullName)" 2>$null } else { Remove-Item -LiteralPath $entry.FullName -Force -ErrorAction SilentlyContinue }
+  }
+  # The marker goes last, so a partial removal stays recognizable and retryable.
+  if (@(Get-ChildItem -LiteralPath $dir.FullName -Force | Where-Object { $_.Name -ne '.manager-owned.json' }).Count -eq 0) {
+   Remove-Item -LiteralPath $marker -Force; Remove-Item -LiteralPath $dir.FullName -Force
+   $retired+=$dir.Name
+  }
+ }
+ return $retired
+}
+'''
+
+
+WINDOWS_PREPARE = WINDOWS_RETIRE + r'''
 if ((Get-Process -Id $PID).SessionId -eq 0) { throw 'Use the existing interactive guest test account.' }
 if ($env:PROCESSOR_ARCHITECTURE -ne $p.guest_architecture) { throw 'This tool catalog requires the selected guest architecture.' }
 if ($p.token -notmatch '^[a-f0-9]{32}$') { throw 'Invalid workspace ownership token.' }
@@ -70,6 +119,9 @@ $version=& $python -c 'import json,platform,sys;print(json.dumps(dict(version=sy
 if ($LASTEXITCODE -ne 0) { throw 'Pinned interpreter could not execute.' }
 $record=@{token=$p.token;workspace=$root;python=$python;uv=$resolved.uv;git=$resolved.git;runtime=($version|ConvertFrom-Json);guestArchitecture=$env:PROCESSOR_ARCHITECTURE;session=(Get-Process -Id $PID).SessionId}
 $record|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $root 'prepared.json') -Encoding UTF8
+# The new workspace is complete: retire the ones it supersedes. Retention never fails preparation.
+try { $record.retired_workspaces=@(RetireIdleToolWorkspaces (Split-Path -Parent $root) $p.token) }
+catch { $record.retention_error=$_.Exception.Message }
 $record|ConvertTo-Json -Depth 5 -Compress
 '''
 
