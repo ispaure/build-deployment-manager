@@ -65,9 +65,9 @@ read, **Locate checkout…** appears.
 ### Devices
 
 The **Devices** tab lists the shared test devices from **Manager settings ›
-Devices** (iOS first, then Android). **Builds** says how many projects have a
-newer build than the one on that device, and **Reachable** whether the device
-can be reached now. Select a device to see:
+Devices**. **Build status** summarizes source differences and unknown
+comparisons, and **Reachable** shows whether the device can be reached now.
+Select a device to see:
 
 - **Connection**: connected by USB, on the local network, connected by Wi‑Fi
   debugging (Android) or not reachable.
@@ -75,16 +75,22 @@ can be reached now. Select a device to see:
   network, found from its Bonjour name (iOS) or from adb (Android).
 - **Model**, **System**, when Xcode last saw it and whether the app opens after
   an install.
-- **Builds on this device**: for each project, the newest build the Manager
-  installed and verified there, its version and when. A build is **Outdated**
-  when a newer package of the same app went to another test device later; hover
-  over the status for both packages.
+- **Builds on this device** shows the version, when its package was **Built**,
+  and when it was **Installed** on this device. Hover over either age for the
+  date and time. Build age is available when the Manager can match the package
+  to a saved build. **Status** compares it with the latest recorded delivery of
+  that app on the same platform. **Same source**
+  means both builds captured the same files, even if a rebuild for another
+  device produced a different package. **Source differs** means the captured
+  files changed, and **Source unknown** means the saved records cannot establish
+  a match. Hover over the status for both packages.
 
 Install records come from the projects' saved runs, so deleting a run removes
-its record, and installs made outside the Manager are not shown. Reachability
-is checked again every 30 seconds while the tab is shown, and with
-**Refresh**. Reading this tab never installs, opens or reads an app on a
-device. **Manage devices…** opens **Manager settings › Devices**.
+its record. When the Manager can read an Apple device's installed app list,
+it shows apps from registered projects and labels those without a matching
+receipt **On device**. Reachability is checked again every 30 seconds while
+the tab is shown, and with **Refresh**. **Manage devices…** opens **Manager
+settings › Devices**.
 
 
 ## Run tabs and project controls
@@ -134,8 +140,8 @@ beside the run history.
 and local test worker limits, accounts and keys, test machines and physical test
 devices. Its arrow opens a page directly. Projects pick accounts, machines and
 devices from these lists. **Manager diagnostics…** in the same menu lists reports
-from earlier Manager sessions; a notice appears beside **Add project…** only when
-one of them recorded an actual error.
+from earlier Manager sessions. A notice appears beside **Add project…** for a
+recorded error or when diagnostic recording needs attention.
 
 ## Choose work
 

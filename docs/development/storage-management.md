@@ -36,6 +36,19 @@ from ownership declarations before indexing. A cached snapshot is a stale
 estimate while the worker revalidates and refreshes. Close readers after use and
 invalidate affected scopes after mutation.
 
+After measuring storage, the worker uses the index's exact-root removal API to
+drop saved scans for folders confirmed absent. Permission and I/O errors leave
+saved scopes eligible for a later check. SQLite reuses small amounts of unused
+space and compacts the database once the unused pages reach a quarter of the
+file or 64 MiB. Compaction uses the index writer lock and retries on a later
+measurement if a reader or writer is busy. Only the measurement index is edited.
+
+Saved-run and test-evidence discovery already reads file metadata to calculate
+bulky bytes. Reuse those measurements for evidence scopes with complete block
+counts and matching directory identities. Mixed ownership scopes still share
+one index scan for comparable parent and child totals. Cleanup previews and
+execution recheck ownership and protections without loading the workflow list.
+
 Size on disk reports estimated allocated file bytes. Track unknown allocation,
 incompleteness and freshness separately from the byte count. Keep any adapter
 size estimate distinct from indexed allocation. The keyboard-accessible list

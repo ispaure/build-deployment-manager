@@ -123,7 +123,10 @@ class StorageCleanupTests(unittest.TestCase):
         unselected = self.project.output('unselected')
         unowned = selected.parent / 'unowned'
         unowned.mkdir()
-        preview = self.preview(selected)
+        selection = self.selection(selected)
+        with patch('build_manager.storage_inventory.list_held_or_retired_runs') as list_workflows:
+            preview = prepare_preview(self.project, selection, 'outputs')
+        list_workflows.assert_not_called()
         self.assertEqual([row['path'] for row in preview.rows], [str(selected)])
         self.assertFalse(preview.skipped)
         self.assertTrue(selected.exists())

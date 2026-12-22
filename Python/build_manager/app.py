@@ -35,12 +35,15 @@ def main(argv=None):
     store = DiagnosticStore(args.registry or config_directory())
     session, pending, warning = None, [], ''
     try:
-        pending = store.pending()
-        warning = store.warning
         session = store.start()
         session.install_hooks()
     except (DiagnosticUnavailable, OSError) as error:
         warning = str(error)
+    try:
+        pending = store.pending()
+        warning = warning or store.warning
+    except (DiagnosticUnavailable, OSError) as error:
+        warning = warning or str(error)
     try:
         window = ManagerWindow(Registry(args.registry))
         window.show()

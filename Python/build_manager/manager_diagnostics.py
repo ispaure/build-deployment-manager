@@ -111,6 +111,36 @@ class DiagnosticStore:
         except OSError as error:
             raise DiagnosticUnavailable('Manager diagnostic recording is unavailable.') from error
 
+    def _open_session(self, slot):
+        """Publish a new marker only after acquiring its slot lease."""
+        lease = self._lease(slot)
+        if not lease.__enter__():
+            lease.__exit__(None, None, None)
+            return None
+        try:
+            row = dict(schema=1, kind='manager-diagnostic', id=f'{slot:02d}-' + uuid4().hex,
+                       state='active', started_at=datetime.now(timezone.utc).isoformat(),
+                       message='', exception='', stack='')
+            self._write(slot, row)
+        except BaseException:
+            lease.__exit__(None, None, None)
+            raise
+        return DiagnosticSession(self, slot, row, lease)
+
+    def _interrupted_slots(self):
+        """Try empty crash markers oldest first. A live session still holds its lease."""
+        candidates = []
+        for slot in range(MAX_RECORDS):
+            try:
+                row = self._read(slot)
+                if row['state'] == 'active' and not any(row[field] for field in ('message', 'exception', 'stack')):
+                    started_at = datetime.fromisoformat(row['started_at'])
+                    if started_at.tzinfo is not None:
+                        candidates.append((started_at, slot))
+            except (ValueError, OSError):
+                continue  # Leave invalid records for inspection.
+        return [slot for _, slot in sorted(candidates)]
+
     def start(self):
         with self._lock():
             # A malformed oversized/linked slot must not cause new admission to
@@ -122,20 +152,14 @@ class DiagnosticStore:
             for slot in range(MAX_RECORDS):
                 if self._path(slot).exists() or self._path(slot).is_symlink():
                     continue
-                lease = self._lease(slot)
-                if not lease.__enter__():
-                    lease.__exit__(None, None, None)
-                    continue
-                row = dict(schema=1, kind='manager-diagnostic', id=f'{slot:02d}-' + uuid4().hex,
-                    state='active', started_at=datetime.now(timezone.utc).isoformat(),
-                    message='', exception='', stack='')
-                try:
-                    self._write(slot, row)
-                except BaseException:
-                    lease.__exit__(None, None, None)
-                    raise
-                return DiagnosticSession(self, slot, row, lease)
-        raise DiagnosticUnavailable('Manager diagnostic storage is full. Inspect and dismiss a saved report to enable recording.')
+                if session := self._open_session(slot):
+                    return session
+            for slot in self._interrupted_slots():
+                if session := self._open_session(slot):
+                    return session
+        raise DiagnosticUnavailable(
+            f'Manager diagnostic report limit reached ({MAX_RECORDS} slots). '
+            'Close another Manager window or dismiss a saved report, then reopen the Manager to resume recording.')
 
     def read(self, identity):
         slot = self._slot(identity)

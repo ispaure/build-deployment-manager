@@ -261,6 +261,11 @@ the executor copies that receipt into the run folder's `device-installs/`, so
 the **Devices** tab keeps the record after retention removes the workspace.
 Project install helpers get the same record by following that convention and
 writing `package_sha256`, the app identifier and its version in the receipt.
+The **Devices** tab uses the saved plan's `source.files_sha256` map to compare
+captured files for different packages of the same app and platform. Command
+projects already record this map. An adapter can supply it as project-relative
+paths mapped to lowercase SHA-256 digests for the source used by the delivered
+package. A retained delivery can carry the original package's source map.
 
 The default policy keeps three completed workspaces with enrolled scratch per
 operation and requires at least one day since last use. The triggering run

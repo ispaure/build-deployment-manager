@@ -3,7 +3,7 @@
 
 """Headless storage review for adapter declarations and manager-owned evidence."""
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import os
 from pathlib import Path
 import sqlite3
@@ -16,10 +16,10 @@ from commonUtils.filesystem.native_paths import native_path
 from commonUtils.runtime.operations import check_cancelled
 
 from .adapter_sdk import supports
-from .locking import WorkspaceBusy
+from .locking import WorkspaceBusy, workspace_lock
 from .registry import config_directory
 from .run_retirement import list_held_or_retired_runs
-from .test_storage import inventory as evidence_inventory, result_roots, run_directories
+from .test_storage import inventory as evidence_inventory, run_directories, stamp
 
 
 BUILDS = 'Builds and working files'
@@ -27,6 +27,7 @@ CACHES = 'Rebuildable caches'
 SAVED_RUNS = 'Saved runs and test results'
 CATEGORIES = (BUILDS, CACHES, SAVED_RUNS)
 _INVENTORY_LOCK_WAIT = 4.0
+_INDEX_COMPACTION_BYTES = 64 * 1024 * 1024
 
 
 class StorageInventoryBusy(RuntimeError):
@@ -43,7 +44,62 @@ def storage_cache():
     return DirectoryCache(database=storage_index_path())
 
 
-def read_owned_inventory(project, *, cancelled=lambda: False,
+def _missing_index_root(root):
+    try:
+        return not stat.S_ISDIR(os.stat(native_path(root)).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False  # Permission and I/O failures do not establish absence.
+
+
+def _compact_storage_index(database, db, cancelled, report):
+    try:
+        # Use the same process lock as DirectoryCache so VACUUM cannot delay
+        # a scan holding the writer lease between its SQLite transactions.
+        with workspace_lock(database.with_suffix('.lock')):
+            check_cancelled(cancelled)
+            db.set_progress_handler(lambda: int(cancelled()), 10_000)
+            free, = db.execute('PRAGMA freelist_count').fetchone()
+            pages, = db.execute('PRAGMA page_count').fetchone()
+            page_size, = db.execute('PRAGMA page_size').fetchone()
+            # Reuse small amounts of free space before rewriting the whole file.
+            vacuum = free and (free * 4 >= pages or free * page_size >= _INDEX_COMPACTION_BYTES)
+            # An open reader can pin the WAL. Retry at the next measurement,
+            # including when an earlier VACUUM finished but could not truncate.
+            busy, _, _ = db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+            if vacuum and not busy:
+                report(0, 0, 'Reclaiming storage index space…')
+                check_cancelled(cancelled)
+                db.execute('VACUUM')
+                db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+    except WorkspaceBusy:
+        pass
+    check_cancelled(cancelled)
+
+
+def maintain_storage_index(cache, *, cancelled=lambda: False, report=lambda done, total, message: None):
+    """Forget missing storage scopes and reclaim unused space in the Manager index."""
+    check_cancelled(cancelled)
+    database = cache.database
+    if not database.is_file():
+        return
+    with closing(sqlite3.connect(f'{database.as_uri()}?mode=rw', uri=True, timeout=.1)) as db:
+        # Let SQLite open its WAL files before roots() opens a read-only connection.
+        # They may be absent after a clean shutdown, including for an evidence-only review.
+        db.execute('PRAGMA page_count').fetchone()
+        missing = []
+        for root in cache.roots():
+            check_cancelled(cancelled)
+            if _missing_index_root(root):
+                missing.append(root)
+        if missing:
+            report(0, 0, 'Removing missing folders from the storage index…')
+            cache.forget(missing, cancelled=cancelled)
+        _compact_storage_index(database, db, cancelled, report)
+
+
+def read_owned_inventory(project, *, include_workflows=True, cancelled=lambda: False,
                          report=lambda done, total, message: None):
     """Read declarations and existing eligibility reasons through their owners."""
     check_cancelled(cancelled)
@@ -76,12 +132,13 @@ def read_owned_inventory(project, *, cancelled=lambda: False,
                 break
     check_cancelled(cancelled)
     report(0, 0, 'Reading saved runs and test results…')
-    evidence = tuple(evidence_inventory(project))
+    evidence = tuple(evidence_inventory(project, cancelled=cancelled))
     check_cancelled(cancelled)
     workflows = []
-    for folder in run_directories(project):
-        check_cancelled(cancelled)
-        workflows.extend(list_held_or_retired_runs(folder))
+    if include_workflows:
+        for folder in run_directories(project):
+            check_cancelled(cancelled)
+            workflows.extend(list_held_or_retired_runs(folder))
     check_cancelled(cancelled)
     return outputs, evidence, tuple(workflows)
 
@@ -206,6 +263,9 @@ def _declarations(outputs, evidence, cancelled):
             if source == 'evidence' and kind == 'file':
                 value = _bytes(allocated_size(native_path(path), info))
                 logical, measurement = info.st_size, 'file'
+            elif (source == 'evidence' and kind == 'directory' and value is not None
+                  and action.get('logical_bytes') is not None and action.get('measurement_identity') == stamp(info)):
+                logical, measurement = action['logical_bytes'], 'evidence scan'
             rows[key] = dict(key=key, path=str(path) if valid else original, source=source, action=action,
                              owners=[(source, action)], paths=[path], category=category,
                              label=action.get('label') or action.get('name') or path.name,
@@ -359,7 +419,10 @@ def _scan_groups(scopes, cancelled):
                 covering[row['key']] = root
                 if row['identity'] is not None:
                     groups[root].append(row)
-    return tuple(groups.values())
+    # Evidence already sized by its owner needs no second walk. Keep mixed
+    # scopes together so their parent and child totals use the same scan.
+    return tuple(group for group in groups.values()
+                 if any(row['measurement'] not in ('evidence scan', 'file') for row in group))
 
 
 def _current_scope(row):
@@ -458,7 +521,7 @@ def gather(project, *, cache=None, cancelled=lambda: False,
     roots = tuple(Path(group[0]['path']) for group in groups)
     issues = []
     with storage_cache() if cache is None else nullcontext(cache) as owned_cache:
-        if publish_cached is not None:
+        if publish_cached is not None and groups:
             report(0, len(groups), 'Reading saved size measurements…')
             cached_rows = {key: dict(row) for key, row in rows.items()}
             for group in groups:
@@ -471,6 +534,11 @@ def gather(project, *, cache=None, cancelled=lambda: False,
             check_cancelled(cancelled)
             report(index - 1, len(groups), f'Checking storage scope {index} of {len(groups)}…')
             _read_index(owned_cache, group, cached=False, cancelled=cancelled, report=report, issues=issues)
+        try:
+            maintain_storage_index(owned_cache, cancelled=cancelled, report=report)
+        except (OSError, sqlite3.Error) as error:
+            check_cancelled(cancelled)
+            issues.append(f'Storage index maintenance: {error}')
     _revalidate(rows, cancelled)
     return _finish(rows, scopes, workflows, roots, issues, cancelled)
 

@@ -3,6 +3,7 @@
 
 """Devices: the shared test devices, what each project last installed on them and
 whether each one can be reached now. Reading never changes a device."""
+from collections import Counter
 from datetime import datetime
 from queue import Empty, Queue
 from threading import Event
@@ -16,7 +17,13 @@ from .ui_components import HeadingLabel, style_button
 
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 REACHABLE_COLOURS = {True: DOT_COLOURS['passed'], False: DOT_COLOURS[None], None: DOT_COLOURS['awaiting_review']}
-OUTDATED_COLOUR, CURRENT_COLOUR = DOT_COLOURS['awaiting_review'], DOT_COLOURS['passed']
+BUILD_STATES = {
+    'source_differs': (0, 'Source differs', DOT_COLOURS['awaiting_review']),
+    'source_unknown': (1, 'Source unknown', DOT_COLOURS[None]),
+    'same_source': (2, 'Same source', DOT_COLOURS['passed']),
+    'latest': (3, 'Latest recorded', DOT_COLOURS['passed']),
+    'on_device': (4, 'On device', DOT_COLOURS[None]),
+}
 
 
 def local_time(moment):
@@ -32,20 +39,19 @@ def version_text(row):
     return row.get('version') or row.get('build') or '—'
 
 
-def build_state_text(row, labels):
-    if row.get('verified') and not row.get('sha256'):
-        return 'On device'
-    if not row.get('outdated'):
-        return 'Up to date'
-    newer = row['newer']
-    where = labels.get(newer['device'], newer['device'])
-    return f"Outdated · {version_text(newer)} went to {where} {ago(newer['installed_at'])}"
-
-
-def outdated_count_text(builds):
-    count = sum(1 for row in builds if row.get('outdated'))
-    return f'{count} outdated' if count else ('On device' if builds and all(not row.get('sha256') for row in builds) else
-                                           'Up to date' if builds else 'No installs')
+def build_summary(counts):
+    differences, unknown = counts['source_differs'], counts['source_unknown']
+    notes = []
+    if differences:
+        notes.append('1 differs' if differences == 1 else f'{differences} differ')
+    if unknown:
+        notes.append(f'{unknown} unknown')
+    if notes:
+        return ' · '.join(notes)
+    for status in ('on_device', 'same_source', 'latest'):
+        if counts[status]:
+            return BUILD_STATES[status][1]
+    return 'No installs'
 
 
 class ReadInstalls(QRunnable):
@@ -170,8 +176,9 @@ class DevicesView(QWidget):
         self.refresh_button.clicked.connect(self.refresh)
         top.addWidget(self.refresh_button)
         side.addLayout(top)
-        self.list = table(['Device', 'Builds', 'Reachable'], 'Test devices')
-        self.list.headerItem().setToolTip(1, 'Projects whose newest build is not on this device')
+        self.list = table(['Device', 'Build status', 'Reachable'], 'Test devices')
+        comparison = 'Compared with the latest recorded install of each app on the same platform.'
+        self.list.headerItem().setToolTip(1, comparison)
         self.list.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.list.setSortingEnabled(False)  # catalog order (iOS, then Android) until a header is clicked
         self.list.header().sectionClicked.connect(lambda *_: self.list.setSortingEnabled(True))
@@ -213,7 +220,10 @@ class DevicesView(QWidget):
         body.addLayout(form)
         body.addSpacing(8)
         body.addWidget(HeadingLabel('Builds on this device', section=True))
-        self.builds = table(['Project', 'Version', 'Installed', 'Status', 'Source'], 'Builds on this device')
+        self.builds = table(['Project', 'Version', 'Built', 'Status', 'Installed', 'Install source'], 'Builds on this device')
+        self.builds.headerItem().setToolTip(2, 'When the installed package was built, from the Manager’s saved build records.')
+        self.builds.headerItem().setToolTip(3, comparison)
+        self.builds.headerItem().setToolTip(4, 'When this version was installed on the selected device.')
         self.builds.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         body.addWidget(self.builds, 1)
         self.empty = QLabel()
@@ -337,12 +347,11 @@ class DevicesView(QWidget):
             if self.loading:
                 item.setText(1, 'Reading…')
             else:
-                builds = self.device_builds(row['id'])
-                outdated = sum(1 for build in builds if build['outdated'])
-                item.setText(1, outdated_count_text(builds))
-                item.setData(1, SORT_ROLE, -outdated)
-                if outdated:
-                    item.setIcon(1, self.icon(OUTDATED_COLOUR))
+                counts = Counter(build['build_status'] for build in self.device_builds(row['id']))
+                item.setText(1, build_summary(counts))
+                item.setData(1, SORT_ROLE, (-counts['source_differs'], -counts['source_unknown']))
+                if counts['source_differs']:
+                    item.setIcon(1, self.icon(DOT_COLOURS['awaiting_review']))
             status = self.statuses.get(row['id'])
             if status is None:
                 item.setText(2, 'Checking…' if self.checking else '')
@@ -402,20 +411,33 @@ class DevicesView(QWidget):
         builds = [] if self.loading else self.device_builds(device['id'])
         labels = self.labels()
         for row in builds:
-            item = SortedItem([row['project'], version_text(row), ago(row['installed_at']) if row['installed_at'] else '—',
-                               build_state_text(row, labels), row.get('source', 'Unknown')])
-            item.setData(2, SORT_ROLE, row['installed_at'])
-            item.setData(3, SORT_ROLE, 0 if row['outdated'] else 1)
-            item.setIcon(3, self.icon(OUTDATED_COLOUR if row['outdated'] else CURRENT_COLOUR))
+            state = row['build_status']
+            rank, text, colour = BUILD_STATES[state]
+            built_at, installed_at = row.get('built_at', ''), row['installed_at']
+            item = SortedItem([row['project'], version_text(row), ago(built_at) or '—', text,
+                               ago(installed_at) or '—', row.get('source', 'Unknown')])
+            item.setData(2, SORT_ROLE, built_at)
+            item.setData(3, SORT_ROLE, rank)
+            item.setData(4, SORT_ROLE, installed_at)
+            item.setIcon(3, self.icon(colour))
             item.setToolTip(0, row['app'])
-            item.setToolTip(2, local_time(row['installed_at']) + (' · ' + row['operation'] if row['operation'] else ''))
+            item.setToolTip(2, local_time(built_at) or 'Build time is unavailable in the saved records.')
+            if installed_at:
+                item.setToolTip(4, local_time(installed_at) + (' · ' + row['operation'] if row['operation'] else ''))
             details = [f"Installed here: {version_text(row)}"]
             if row['sha256']:
                 details[0] += f", package {row['sha256'][:12]}"
-            if row['outdated']:
-                newer = row['newer']
-                details.append(f"Newest delivered: {version_text(newer)} to {labels.get(newer['device'], newer['device'])} "
-                               f"on {local_time(newer['installed_at'])}, package {newer['sha256'][:12]}")
+            if newer := row.get('newer'):
+                where = labels.get(newer['device'], newer['device'])
+                detail = f"Latest recorded: {version_text(newer)} on {where}, {local_time(newer['installed_at'])}"
+                if newer['sha256']:
+                    detail += f", package {newer['sha256'][:12]}"
+                details.append(detail)
+                details.append({
+                    'same_source': 'Both builds captured the same source files.',
+                    'source_differs': 'The captured source files differ.',
+                    'source_unknown': 'Saved records do not have enough source information to compare these builds.',
+                }[state])
             item.setToolTip(3, '\n'.join(details))
             self.builds.addTopLevelItem(item)
         self.builds.setSortingEnabled(True)
@@ -429,5 +451,4 @@ class DevicesView(QWidget):
             self.empty.setText('No registered project apps found on this device.' if device['id'] in self.observed
                                else 'No install on this device is recorded in any project’s saved runs.')
         else:
-            self.empty.setText('Outdated means a newer package of that app went to another test device. '
-                               'Records come from saved runs; removing a run removes its record.')
+            self.empty.clear()

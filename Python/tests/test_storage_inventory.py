@@ -3,8 +3,11 @@
 
 """Portable storage accounting against real disposable scopes and the pinned index."""
 import json
+from contextlib import closing
 import os
 from pathlib import Path
+import shutil
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -15,6 +18,7 @@ from unittest.mock import patch
 from commonUtils.filesystem import FolderStats
 from commonUtils.filesystem.index import DirectoryCache, directory_index_path
 from commonUtils.filesystem.index.allocation import allocated_size
+from commonUtils.filesystem.native_paths import native_path
 from commonUtils.persistence.locking import file_lock
 from commonUtils.runtime.operations import OperationCancelled
 
@@ -119,8 +123,9 @@ class StorageInventoryTests(unittest.TestCase):
         published = []
         snapshot = gather(project, cache=self.cache, publish_cached=published.append)
         self.assertEqual(self.cache.database, directory_index_path())
-        self.assertEqual(set(self.cache.scans), {parent, run})
-        self.assertEqual(set(self.cache.peeks), {parent, run})
+        expected_scopes = {parent} if hasattr(run.stat(), 'st_blocks') else {parent, run}
+        self.assertEqual(set(self.cache.scans), expected_scopes)
+        self.assertEqual(set(self.cache.peeks), expected_scopes)
         self.assertEqual(len(published), 1)
         rows = self.by_path(snapshot)
         self.assertEqual(set(rows), {str(path) for path in (parent, cache, run, loose)})
@@ -146,6 +151,21 @@ class StorageInventoryTests(unittest.TestCase):
             self.assertFalse(snapshot['estimated'])
             self.assertFalse(snapshot['partial'])
         self.assert_conserved(snapshot)
+
+    @unittest.skipUnless(hasattr(os.stat_result, 'st_blocks'), 'Direct evidence sizes require allocated block counts')
+    def test_refresh_reuses_evidence_measurements_without_indexing(self):
+        run, log = self.saved_run()
+        project = Project(self.root)
+        snapshot = gather(project, cache=self.cache)
+        first, = snapshot['rows']
+        self.assertEqual(first['measurement'], 'evidence scan')
+        self.assertEqual(first['bulky_bytes'], allocated_size(log, log.stat()))
+        extra = self.file('runs/recorded/nested/later.log', 8192)
+        refreshed, = gather(project, cache=self.cache)['rows']
+        self.assertEqual(refreshed['logical_bytes'], first['logical_bytes'] + extra.stat().st_size)
+        self.assertEqual(refreshed['allocated_bytes'], first['allocated_bytes'] + allocated_size(extra, extra.stat()))
+        self.assertEqual(refreshed['bulky_bytes'], first['bulky_bytes'] + allocated_size(extra, extra.stat()))
+        self.assertFalse(self.cache.scans or self.cache.peeks)
 
     def test_exact_alias_conflicts_and_ambiguous_action_identities_are_protected(self):
         first = self.directory('first')
@@ -235,6 +255,77 @@ class StorageInventoryTests(unittest.TestCase):
         self.assertFalse(tuple(self.cache._readers))
         invalidate(self.cache, updated, [extra])
         self.assertIn(initial.parent, self.cache.invalidated)
+
+    def indexed_roots_for_maintenance(self):
+        live = self.file('live/data', 150).parent
+        missing = self.directory('obsolete')
+        for number in range(600):
+            (missing / f'build-intermediate-{number:04d}').touch()
+        for root in (live, missing):
+            with self.cache.get(root):
+                pass
+        with closing(sqlite3.connect(self.cache.database)) as db:
+            self.assertEqual(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0], 0)
+        before = self.cache.database.stat().st_size
+        shutil.rmtree(missing)
+        return live, missing, before
+
+    def test_storage_review_forgets_missing_roots_and_shrinks_index(self):
+        live, missing, before = self.indexed_roots_for_maintenance()
+        project = Project(self.root, [output(live)])
+        cached = []
+
+        snapshot = gather(project, cache=self.cache, publish_cached=cached.append)
+
+        self.assertNotIn(str(missing), self.cache.roots())
+        self.assertEqual(self.cache.roots(), [str(live)])
+        self.assertLess(self.cache.database.stat().st_size, before)
+        self.assertEqual(cached[0]['rows'][0]['logical_bytes'], 150)
+        self.assertEqual(snapshot['rows'][0]['logical_bytes'], 150)
+
+    def test_storage_review_retries_compaction_after_reader_closes(self):
+        live, _, before = self.indexed_roots_for_maintenance()
+        project = Project(self.root)
+        reader = sqlite3.connect(self.cache.database)
+        try:
+            reader.execute('BEGIN')
+            self.assertEqual(reader.execute('SELECT count(*) FROM roots').fetchone()[0], 2)
+            snapshot = gather(project, cache=self.cache)
+            self.assertFalse(snapshot['issues'])
+            self.assertEqual(self.cache.roots(), [str(live)])
+        finally:
+            reader.close()
+
+        gather(project, cache=self.cache)
+
+        self.assertLess(self.cache.database.stat().st_size, before)
+        self.assertEqual(self.cache.roots(), [str(live)])
+
+    def test_storage_review_prunes_a_closed_wal_index_without_a_new_scan(self):
+        live, _, before = self.indexed_roots_for_maintenance()
+        cold_index = self.root / 'closed-index.sqlite3'
+        shutil.copyfile(self.cache.database, cold_index)
+        with DirectoryCache(database=cold_index) as cache:
+            snapshot = gather(Project(self.root), cache=cache)
+            self.assertFalse(snapshot['issues'])
+            self.assertFalse(snapshot['scan_roots'])
+            self.assertEqual(cache.roots(), [str(live)])
+        self.assertLess(cold_index.stat().st_size, before)
+
+    def test_storage_review_retains_roots_when_access_is_denied(self):
+        live, missing, _ = self.indexed_roots_for_maintenance()
+        stat_path = os.stat
+        unavailable = native_path(missing)
+
+        def permission_error(path, *args, **kwargs):
+            if isinstance(path, (str, os.PathLike)) and Path(path) == unavailable:
+                raise PermissionError(path)
+            return stat_path(path, *args, **kwargs)
+
+        with patch('build_manager.storage_inventory.os.stat', side_effect=permission_error):
+            gather(Project(self.root), cache=self.cache)
+
+        self.assertCountEqual(self.cache.roots(), [str(live), str(missing)])
 
     def test_linked_ancestors_relative_and_missing_scopes_never_reach_index(self):
         outside = self.directory('outside/child')

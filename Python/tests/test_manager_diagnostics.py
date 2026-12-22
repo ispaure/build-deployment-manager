@@ -247,7 +247,7 @@ class ManagerDiagnosticTests(unittest.TestCase):
         active = [self.start() for _ in range(_STORE_CAPACITY - 1)]
         paths = [self.record_path(session.id) for session in [saved, *active]]
         before = {path: path.read_bytes() for path in paths}
-        with self.assertRaises(DiagnosticUnavailable):
+        with self.assertRaisesRegex(DiagnosticUnavailable, 'report limit reached'):
             DiagnosticStore(self.registry).start()
         self.assertEqual({path: path.read_bytes() for path in paths}, before)
         self.assertLessEqual(sum(map(len, before.values())), 2 * 1024 * 1024)
@@ -257,6 +257,32 @@ class ManagerDiagnosticTests(unittest.TestCase):
         replacement = self.start()
         self.assertNotIn(replacement.id, {session.id for session in [saved, *active]})
         self.assertEqual(self.store.pending(), [])
+
+    def test_full_store_reuses_the_oldest_interrupted_marker_with_no_error_details(self):
+        live = self.start()
+        saved = self.start()
+        saved.record_exception(ValueError, ValueError('Fixture manager error'), None)
+        saved.close()
+        recent = self.store.start()
+        oldest = self.store.start()
+        self.store._write(recent.slot, dict(recent.row, started_at='2026-12-20T10:00:00+00:00'))
+        self.store._write(oldest.slot, dict(oldest.row, started_at='2026-12-19T10:00:00+00:00'))
+        try:
+            other_live = [self.start() for _ in range(_STORE_CAPACITY - 4)]
+        finally:
+            oldest.lease.__exit__(None, None, None)
+            recent.lease.__exit__(None, None, None)
+
+        # Even a marker older than the abandoned ones remains untouched while leased.
+        self.store._write(live.slot, dict(live.row, started_at='2026-12-18T10:00:00+00:00'))
+        preserved = [self.record_path(session.id) for session in [live, saved, recent, *other_live]]
+        before = {path: path.read_bytes() for path in preserved}
+        replacement = self.start()
+        self.assertEqual(replacement.slot, oldest.slot)
+        with self.assertRaisesRegex(DiagnosticUnavailable, 'identity changed'):
+            self.store.read(oldest.id)
+        self.assertEqual({path: path.read_bytes() for path in preserved}, before)
+        self.assertEqual({row['id'] for row in self.store.pending()}, {saved.id, recent.id})
 
     def test_oversized_error_message_keeps_a_valid_bounded_record(self):
         session = self.start()

@@ -35,9 +35,10 @@ def receipt(device, sha, version='1.0', build='1', status='installed'):
                 status=status)
 
 
-def install(project, device, sha, moment, version='1.0'):
+def install(project, device, sha, moment, version='1.0', *, source='', built_at=''):
     return dict(project=project, device=device, app='com.example.' + project, platform='ios', sha256=sha,
-                installed_at=moment, version=version, build='1', run='', operation='')
+                built_at=built_at, installed_at=moment, version=version, build='1', run='', operation='',
+                source_fingerprint=source)
 
 
 class CatalogTests(unittest.TestCase):
@@ -53,6 +54,58 @@ class CatalogTests(unittest.TestCase):
 
 
 class RunInstallTests(unittest.TestCase):
+    def test_build_age_comes_from_saved_build_of_the_exact_installed_package(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            built_at = '2026-12-08T08:00:00+00:00'
+            installed_at = '2026-12-19T11:00:00+00:00'
+            prepared, delivery = root / 'prepared-run', root / 'delivery-run'
+            write(prepared / 'plan.json', dict(phases=[dict(id='build', effect='build')]))
+            build_result = write(prepared / 'result.json', dict(phases=[
+                dict(id='build', status='passed', finished_at=built_at,
+                     artifacts=[dict(path='retained.zip', sha256='exact-package')])]))
+            phases = [install_phase('match', DUO, root / 'missing/duo.json'),
+                      install_phase('unknown', IPAD, root / 'missing/ipad.json')]
+            write(delivery / 'plan.json', dict(phases=phases))
+            write(delivery / 'device-installs/match.json', receipt(DUO, 'exact-package'))
+            write(delivery / 'device-installs/unknown.json', receipt(IPAD, 'different-package'))
+            delivery_result = write(delivery / 'result.json', dict(phases=[
+                dict(id=phase['id'], status='passed', finished_at=installed_at) for phase in phases]))
+            registry = SimpleNamespace(read=lambda: {'projects': {'example': {'name': 'Example'}}})
+            with mock.patch('build_manager.bridge.ProjectBridge'), \
+                    mock.patch('build_manager.test_storage.run_listing', return_value=(root, (), ())), \
+                    mock.patch('build_manager.history.recent_runs',
+                               return_value=[dict(path=p) for p in (delivery_result, build_result)]):
+                rows = device_inventory.install_history(registry)
+            self.assertEqual([(row['device'], row['built_at'], row['installed_at']) for row in rows],
+                             [(DUO, built_at, installed_at), (IPAD, '', installed_at)])
+
+    def test_source_comparison_uses_saved_files_even_after_workspaces_are_removed(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {'main.swift': 'a' * 64, 'icon.png': 'b' * 64}
+
+            def recorded(day, device, source):
+                run = root / f'run-{day}'
+                phase = install_phase('install', device, root / f'missing-{day}/receipt.json')
+                write(run / 'plan.json', dict(phases=[phase], source=source))
+                write(run / 'device-installs/install.json', receipt(device, f'package-{day}', build=str(day)))
+                result = write(run / 'result.json', dict(phases=[
+                    dict(id='install', status='passed', finished_at=f'2026-12-{day}T10:00:00+00:00')]))
+                row, = run_installs(result, 'Example')
+                return row
+
+            original = recorded(18, DUO, dict(files_sha256=files, run_overrides={'devices.ios': [DUO]}))
+            rebuilt = recorded(19, IPAD, dict(files_sha256=dict(reversed(tuple(files.items()))),
+                                             run_overrides={'devices.ios': [IPAD]}, settings_sha256='different'))
+            changed = recorded(20, IPAD, dict(files_sha256=dict(files, **{'main.swift': 'c' * 64})))
+            legacy = recorded(21, IPAD, dict(selection='working-tree', files_sha256={'main.swift': 'invalid'}))
+            for later, expected in ((rebuilt, 'same_source'), (changed, 'source_differs'), (legacy, 'source_unknown')):
+                with self.subTest(expected=expected):
+                    row, = device_builds([later, original], DUO)
+                    self.assertEqual(row['build_status'], expected)
+                    self.assertEqual(row['newer'], later)
+
     def test_only_passed_installs_with_an_installed_receipt_count_and_the_kept_copy_wins(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -107,7 +160,7 @@ class RunInstallTests(unittest.TestCase):
 
 
 class DeviceBuildTests(unittest.TestCase):
-    def test_newest_build_per_project_and_outdated_when_a_newer_package_went_elsewhere(self):
+    def test_newest_build_per_app_and_neutral_comparison_for_legacy_receipts(self):
         installs = [  # newest first, as install_history returns them
             install('Alpha', IPAD, 'new', '2026-12-19T12:00:00+00:00', '1.1'),
             install('Beta', IPAD, 'same', '2026-12-19T11:00:00+00:00'),
@@ -116,10 +169,10 @@ class DeviceBuildTests(unittest.TestCase):
             install('Alpha', DUO, 'older', '2026-12-17T12:00:00+00:00'),
         ]
         duo = device_builds(installs, DUO)
-        self.assertEqual([(row['project'], row['sha256'], row['outdated']) for row in duo],
-                         [('Alpha', 'old', True), ('Beta', 'same', False)])
+        self.assertEqual([(row['project'], row['sha256'], row['build_status']) for row in duo],
+                         [('Alpha', 'old', 'source_unknown'), ('Beta', 'same', 'latest')])
         self.assertEqual(duo[0]['newer']['device'], IPAD)
-        self.assertEqual([row['outdated'] for row in device_builds(installs, IPAD)], [False, False])
+        self.assertEqual([row['build_status'] for row in device_builds(installs, IPAD)], ['latest', 'latest'])
         self.assertEqual(device_builds(installs, BOOX), [])
 
 
@@ -179,28 +232,44 @@ class ReachabilityTests(unittest.TestCase):
 
 
 class DevicesViewTests(unittest.TestCase):
-    def test_list_shows_outdated_counts_and_the_selected_device_builds(self):
+    def test_list_warns_for_source_differences_and_explains_equivalent_rebuilds(self):
         from PySide6.QtWidgets import QApplication
-        from build_manager.devices_ui import DevicesView
+        from build_manager.devices_ui import DevicesView, local_time
         QApplication.instance() or QApplication([])
         view = DevicesView(SimpleNamespace(directory='/nonexistent'))
         view.devices = [dict(id=DUO, label='iPhone Duo', platform='ios', opens=False),
                         dict(id=IPAD, label='YAGI-IPAD', platform='ios', opens=True)]
-        view.installs = [install('Alpha', IPAD, 'new', '2026-12-19T12:00:00+00:00', '1.1'),
-                         install('Alpha', DUO, 'old', '2026-12-18T12:00:00+00:00')]
+        built_at, installed_at = '2026-12-09T10:00:00+00:00', '2026-12-18T12:00:00+00:00'
+        view.installs = [install('Alpha', IPAD, 'new', '2026-12-19T12:00:00+00:00', '1.1', source='a'),
+                         install('Alpha', DUO, 'old', installed_at, source='b', built_at=built_at)]
         view.statuses = {DUO: dict(reachable=True, connection='Connected by USB', addresses=['192.168.2.187'],
                                    os='iOS 27.3', model='iPhone Duo', hostname='Marcs-Duo.local')}
         view.update_list()
         rows = [[view.list.topLevelItem(index).text(column) for column in range(3)]
                 for index in range(view.list.topLevelItemCount())]
-        self.assertEqual(rows, [['iPhone Duo', '1 outdated', 'Yes'], ['YAGI-IPAD', 'Up to date', '']])
+        self.assertEqual(rows, [['iPhone Duo', '1 differs', 'Yes'], ['YAGI-IPAD', 'Latest recorded', '']])
         self.assertEqual(view.fields['IP address'].text(), '192.168.2.187')
         self.assertEqual(view.fields['After install'].text(), 'Leaves the app closed')
         build = view.builds.topLevelItem(0)
         self.assertEqual((build.text(0), build.text(1)), ('Alpha', '1.0 (1)'))
-        self.assertTrue(build.text(3).startswith('Outdated · 1.1 (1) went to YAGI-IPAD'))
+        self.assertEqual([view.builds.headerItem().text(i) for i in range(6)],
+                         ['Project', 'Version', 'Built', 'Status', 'Installed', 'Install source'])
+        self.assertEqual((build.toolTip(2), build.toolTip(4)), (local_time(built_at), local_time(installed_at)))
+        self.assertEqual(build.text(3), 'Source differs')
+        self.assertIn('1.1 (1) on YAGI-IPAD', build.toolTip(3))
+        view.installs[0]['source_fingerprint'] = 'b'
+        view.update_list()
+        self.assertEqual(view.list.topLevelItem(0).text(1), 'Same source')
+        self.assertTrue(view.list.topLevelItem(0).icon(1).isNull())
+        self.assertEqual(view.builds.topLevelItem(0).text(3), 'Same source')
+        view.installs[0]['source_fingerprint'] = ''
+        view.update_list()
+        self.assertEqual(view.list.topLevelItem(0).text(1), '1 unknown')
+        self.assertTrue(view.list.topLevelItem(0).icon(1).isNull())
+        self.assertEqual(view.builds.topLevelItem(0).text(3), 'Source unknown')
         view.list.setCurrentItem(view.list.topLevelItem(1))
-        self.assertEqual(view.builds.topLevelItem(0).text(3), 'Up to date')
+        self.assertEqual(view.builds.topLevelItem(0).text(3), 'Latest recorded')
+        self.assertEqual(view.builds.topLevelItem(0).text(2), '—')
         self.assertEqual(view.fields['After install'].text(), 'Opens the app')
         view.stop()
 

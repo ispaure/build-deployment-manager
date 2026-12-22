@@ -122,10 +122,10 @@ def _current(project, cancelled, report, *, phase, done=0, total=0):
     def inventory_progress(_done, _total, message):
         report(done, total, f'{phase} · {message}')
 
-    outputs, evidence, workflows = read_owned_inventory(project, cancelled=cancelled,
-                                                        report=inventory_progress)
+    outputs, evidence, _ = read_owned_inventory(project, include_workflows=False, cancelled=cancelled,
+                                                report=inventory_progress)
     inventory_progress(0, 0, 'Checking storage ownership and protections…')
-    return normalize(outputs, evidence, workflows, cancelled=cancelled)
+    return normalize(outputs, evidence, cancelled=cancelled)
 
 
 def _reviewed_rows(selected, current, action):

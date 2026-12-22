@@ -73,11 +73,13 @@ identities still match. A resume after an engine or dependency change requires
 3. Select **Copy** and share the text manually. Review it for sensitive information before sharing.
 
 **Manager settings → Manager diagnostics…** lists reports from earlier Manager
-sessions. A session that stopped with an error also shows a notice above the run
-tabs; one that was force-quit or cut off by a restart is only listed. These
-reports describe the Manager application. Check **Project History** for the
-workload outcome, and dismiss reports you no longer need. A preparation failure keeps your choices and may offer diagnostics
-before any run exists.
+sessions. The Manager shows a notice for recorded errors and keeps interrupted
+sessions with no error details in the list. These reports describe the Manager
+application. Check **Project History** for the workload outcome. The Manager
+has 32 diagnostic slots and reuses the oldest interrupted-session marker without
+error details when it needs room. You can dismiss reports you no longer need.
+A preparation failure keeps your choices and may offer diagnostics before any
+run exists.
 
 ## Manage build storage
 

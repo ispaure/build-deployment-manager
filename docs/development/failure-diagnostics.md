@@ -80,10 +80,12 @@ Thirty-two fixed record slots bound discovery. Each record is at most 64 KiB,
 for at most 2 MiB of record data; stable directory/session lock files do not grow
 per launch. Existing shared file locks serialize admission/dismissal and identify
 active sessions. Atomic private writes retain prior data on publication failure.
-Reject linked, non-file, oversized or malformed records. Never evict active or
-pending reports to admit a new session; a full or inaccessible store reports that
-recording is unavailable. Normal exit removes only its no-error marker; explicit
-dismissal removes only the selected inactive diagnostic.
+Reject linked, non-file, oversized or malformed records. At capacity, reuse the
+oldest valid marker from an interrupted session whose lease has been released and
+whose exception, message and stack are empty. Preserve live sessions and saved
+error reports. If every slot is in use or holds a report that must be kept, the
+Manager reports that the diagnostic limit has been reached. Normal exit removes
+its own no-error marker. Explicit dismissal removes the selected inactive report.
 
 A released lease with an active marker means the GUI ended unexpectedly with no
 known cause. SIGKILL/native faults may leave no traceback. It does not prove that

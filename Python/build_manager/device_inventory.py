@@ -4,6 +4,7 @@
 """Read-only physical-device inventory and the Manager's verified install history."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ from .device_catalog import PLATFORM_LABELS
 
 PLATFORMS = tuple(PLATFORM_LABELS)
 APPLE_SYSTEMS = {'ios': 'iOS', 'tvos': 'tvOS', 'watchos': 'watchOS'}
+FILE_DIGEST = re.compile(r'[0-9a-f]{64}')
 
 
 def catalog_path(directory, platform):
@@ -63,7 +65,36 @@ def receipt_identity(receipt):
     return str(app), str(version), str(build)
 
 
-def run_installs(result_path, project, row=None):
+def _source_fingerprint(source):
+    """Identity of the captured files, independent of recipients and signing."""
+    files = source.get('files_sha256') if isinstance(source, dict) else None
+    if not isinstance(files, dict) or not files or not all(
+            path and isinstance(digest, str) and FILE_DIGEST.fullmatch(digest)
+            for path, digest in files.items()):
+        return ''
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def _package_build_times(plan, passed):
+    times = {}
+    for phase in plan.get('phases', []):
+        effect = phase.get('effect', 'inherit')
+        if effect == 'inherit':
+            effect = plan.get('effect')
+        if effect != 'build':
+            continue
+        result = passed.get(phase.get('id'), {})
+        built_at = _utc(result.get('finished_at'), fallback='')
+        if not built_at:
+            continue
+        for artifact in result.get('artifacts') or ():
+            digest = artifact.get('sha256') if isinstance(artifact, dict) else None
+            if isinstance(digest, str) and digest:
+                times[digest] = min(times.get(digest, built_at), built_at)
+    return times
+
+
+def run_installs(result_path, project, row=None, *, build_history=None):
     """The verified device installs recorded by one saved run.
 
     The run's own ``device-installs/`` copy comes first; older runs fall back to
@@ -74,38 +105,51 @@ def run_installs(result_path, project, row=None):
     result = _read_json(result_path) or {}
     if not plan:
         return []
-    finished = {phase.get('id'): phase.get('finished_at') or '' for phase in result.get('phases', [])
-                if phase.get('status') == 'passed'}
+    passed = {phase.get('id'): phase for phase in result.get('phases', []) if phase.get('status') == 'passed'}
+    build_times = _package_build_times(plan, passed)
+    if build_history is not None:
+        for digest, moment in build_times.items():
+            build_history[digest] = min(build_history.get(digest, moment), moment)
+    fingerprint = None
     installs = []
     for phase in plan.get('phases', []):
         argv = [str(value) for value in phase.get('argv', [])]
         device, receipt_path = _argument(argv, '--device'), _argument(argv, '--receipt')
-        if not device or not receipt_path or phase.get('effect') != 'deploy' or phase.get('id') not in finished:
+        if not device or not receipt_path or phase.get('effect') != 'deploy' or phase.get('id') not in passed:
             continue
         kept = folder / 'device-installs' / (str(phase['id']) + '.json')
         receipt = _read_json(kept) if kept.is_file() else _read_json(receipt_path)
         if not receipt or receipt.get('status') != 'installed' or receipt.get('device', device) != device:
             continue
-        moment = receipt.get('installed_at') or finished[phase['id']]
+        moment = receipt.get('installed_at') or passed[phase['id']].get('finished_at')
         if not moment:
             try:
                 moment = datetime.fromtimestamp(Path(receipt_path).stat().st_mtime, timezone.utc).isoformat()
             except OSError:
                 continue
         app, version, build = receipt_identity(receipt)
+        if fingerprint is None:
+            fingerprint = _source_fingerprint(plan.get('source'))
+        digest = receipt.get('package_sha256')
+        if not isinstance(digest, str):
+            digest = ''
+        installed_at = _utc(moment)
+        built_at = build_times.get(digest, '')
         installs.append(dict(device=device, project=project, app=app, version=version, build=build,
-                             platform=receipt.get('platform', ''), sha256=receipt.get('package_sha256', ''),
-                             installed_at=_utc(moment), run=str(result_path),
+                             platform=receipt.get('platform', ''), sha256=digest,
+                             source_fingerprint=fingerprint,
+                             built_at=built_at if built_at <= installed_at else '',
+                             installed_at=installed_at, run=str(result_path),
                              operation=(row or {}).get('operation') or result.get('operation', '')))
     return installs
 
 
-def _utc(moment):
+def _utc(moment, *, fallback=None):
     """ISO time in UTC, so installs from different writers sort together."""
     try:
         value = datetime.fromisoformat(str(moment).replace('Z', '+00:00'))
     except ValueError:
-        return str(moment)
+        return str(moment) if fallback is None else fallback
     if value.tzinfo is None:
         value = value.astimezone()
     return value.astimezone(timezone.utc).isoformat()
@@ -127,18 +171,22 @@ def install_history(registry, cancelled=lambda: False, limit=100):
         except Exception:  # a moved or broken checkout only hides its own installs
             continue
         name = project.get('name') or key
+        project_installs, build_history = [], {}
         for row in rows:
             if row.get('path'):
-                installs += run_installs(row['path'], name, row)
+                project_installs += run_installs(row['path'], name, row, build_history=build_history)
+        # Delivery-only runs can reuse an older package. Its exact digest ties
+        # the receipt to a saved build, including builds that had no installs.
+        for install in project_installs:
+            timestamp = build_history.get(install['sha256'], '')
+            if not install['built_at'] and timestamp and timestamp <= install['installed_at']:
+                install['built_at'] = timestamp
+        installs.extend(project_installs)
     return sorted(installs, key=lambda row: row['installed_at'], reverse=True)
 
 
 def device_builds(installs, device):
-    """The newest install of each project's app on one device, with an up-to-date verdict.
-
-    A build is outdated when a different package of the same app went to another
-    device later: that is the newest build the Manager has delivered anywhere.
-    """
+    """Compare each installed app with the latest recorded delivery on its platform."""
     newest = {}
     for row in installs:  # newest first
         newest.setdefault((row['project'], row['app'], row['platform']), row)
@@ -149,8 +197,16 @@ def device_builds(installs, device):
             continue
         seen.add(identity)
         newer = newest[identity]
-        outdated = newer is not row and newer['sha256'] != row['sha256'] and newer['installed_at'] > row['installed_at']
-        latest.append(dict(row, outdated=outdated, newer=newer if outdated else None))
+        if (newer['installed_at'] <= row['installed_at']
+                or row['sha256'] and newer['sha256'] == row['sha256']):
+            latest.append(dict(row, build_status='latest', newer=None))
+            continue
+        here, there = row.get('source_fingerprint'), newer.get('source_fingerprint')
+        if not here or not there:
+            status = 'source_unknown'
+        else:
+            status = 'same_source' if here == there else 'source_differs'
+        latest.append(dict(row, build_status=status, newer=newer))
     return sorted(latest, key=lambda row: row['project'].casefold())
 
 
@@ -225,7 +281,7 @@ def live_device_builds(recorded, observed, platform):
             builds.append(dict(receipt, source='Development', verified=True))
         else:
             builds.append(dict(app, platform=platform, installed_at='', operation='', sha256='',
-                               outdated=False, verified=True))
+                               build_status='on_device', verified=True))
     return sorted(builds, key=lambda row: (row['project'].casefold(), row['app']))
 
 

@@ -9,6 +9,8 @@ import re
 import stat
 import time
 
+from commonUtils.runtime.operations import check_cancelled
+
 from .history import load_run
 from .locking import workspace_lock
 from .retention import linked, nested_clone_reason, nested_workflow_hold_reason, protection_reason, remove_tree
@@ -221,13 +223,14 @@ def fail(error):
     raise error
 
 
-def run_files(path):
+def run_files(path, *, cancelled=lambda: False):
     """Return ordinary files within a run. Refuse embedded checkouts.
 
     A nested dependency clone whose commits all exist on its remote is part of a
     copied build tree, not a checkout; see retention.nested_clone_reason.
     """
     for directory, dirs, files in os.walk(path, onerror=fail):
+        check_cancelled(cancelled)
         folder = Path(directory)
         if '.git' in dirs or '.git' in files:
             if folder == Path(path):
@@ -236,6 +239,7 @@ def run_files(path):
                 raise ValueError(reason)
         dirs[:] = [name for name in dirs if not linked(folder / name)]
         for name in files:
+            check_cancelled(cancelled)
             file = os.path.join(directory, name)
             info = os.lstat(file)
             # A regular file by lstat is never a symlink; junctions exist only on
@@ -262,7 +266,8 @@ def run_state(path):
     return status, reason, [stamp(record.lstat()) for record in records]
 
 
-def inspect(path, kind):
+def inspect(path, kind, *, cancelled=lambda: False):
+    check_cancelled(cancelled)
     info = path.lstat()
     if linked(path):
         raise ValueError('Linked evidence')
@@ -274,25 +279,31 @@ def inspect(path, kind):
             reason = 'Pinned by .keep'
         elif time.time() - info.st_mtime < MIN_LOOSE_AGE:
             reason = 'Recently written'
-        return 'Loose evidence', reason, size(info), size(info), stamp(info)
+        return dict(status='Loose evidence', protected=reason, allocated_bytes=size(info), bulky_bytes=size(info),
+                    version=stamp(info))
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError('Run folder is missing')
     if kind == 'folder':
-        status, reason, total, bulky, version = inspect_folder(path, info)
+        reason, total, version, logical = inspect_folder(path, info, cancelled=cancelled)
+        status, bulky = 'Evidence folder', total
         if not reason and any(os.path.lexists(path / name) for name in ('supervisor.lock', 'plan.json')):
             # A run creates both before it writes result.json.
             reason = 'Run is starting or its records are incomplete'
-        return status, reason, total, bulky, version
-    status, reason, version = run_state(path)
-    total = bulky = 0
-    for file, file_info in run_files(path):
-        total += size(file_info)
-        if file.suffix.lower() in BULKY_SUFFIXES:
-            bulky += size(file_info)
-    return status, reason, total, bulky, version
+    else:
+        status, reason, version = run_state(path)
+        total = bulky = 0
+        logical = 0 if hasattr(info, 'st_blocks') else None
+        for file, file_info in run_files(path, cancelled=cancelled):
+            total += size(file_info)
+            if file.suffix.lower() in BULKY_SUFFIXES:
+                bulky += size(file_info)
+            if logical is not None:
+                logical = logical + file_info.st_size if file_info.st_dev == info.st_dev else None
+    return dict(status=status, protected=reason, allocated_bytes=total, bulky_bytes=bulky, version=version,
+                logical_bytes=logical, measurement_identity=stamp(info))
 
 
-def inspect_folder(path, info):
+def inspect_folder(path, info, *, cancelled):
     """Unstructured evidence folders are disposable as a whole once idle and unprotected.
 
     Nested Manager runs keep their own protections: an active, held or unknown
@@ -300,9 +311,12 @@ def inspect_folder(path, info):
     """
     reason = protection_reason(path) or nested_workflow_hold_reason(path)
     total = 0
+    logical = 0 if hasattr(info, 'st_blocks') else None
     newest = None
-    for file, file_info in run_files(path):
+    for file, file_info in run_files(path, cancelled=cancelled):
         total += size(file_info)
+        if logical is not None:
+            logical = logical + file_info.st_size if file_info.st_dev == info.st_dev else None
         newest = max(newest or 0, file_info.st_mtime)
         if not reason and file.name == 'result.json' and (file.parent / 'plan.json').is_file():
             try:
@@ -314,16 +328,29 @@ def inspect_folder(path, info):
     newest = info.st_mtime if newest is None else newest
     if not reason and time.time() - newest < MIN_LOOSE_AGE:
         reason = 'Recently written'
-    return 'Evidence folder', reason, total, total, stamp(info) + [newest]
+    return reason, total, stamp(info) + [newest], logical
 
 
-def inventory(project):
+def _inventory_row(path, kind, cancelled):
+    try:
+        row = inspect(path, kind, cancelled=cancelled)
+    except (OSError, ValueError, KeyError) as error:
+        row = dict(status='Unavailable', protected=str(error), allocated_bytes=None, bulky_bytes=None, version=None)
+    version = row['version']
+    modified = (version[1][-1] / 1e9 if kind == 'run' else version[-1] if kind == 'folder'
+                else version[-1] / 1e9) if version else None
+    return dict(row, path=str(path), name=path.name, kind=kind, modified=modified)
+
+
+def inventory(project, *, cancelled=lambda: False):
     rows = []
     roots = result_roots(project)
     for folder, loose in roots.items():
+        check_cancelled(cancelled)
         if not folder.is_dir():
             continue
         for path in folder.iterdir():
+            check_cancelled(cancelled)
             if path.name.startswith('.') or linked(path) or path in roots:
                 continue
             kind = 'run' if is_run(path, loose) else 'folder' if path.is_dir() else 'file'
@@ -332,21 +359,16 @@ def inventory(project):
                 continue
             if kind == 'file' and (not loose or path.suffix.lower() not in LOOSE_SUFFIXES or not path.is_file()):
                 continue
-            try:
-                status, reason, total, bulky, version = inspect(path, kind)
-            except (OSError, ValueError) as error:
-                status, reason, total, bulky, version = 'Unavailable', str(error), None, None, None
-            modified = (version[1][-1] / 1e9 if kind == 'run' else version[-1] if kind == 'folder'
-                        else version[-1] / 1e9) if version else None
-            rows.append(dict(path=str(path), name=path.name, kind=kind, status=STRAY if stray else status,
-                             protected=reason, allocated_bytes=total, bulky_bytes=bulky, version=version,
-                             modified=modified))
+            row = _inventory_row(path, kind, cancelled)
+            if stray:
+                row['status'] = STRAY
+            rows.append(row)
             if kind == 'folder' and not stray:
-                rows.extend(_nested_runs(path))
+                rows.extend(_nested_runs(path, cancelled))
     return rows
 
 
-def _nested_runs(folder):
+def _nested_runs(folder, cancelled):
     """Runs saved one level inside an evidence topic folder, listed as runs of their own."""
     rows = []
     try:
@@ -354,15 +376,11 @@ def _nested_runs(folder):
     except OSError:
         return rows
     for path in children:
+        check_cancelled(cancelled)
         if path.name.startswith('.') or linked(path) or not is_run(path, True):
             continue
-        try:
-            status, reason, total, bulky, version = inspect(path, 'run')
-        except (OSError, ValueError, KeyError) as error:
-            status, reason, total, bulky, version = 'Unavailable', str(error), None, None, None
-        rows.append(dict(path=str(path), name=folder.name + '/' + path.name, kind='run', status=status,
-                         protected=reason, allocated_bytes=total, bulky_bytes=bulky, version=version,
-                         modified=version[1][-1] / 1e9 if version else None))
+        row = _inventory_row(path, 'run', cancelled)
+        rows.append(dict(row, name=folder.name + '/' + path.name))
     return rows
 
 
@@ -391,10 +409,10 @@ def delete(project, rows, *, entire=False):
                         raise ValueError('Run folder or lock is unavailable')
                     locks.enter_context(workspace_lock(path / 'supervisor.lock'))
                     locks.enter_context(workspace_lock(path.parent / ('.' + path.name + '.retention.lock')))
-                _, reason, total, bulky, version = inspect(path, kind)
-                expected_size = row['allocated_bytes'] if entire else row['bulky_bytes']
-                if reason or version != row['version'] or (total if entire else bulky) != expected_size:
-                    raise ValueError(reason or 'Evidence changed. Refresh and review the selection again')
+                current = inspect(path, kind)
+                size_key = 'allocated_bytes' if entire else 'bulky_bytes'
+                if current['protected'] or current['version'] != row['version'] or current[size_key] != row[size_key]:
+                    raise ValueError(current['protected'] or 'Evidence changed. Refresh and review the selection again')
                 if kind == 'folder':
                     remove_tree(path)
                 elif kind == 'file':
