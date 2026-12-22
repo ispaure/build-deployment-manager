@@ -75,6 +75,27 @@ class SchedulerTests(unittest.TestCase):
             stdout,stderr=process.communicate(timeout=15);self.assertEqual(process.returncode,0,stderr.decode())
         a,b=self.times('a'),self.times('b');self.assertTrue(a[1]<=b[0] or b[1]<=a[0])
 
+    def test_queue_time_for_a_busy_slot_does_not_spend_the_phase_budget(self):
+        from build_manager.resources import HostResourceSlots
+
+        directory = self.root / 'resources'
+        requirement = {'device:queued-fixture': 1}
+        held, release = Event(), Event()
+
+        def hold_slot():
+            with HostResourceSlots(directory).acquire(requirement, {}, cancelled=Event(), timeout=10):
+                held.set()
+                release.wait(10)
+
+        holder = Thread(target=hold_slot); holder.start()
+        self.addCleanup(holder.join, 10); self.addCleanup(release.set)
+        self.assertTrue(held.wait(10))
+        Timer(1.5, release.set).start()
+        queued = replace(self.phase('queued', code='print("ran")', resources=requirement), timeout=1)
+        plan = Plan('Fixture', 'queued', {}, (queued,), str(self.root / 'workspace'))
+        result = Executor(resource_directory=directory).run(plan, self.root / 'result')
+        self.assertEqual([row['status'] for row in result['phases']], ['passed'])
+
     def test_cancelled_resource_wait_never_launches_phase_and_still_admits_cleanup(self):
         from build_manager import resources as resource_module
 

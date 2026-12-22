@@ -19,7 +19,11 @@ class HostResourceSlots:
     @contextmanager
     def acquire(self,requirements,capacities,*,cancelled,timeout,event=lambda value:None,cleanup=False,
                 cancel_before_admission=True, validate=lambda: None):
-        """Admit cleanup despite cancellation; whole-plan locks may guard that cleanup."""
+        """Admit cleanup despite cancellation; whole-plan locks may guard that cleanup.
+
+        A timeout of None waits until cancellation: a phase queued behind slots its
+        own plan or another run holds is not running, so the wait is not its budget.
+        """
         check_admission = cancel_before_admission and not cleanup
         if not requirements:
             validate()
@@ -63,9 +67,10 @@ class HostResourceSlots:
                 if reason != last_wait:
                     event(dict(type='waiting',reason=reason,resource=name,amount=amount,capacity=capacity))
                     last_wait=reason
-                if (cancelled.is_set() and not cleanup) or time.monotonic()-started>=timeout:
+                waited = time.monotonic()-started
+                if (cancelled.is_set() and not cleanup) or timeout is not None and waited >= timeout:
                     raise RuntimeError('Resource wait cancelled or timed out.') from None
-                time.sleep(min(delay, max(0, timeout-(time.monotonic()-started))))
+                time.sleep(delay if timeout is None else min(delay, max(0, timeout-waited)))
                 delay=min(delay*1.5, .5)
             except BaseException:
                 held.close();raise

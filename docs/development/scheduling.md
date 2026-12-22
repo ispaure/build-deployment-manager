@@ -5,6 +5,8 @@ Ready independent steps overlap; dependents wait for passed verified outputs.
 Device/workspace/signing/cache/build-allocation resource names must be stable
 across projects. The manager hashes these names into host-wide private locks,
 acquires resources in sorted order, and releases partial acquisitions before waiting.
+A step waits for its slots until they free up or the run is cancelled; its own
+timeout starts when it launches, so queueing on a busy host never spends it.
 One persisted host capacity prevents different processes inventing conflicting slot
 counts. Capacity changes require explicit reconciliation while idle.
 

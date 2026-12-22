@@ -320,8 +320,9 @@ class Executor:
                     phase=replace(phase,environment=dict(phase.environment,
                         BUILD_MANAGER_APPROVED_PLAN=plan.identity,BUILD_MANAGER_APPROVED_ARTIFACTS=json.dumps(artifacts),
                         BUILD_MANAGER_OPERATION_ID=rows[phase.id]['operation_id']))
+                # Queueing for shared slots is not running: phase.timeout starts at launch.
                 with resources.acquire(phase.resources, plan.capacities, cancelled=self.cancelled,
-                        timeout=phase.timeout, event=lambda value:self.event(dict(value, phase=phase.id)), cleanup=phase.always,
+                        timeout=None, event=lambda value:self.event(dict(value, phase=phase.id)), cleanup=phase.always,
                         validate=lambda: admitted_environment(phase, plan, resources.directory)):
                     phase = replace(phase, environment=admitted_environment(phase, plan, resources.directory))
                     from .evidence_cache import EvidenceCache
