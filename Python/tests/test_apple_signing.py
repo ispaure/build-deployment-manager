@@ -192,6 +192,35 @@ class RefreshTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apple_signing.save(descriptor, path, {'apple.increased_memory': 'yes'})
 
+    def test_builds_get_the_teams_stored_api_key_for_xcodebuild(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(apple_signing.authentication_key('TEAM000001', root), [])
+            key = root / 'AuthKey_ABC.p8'
+            key.write_text('not a real key')
+            folder = root / 'credentials' / 'app-store-connect' / 'TEAM000001'
+            folder.mkdir(parents=True)
+            (folder / 'testflight-auth.json').write_text(json.dumps(
+                dict(key_path=str(key), key_id='ABC', issuer_id='issuer-1')))
+            expected = ['-authenticationKeyPath', str(key), '-authenticationKeyID', 'ABC',
+                        '-authenticationKeyIssuerID', 'issuer-1']
+            self.assertEqual(apple_signing.authentication_key('TEAM000001', root), expected)
+            # One stored account serves any team name; with none matching and several, nothing.
+            self.assertEqual(apple_signing.authentication_key('OTHERTEAM1', root), expected)
+            (root / 'credentials' / 'app-store-connect' / 'Second').mkdir()
+            (root / 'credentials' / 'app-store-connect' / 'Second' / 'testflight-auth.json').write_text('{}')
+            self.assertEqual(apple_signing.authentication_key('OTHERTEAM1', root), [])
+            key.unlink()
+            self.assertEqual(apple_signing.authentication_key('TEAM000001', root), [])
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[APP_CLOUD]), \
+                mock.patch.object(apple_signing, 'connected_devices', return_value=[]), \
+                mock.patch.object(apple_signing, 'authentication_key', return_value=['-authenticationKeyID', 'K']):
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001'})
+            settings = json.loads(environment(dict(DESCRIPTOR), path)[ENVIRONMENT])
+            self.assertEqual(settings['apple.xcodebuild_authentication'], ['-authenticationKeyID', 'K'])
+
     def test_a_pinned_profile_is_never_refreshed(self):
         with TemporaryDirectory() as directory, \
                 mock.patch.object(apple_signing, 'installed_profiles', return_value=[APP_CLOUD]), \

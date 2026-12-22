@@ -29,8 +29,12 @@ Xcode would not use is reported in the status row.
 Adding a test device needs no visit to the Apple Developer site. When a
 connected iPhone or iPad is missing from the profile, or the profile lacks the
 iCloud container, `build_values` lets Xcode's automatic signing register the
-device and regenerate its own profile (`refresh`), then resolves again. That
-needs an Apple account signed in to Xcode › Settings › Accounts.
+device and regenerate its own profile (`refresh`), then resolves again. Xcode
+talks to Apple with the App Store Connect API key the Manager stores for the
+team (the TestFlight account), so nobody has to stay signed in to Xcode ›
+Settings › Accounts; an account signed in there is only the fallback. Builds
+receive the same key as `xcodebuild_authentication` (`apple.xcodebuild_authentication`
+for command projects): arguments to add next to -allowProvisioningUpdates.
 
 Current Xcode cannot see iPhones and iPads on iOS 16 and older, so it cannot
 register them. Those connected by USB (see legacy_ios) are still checked
@@ -378,6 +382,30 @@ SEED_PROJECT = """// !$*UTF8*$!
 """
 
 
+def authentication_key(team, directory=None):
+    """xcodebuild's App Store Connect key arguments for `team`, or [] when none is stored.
+
+    The key is the TestFlight account's (`credentials/app-store-connect/<team>/testflight-auth.json`);
+    with a single stored account, that one. The file holds the key's path, ID and issuer ID, never the key.
+    """
+    from .shared_resources import account_folder
+    folder = account_folder('testflight', team, directory)
+    candidates = [folder / 'testflight-auth.json'] if TEAM.fullmatch(team or '') else []
+    if not (candidates and candidates[0].is_file()):
+        candidates = sorted(folder.parent.glob('*/testflight-auth.json'))
+        if len(candidates) != 1:
+            return []
+    try:
+        auth = json.loads(candidates[0].read_text())
+        key = Path(auth['key_path']).expanduser()
+        key_id, issuer = str(auth['key_id']), str(auth['issuer_id'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    if not (key.is_file() and key_id and issuer):
+        return []
+    return ['-authenticationKeyPath', str(key), '-authenticationKeyID', key_id, '-authenticationKeyIssuerID', issuer]
+
+
 def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements=()):
     """Have Xcode register `devices` and (re)make its development profile for `bundle_id`.
 
@@ -407,14 +435,16 @@ def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements
                 result = subprocess.run(
                     ['/usr/bin/xcrun', 'xcodebuild', '-project', str(root / 'Seed.xcodeproj'), '-scheme', 'Seed',
                      '-configuration', 'Release', '-destination', destination, '-derivedDataPath', str(root / 'build'),
-                     '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', 'build'],
+                     '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', *authentication_key(team),
+                     'build'],
                     cwd=root, capture_output=True, text=True, timeout=timeout)
             except (OSError, subprocess.TimeoutExpired):
                 return 'Xcode did not finish refreshing the development profile.'
             if result.returncode:
                 output = result.stdout + result.stderr
                 if 'No Accounts' in output or 'No account' in output:
-                    return 'Sign in to Xcode › Settings › Accounts so it can refresh the development profile.'
+                    return ('Add an App Store Connect API key to the TestFlight account (or sign in to Xcode › '
+                            'Settings › Accounts) so Xcode can refresh the development profile.')
                 if 'not connected' in output or 'Unable to find a destination' in output:
                     continue  # a device that went away: the others still count
                 return 'Xcode could not refresh the development profile for ' + bundle_id + '.'
@@ -462,8 +492,10 @@ def build_values(descriptor, path):
         for udid in unregistered(resolved, legacy, installed_profiles()):
             resolved['problems'].append('Xcode cannot register device ' + udid + ' (iOS 16 or older). Add it once at '
                                         + DEVICES_PAGE + ', then build again so the profile is refreshed.')
-    return {key: resolved[key] for key in ('team', 'bundle_id', 'profile', 'icloud_container', 'entitlements',
-                                           'problems')}
+    values_out = {key: resolved[key] for key in ('team', 'bundle_id', 'profile', 'icloud_container', 'entitlements',
+                                                 'problems')}
+    values_out['xcodebuild_authentication'] = authentication_key(values['apple.team']) if values['apple.team'] else []
+    return values_out
 
 
 def main(argv=None):
