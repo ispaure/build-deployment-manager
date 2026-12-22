@@ -146,7 +146,10 @@ def deliver(args):
     build = wait_for_processed_build(api, app_id=args.app_id, number=identity['build'], version=identity['version'],
                                      platform='IOS', timeout=args.wait_minutes * 60, interval=30,
                                      progress=lambda: print('Apple is still processing the build.', flush=True))
-    internal_id = groups[1]['id'] if len(groups) > 1 else None
+    # Apple gives an internal group with access to all builds every processed build and refuses an
+    # explicit add ("Cannot add internal group to a build"), so only other internal groups are linked.
+    internal_id = (groups[1]['id'] if len(groups) > 1 and not groups[1]['attributes'].get('hasAccessToAllBuilds')
+                   else None)
     record.update(build_id=build['id'], **distribute(api, build['id'], args.group_id, notes, internal_group_id=internal_id))
     args.receipt.write_text(json.dumps(dict(record, status='delivered'), indent=2))
     attempt.unlink()

@@ -275,6 +275,28 @@ class TestFlightCommandTests(unittest.TestCase):
         self.assertEqual(list(linked.values()), [[{'type': 'builds', 'id': 'build-1'}]] * 2)
         self.assertEqual([call.args[1] for call in api.request.call_args_list if call.args[0] == 'POST'], list(linked))
 
+    def test_an_internal_group_with_every_build_is_not_linked_again(self):
+        external = {'id': 'friends', 'attributes': {'name': 'Friends', 'isInternalGroup': False}}
+        internal = {'id': 'devs', 'attributes': {'name': 'Devs', 'isInternalGroup': True, 'hasAccessToAllBuilds': True}}
+        api = mock.Mock()
+        api.list.return_value = [external, internal]
+        api.request.return_value = {'data': {'attributes': {'bundleId': 'io.example'}}}
+        args = mock.Mock(app_id='123', bundle_id='io.example', group_id='friends', internal_group='Devs',
+                         external_group='Friends', notes_file=None, wait_minutes=1)
+        with TemporaryDirectory() as folder:
+            args.receipt = Path(folder) / 'receipt.json'
+            args.auth = str(Path(folder) / 'auth.json')
+            Path(args.auth).write_text('{}')
+            with mock.patch.object(testflight, 'AppStoreConnectClient', return_value=api), \
+                 mock.patch.object(testflight, 'ipa_identity', return_value={'bundle_id': 'io.example', 'build': '7', 'version': '1.0'}), \
+                 mock.patch.object(testflight, 'builds', return_value=[]), \
+                 mock.patch.object(testflight, 'upload'), \
+                 mock.patch.object(testflight, 'wait_for_processed_build', return_value={'id': 'build-7'}), \
+                 mock.patch.object(testflight, 'distribute', return_value={'external_state': 'IN_BETA_TESTING'}) as distribute:
+                testflight.deliver(args)
+            self.assertIsNone(distribute.call_args.kwargs['internal_group_id'])
+            self.assertEqual(json.loads(args.receipt.read_text())['groups'], ['Friends', 'Devs'])
+
 
 if __name__ == '__main__':
     unittest.main()
