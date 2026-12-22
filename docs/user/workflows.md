@@ -126,7 +126,9 @@ freed space depends on the filesystem.
 project in turn. For each one it lists the project size, its rebuildable
 caches (the same caches as **Clean up caches…**), its build outputs, its run
 and test files, the total it can clean up, the space protections keep and why,
-the size after cleanup and a recommendation. Build outputs are the prepared
+the size after cleanup and a recommendation. The caches include Xcode build data in
+`~/Library/Developer/Xcode/DerivedData` left by build folders in the
+project's `tmp/` that no longer exist. Build outputs are the prepared
 builds, snapshots and working files that **Review cleanup…** could remove.
 For projects that run build commands, they also include old workspaces from
 plans that were never run, from failed or cancelled runs, and from before

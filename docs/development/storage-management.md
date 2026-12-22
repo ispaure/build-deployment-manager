@@ -151,7 +151,22 @@ look changed and be skipped. Every removal keeps the owner's identity,
 protection and lock checks. Regained space is the analyzed size of each
 previewed folder that is gone afterward, plus the bulky bytes of each evidence
 entry its owner removed. Cancellation drains the admitted removal and skips
-later projects. After the projects, `analyze_simulators` sizes each device in
+later projects.
+
+Each analysis also asks `xcode_derived_data.orphaned` for folders in Xcode's
+shared DerivedData whose `info.plist` records a `WorkspacePath` inside the
+checkout's `tmp/` that no longer exists and that have been idle for an hour.
+Native builds in disposable trees leave these behind when they do not pass
+`-derivedDataPath`, as CMake's Xcode generator and its try-compile probes do.
+No build can reuse such a folder, and no project inventory sees it. The rows
+count as rebuildable caches. `clean_project` removes them last through
+`xcode_derived_data.remove`, which rechecks the recorded workspace and keeps
+`info.plist` as ownership proof until the folder is gone. A folder without
+readable metadata, a linked folder, or one whose project is outside `tmp/` or
+still exists is never offered. Command projects also run
+`xcode_derived_data.sweep` after each run's
+[command scratch maintenance](project-integration.md#command-scratch-retention). A
+workspace that cleanup removes is offered on the next analysis. After the projects, `analyze_simulators` sizes each device in
 CoreSimulator's default set with its owner from the
 [simulator ledger](adapters.md#simulator-ownership-ledger), its dead app copies and its
 installed apps. It reads plists, folders and the process list, since

@@ -552,7 +552,7 @@ class BulkCleanupDialog(QDialog):
         builds, evidence = self.builds, self.evidence
         _set_size(item, 1, analysis.project_bytes)
         _set_size(item, self.CACHES, analysis.cache_bytes,
-                  size_text(analysis.cache_bytes) if analysis.cache_rows else '—')
+                  size_text(analysis.cache_bytes) if analysis.cache_rows or analysis.xcode_rows else '—')
         has_builds = len(analysis.output_rows) > len(analysis.cache_rows) or analysis.build_bytes
         _set_size(item, self.BUILDS, analysis.build_bytes if builds else 0,
                   (size_text(analysis.build_bytes) if builds else 'Not included') if has_builds else '—')

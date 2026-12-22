@@ -690,9 +690,18 @@ def maintain(project, directory, run, cancelled):
         raise ValueError('Foreign command workspace.')
     try:
         with workspace_lock(_plain(directory / '.command-storage.lock')):
-            return _sweep(project, directory, workspace, output, run['plan_identity'], cancelled)
+            result = _sweep(project, directory, workspace, output, run['plan_identity'], cancelled)
     except (ProtectedRun, WorkspaceBusy) as error:
         return dict(status='incomplete', reason=str(error), removed=[])
+    # Native builds in removed workspaces leave Xcode DerivedData outside the checkout.
+    from .xcode_derived_data import sweep as sweep_derived_data
+    try:
+        derived = sweep_derived_data(project.root, cancelled=cancelled)
+    except OSError as error:
+        derived = dict(removed=[], skipped=[f'Xcode build data: {error}'])
+    result['removed'].extend(derived['removed'])
+    result['skipped'].extend(dict(workspace='', reason=reason) for reason in derived['skipped'])
+    return result
 
 
 def _sweep(project, directory, workspace, output, identity, cancelled):

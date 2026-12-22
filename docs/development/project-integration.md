@@ -277,7 +277,10 @@ Python interpreter links can be unlinked. The target file retains its contents,
 permissions and modification time. A later policy can prune previously enrolled
 paths only within its current declarations. The inventory action is
 read-only. Inspect the per-run `storage-maintenance.json` for removed paths and
-protected candidates skipped during the sweep.
+protected candidates skipped during the sweep. Each sweep also removes Xcode
+DerivedData whose recorded project in this checkout's `tmp/` no longer exists
+and that has been idle for an hour. Native builds in a workspace leave this data
+in Xcode's shared cache unless they pass `-derivedDataPath`.
 
 A declared path that crosses a link resolving back inside the same workspace,
 such as `source/build -> tmp/build`, is project layout. It is never followed or

@@ -108,6 +108,7 @@ through them.
 | `storage_cleanup` | Reviewed cleanup orchestration. |
 | `bulk_cleanup` | Cache, build-output and saved-run file analysis, kept-space reasons and cleanup across every registered project; read-only simulator space by owner. |
 | `project_space` | Disk-space breakdown for one project. |
+| `xcode_derived_data` | Finds and removes Xcode DerivedData whose recorded workspace in a checkout's `tmp/` no longer exists. |
 
 ## Delivery and devices
 

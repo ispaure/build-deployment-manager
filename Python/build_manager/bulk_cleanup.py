@@ -4,7 +4,8 @@
 """Bulk cleanup of caches and build outputs across every registered project.
 
 Analysis sizes each checkout, its recommended rebuildable caches (the same
-selection as a storage window's Clean up caches…), its other eligible build
+selection as a storage window's Clean up caches…, plus Xcode DerivedData that
+its removed tmp/ build trees left in Xcode's shared cache), its other eligible build
 outputs (the files Review cleanup… could remove) and the bulky files in its saved
 runs and test results (what Remove bulky files… could remove: copied installers,
 logs and media, and idle unstructured evidence folders whole). It also totals the
@@ -41,6 +42,7 @@ class ProjectAnalysis:
     kept: tuple = ()                # ((reason label, bytes), …), largest first
     kept_rows: tuple = field(default=(), repr=False)  # ((path, owner reason, bytes), …)
     project_id: str = ''            # the descriptor's project_id, for its recorded simulators
+    xcode_rows: tuple = field(default=(), repr=False)  # orphaned Xcode DerivedData, counted as caches
 
     @property
     def build_bytes(self):
@@ -54,7 +56,8 @@ class ProjectAnalysis:
     def rows(self, builds=True, evidence=True):
         if self.error:
             return ()
-        return (self.output_rows if builds else self.cache_rows) + (self.evidence_rows if evidence else ())
+        return ((self.output_rows if builds else self.cache_rows) + self.xcode_rows
+                + (self.evidence_rows if evidence else ()))
 
     def saved(self, builds=True, evidence=True):
         if self.error:
@@ -202,9 +205,10 @@ def checkout_bytes(root, cancelled=lambda: False):
 
 
 def analyze_project(project, *, key, name, cache=None, cancelled=lambda: False,
-                    report=lambda done, total, message: None, size=checkout_bytes):
+                    report=lambda done, total, message: None, size=checkout_bytes, derived_data=None):
     """Size one project, its recommended caches and its eligible build outputs without changing anything."""
     from .storage_cleanup import recommended_caches
+    from .xcode_derived_data import orphaned as orphaned_derived_data
     from .storage_inventory import gather, storage_cache
     root = Path(project.root)
     owned = cache is None
@@ -216,11 +220,15 @@ def analyze_project(project, *, key, name, cache=None, cancelled=lambda: False,
             cache.close()
     by_key = snapshot['by_key']
     caches = top_level(recommended_caches(project, snapshot), by_key)
+    report(0, 0, 'Checking Xcode build data…')
+    xcode = orphaned_derived_data(root, cache_root=derived_data, cancelled=cancelled)
     outputs = top_level(eligible_outputs(project, snapshot), by_key)
     outputs_and_evidence = top_level(outputs + eligible_evidence(snapshot), by_key)
     evidence = [row for row in outputs_and_evidence if row['source'] == 'evidence']
     cache_bytes, cache_unknown = _sizes(caches)
     output_bytes, output_unknown = _sizes(outputs)
+    xcode_bytes = sum(row['allocated_bytes'] for row in xcode)
+    cache_bytes, output_bytes = cache_bytes + xcode_bytes, output_bytes + xcode_bytes
     evidence_bytes, evidence_unknown = _sizes(evidence, 'bulky_bytes')
     kept, kept_rows = kept_space(snapshot, outputs_and_evidence)
     outside, _ = _sizes([row for row in snapshot['rows']
@@ -232,7 +240,8 @@ def analyze_project(project, *, key, name, cache=None, cancelled=lambda: False,
     return ProjectAnalysis(key, name, str(root), checkout + outside, cache_bytes, output_bytes,
                            tuple(caches), tuple(outputs), cache_unknown, output_unknown,
                            evidence_bytes=evidence_bytes, evidence_rows=tuple(evidence),
-                           evidence_unknown=evidence_unknown, kept=kept, kept_rows=kept_rows)
+                           evidence_unknown=evidence_unknown, kept=kept, kept_rows=kept_rows,
+                           xcode_rows=tuple(xcode))
 
 
 def analyze_all(registry, *, open_project=None, cancelled=lambda: False,
@@ -344,6 +353,14 @@ def clean_project(project, analysis, *, builds=True, evidence=True, cache=None, 
     if files and not result['cancelled'] and not cancelled():
         _clean_selection(project, files, 'outputs' if builds else 'caches', cache=cache,
                          cancelled=cancelled, report=report, result=result)
+    if analysis.xcode_rows and not result['cancelled'] and not cancelled():
+        from .xcode_derived_data import remove as remove_derived_data
+        report(0, 0, 'Removing orphaned Xcode build data…')
+        outcome = remove_derived_data(analysis.xcode_rows, cancelled=cancelled)
+        removed = set(outcome['removed'])
+        result['removed'].extend(outcome['removed'])
+        result['skipped'].extend(outcome['skipped'])
+        result['regained'] += sum(row['allocated_bytes'] for row in analysis.xcode_rows if row['path'] in removed)
     return result
 
 

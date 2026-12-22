@@ -45,6 +45,12 @@ class BulkCleanupTests(unittest.TestCase):
                       return_value=self.root / 'storage-index.sqlite3')
         index.start()
         self.addCleanup(index.stop)
+        # Never read this Mac's own Xcode cache; tests that need one make it.
+        self.derived = self.root / 'DerivedData'
+        self.derived.mkdir()
+        derived = patch('build_manager.xcode_derived_data.default_root', return_value=self.derived)
+        derived.start()
+        self.addCleanup(derived.stop)
 
     def project(self, name, caches=(), builds=()):
         folder = self.root / name
@@ -74,6 +80,29 @@ class BulkCleanupTests(unittest.TestCase):
         self.assertEqual(analysis.unknown(), 0)
         self.assertTrue((project.root / 'caches/compile').is_dir(), 'Analysis must not remove anything')
         self.assertEqual(project.calls, [])
+
+    def test_orphaned_xcode_build_data_counts_as_caches_and_is_removed(self):
+        import plistlib
+        project = self.project('one')
+        gone = project.root / 'tmp/build-manager/runs/prepared-0/work/App.xcodeproj'
+        folder = self.derived / 'App-abc'
+        folder.mkdir()
+        (folder / 'info.plist').write_bytes(plistlib.dumps(dict(WorkspacePath=str(gone))))
+        (folder / 'Build').mkdir()
+        (folder / 'Build/blob').write_bytes(b'x' * 64 * 1024)
+        old = os.stat(folder).st_mtime - 7200
+        os.utime(folder, (old, old))
+        analysis = analyze_project(project, key='one', name='One')
+        self.assertEqual([row['path'] for row in analysis.xcode_rows], [str(folder)])
+        self.assertGreaterEqual(analysis.cache_bytes, 64 * 1024)
+        self.assertEqual(analysis.build_bytes, 0)
+        self.assertTrue(analysis.cleanable(builds=False, evidence=False))
+        self.assertTrue(folder.is_dir(), 'Analysis must not remove anything')
+        results = clean_all(Registrations(dict(one=project)), [analysis], builds=False,
+                            open_project=Registrations(dict(one=project)).open)
+        self.assertFalse(folder.exists())
+        self.assertIn(str(folder), results['one']['removed'])
+        self.assertGreaterEqual(results['one']['regained'], 64 * 1024)
 
     def test_pinned_build_output_is_not_offered(self):
         project = self.project('one', builds=('package', 'release'))
