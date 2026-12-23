@@ -8,23 +8,23 @@ the corresponding PowerShell file commands.
 
 ## Prepare a disposable project
 
-The fixture in `Python/tests/fixtures/testing_project/` includes a
+The fixture in `tests/fixtures/testing_project/` includes a
 `build-project.json` descriptor, a `build-tests.json` manifest, a bridge and
 one test file. Copy it into a fresh ignored evidence directory. A private
 `.pth` file lets this disposable interpreter import the reviewed Manager
-and its pinned commonUtils from the explicit `Python/` source root.
+and its pinned commonUtils from the Manager's `src/` and `vendor/` folders.
 
 ```sh
 mkdir -p tmp/scratch/onboarding
-cp -R Python/tests/fixtures/testing_project tmp/scratch/onboarding/project
+cp -R tests/fixtures/testing_project tmp/scratch/onboarding/project
 .venv/bin/python -m venv --without-pip tmp/scratch/onboarding/project/.venv
 tmp/scratch/onboarding/project/.venv/bin/python -c '
 import site
 from pathlib import Path
 
 site_dir = Path(site.getsitepackages()[-1])
-source_root = Path("Python").resolve()
-(site_dir / "reviewed-manager.pth").write_text(str(source_root) + "\n", encoding="utf-8")
+manager = Path(".").resolve()
+(site_dir / "reviewed-manager.pth").write_text(f"{manager / "src"}\n{manager / "vendor"}\n", encoding="utf-8")
 '
 (cd tmp/scratch/onboarding/project && .venv/bin/python -m unittest discover -s tests -v)
 ```

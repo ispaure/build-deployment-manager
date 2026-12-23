@@ -13,7 +13,7 @@ You need Git, Python 3.12.2 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 git submodule update --init --recursive
-UV_PROJECT_ENVIRONMENT="$PWD/.venv" uv sync --project Python --locked --python 3.12.2
+uv sync --locked --python 3.12.2
 .venv/bin/python -m build_manager.cli --help
 ```
 
@@ -36,9 +36,9 @@ The [documentation wiki](docs/docs.md) is also available from **?** in the app.
 
 | Path | Contents |
 | --- | --- |
-| `Python/build_manager/` | The Manager package; see the [module map](docs/development/module-map.md). |
-| `Python/tests/` | Contract tests, run with `.venv/bin/python -m build_manager.contracts`. |
-| `Python/commonUtils/` | Pinned shared-library submodule. |
+| `src/build_manager/` | The Manager package; see the [module map](docs/development/module-map.md). |
+| `tests/` | Contract tests, run with `.venv/bin/python -m build_manager.contracts`. |
+| `vendor/commonUtils/` | Pinned shared-library submodule. |
 | `docs/` | User and developer documentation. |
 | `Scripts/` | Root scripts kept at stable paths for outside callers. |
 | `LaunchBuildManager_*` | Desktop launchers for each system. |

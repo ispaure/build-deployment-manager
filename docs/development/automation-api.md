@@ -4,7 +4,7 @@
 [CLI](../user/cli.md) provides the subprocess interface with `cli_schema=1`.
 Both delegate to existing adapters, Plan/Phase contracts, Executor and recovery
 mechanisms. No Qt or project modules are imported into the manager process.
-Standalone package startup binds its checkout-local `Python/` source root so
+Standalone package startup binds its checkout-local `vendor/` folder so
 editable console entry points find the pinned commonUtils from any working
 directory. Adapter processes explicitly select `BUILD_MANAGER_DEPENDENCIES=project`
 and supply their own source root before importing the manager, preserving the
@@ -209,7 +209,7 @@ Every project's runs and the GUI use the same Manager checkout, so edits there
 while a run waits change its engine identity. A checkout's identity lists each
 uncommitted path with its digest (`changes`, up to 500 paths). When only paths
 that no run imports or executes differ (`identity.used_by_runs` false:
-`docs/`, `Python/tests/`, `tmp/`, `.github/`, `.claude/`, Markdown and reST),
+`docs/`, `tests/`, `tmp/`, `.github/`, `.claude/`, Markdown and reST),
 the resume continues without review and records the transition with
 `unused_changes` and no review identity. A different commit, API version or
 edit to any other path still needs the reviewed pair. Identities without

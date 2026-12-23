@@ -9,7 +9,7 @@ installs project dependencies or decides release eligibility.
 
 ## Layout and suite identity
 
-Manager contracts live in `Python/tests/` and run from the repository root with
+Manager contracts live in `tests/` and run from the repository root with
 `.venv/bin/python -m build_manager.contracts`. Logistics application tests also
 live in `Python/tests/`; its build-tooling tests remain with their owning tooling.
 

@@ -9,10 +9,10 @@ intact.
 1. Lint with the pinned tool. It runs without adding anything to the locked environment.
 
    ```sh
-   cd Python && uvx ruff@0.14.0 check build_manager tests
+   uvx ruff@0.14.0 check src tests
    ```
 
-   The rules live in `Python/pyproject.toml`. They cover correctness
+   The rules live in `pyproject.toml`. They cover correctness
    (unused names, loop closures, undefined names) rather than formatting.
 
 2. Run the contract modules that own the change, then the full suite. See [validation](validation.md) for which modules to start with.
@@ -32,15 +32,15 @@ intact.
 
 ## Bump the commonUtils pin
 
-`Python/commonUtils` is a submodule pinned to an exact commit. Shared APIs
+`vendor/commonUtils` is a submodule pinned to an exact commit. Shared APIs
 change in commonUtils first, then the Manager moves its pin.
 
 1. Commit and push the change in the commonUtils repository.
 2. In this checkout, move the submodule to that commit.
 
    ```sh
-   git -C Python/commonUtils fetch
-   git -C Python/commonUtils checkout COMMIT
+   git -C vendor/commonUtils fetch
+   git -C vendor/commonUtils checkout COMMIT
    ```
 
 3. Run the full contract suite against the new pin.

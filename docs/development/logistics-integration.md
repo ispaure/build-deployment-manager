@@ -26,7 +26,7 @@ preparation, execution and continuation.
 ## Follow the owning code
 
 Logistics files below are relative to the selected Logistics checkout.
-Manager modules live under `Python/build_manager/` in this checkout.
+Manager modules live under `src/build_manager/` in this checkout.
 
 | Question | Logistics owner | Manager owner |
 | --- | --- | --- |

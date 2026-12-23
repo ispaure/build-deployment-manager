@@ -6,8 +6,8 @@
 | Project | Descriptor and adapter, interpreter, source snapshots, suites, commands, release gates, package and recipient policy, and storage ownership. |
 | commonUtils | Shared APIs for atomic writes, locking, bounded I/O, process helpers and reusable widgets. |
 
-`Python/` is a source root. Use `import build_manager`. Standalone Manager
-processes bind to the pinned real `Python/commonUtils` submodule. The bridge
+`src/` is a source root. Use `import build_manager`. Standalone Manager
+processes bind to the pinned real `vendor/commonUtils` submodule. The bridge
 explicitly sets `BUILD_MANAGER_DEPENDENCIES=project` for project processes
 and clears inherited Python path overrides. The project controls its own
 imports and pin. Keep headless modules free of Qt and project imports.

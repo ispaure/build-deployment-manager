@@ -1,8 +1,8 @@
 # Develop Build Deployment Manager
 
 Install the Manager's locked environment from a Git checkout using [setup](../user/setup.md).
-Keep `Python/` as a source root and import `build_manager` directly. Use the real
-pinned `Python/commonUtils` submodule. A project's adapter runs in that project's
+Keep `src/` as a source root and import `build_manager` directly. Use the real
+pinned `vendor/commonUtils` submodule. A project's adapter runs in that project's
 interpreter, with its own dependencies.
 
 ## Follow the code that owns the change

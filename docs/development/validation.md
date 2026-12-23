@@ -8,10 +8,10 @@ Qt dependencies.
 ## Lint the change
 
 ```sh
-cd Python && uvx ruff@0.14.0 check build_manager tests
+uvx ruff@0.14.0 check src tests
 ```
 
-The pinned rules in `Python/pyproject.toml` cover correctness, such as unused
+The pinned rules in `pyproject.toml` cover correctness, such as unused
 imports and late-binding loop closures, not formatting. Lint is a quick
 first pass; it never replaces the contracts below.
 
@@ -22,7 +22,7 @@ first pass; it never replaces the contracts below.
 ```
 
 On Windows use `.venv\Scripts\python.exe`. The runner discovers `test*.py`
-under `Python/tests` and starts each module in a separate interpreter.
+under `tests/` and starts each module in a separate interpreter.
 Name modules to run only those, with or without `.py`; an unknown name is an
 error. `--jobs N` runs up to N module interpreters at once and prints each
 module's output as one block when it finishes. A final line reports the
@@ -33,7 +33,7 @@ elapsed time and every failed module.
 .venv/bin/python -m build_manager.contracts --jobs 8
 ```
  It
-puts the checkout's `Python/` on the child import path and propagates failed
+puts the checkout's `src/` and `vendor/` on the child import path and propagates failed
 or abnormal child exits. GUI fixtures use offscreen Qt by default. Explicit
 Qt platform choices are supported. Windows offscreen runs use system fonts
 when a font directory is available and no override was supplied.
@@ -41,7 +41,7 @@ when a font directory is available and no override was supplied.
 To run a single test module directly, use unittest discovery with its exact filename.
 
 ```sh
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s Python/tests -p test_documentation_ui.py -v
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -p test_documentation_ui.py -v
 ```
 
 Set `QT_QPA_PLATFORM` through the shell's environment syntax on Windows.
@@ -50,7 +50,7 @@ checks navigation to both guides. For documentation edits, also verify all
 pages begin with an H1, the landing pages link every child, and local file
 links, heading links and examples resolve.
 
-| Change | Start with these modules in `Python/tests/` |
+| Change | Start with these modules in `tests/` |
 | --- | --- |
 | Registry, interpreter or settings | `test_registry.py`, `test_bridge_process.py`, `test_configuration_files.py`, `test_project_settings_ui.py`, `test_project_tooling.py` |
 | Preparation, review or workspace UI | `test_preparation_lifecycle_ui.py`, `test_review_workspace_ui.py`, `test_guided_ui.py`, `test_history_navigation_ui.py`, `test_grouped_workflow.py` |

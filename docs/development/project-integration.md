@@ -506,7 +506,10 @@ def load():
         if checkout is None:
             raise SystemExit('Run this from inside the project checkout, or set BUILD_MANAGER_HOME.')
         home = checkout.parent / 'build-deployment-manager'
-    source = Path(home) / 'Python'
+    # src/ is the Manager's layout; Python/ is where checkouts before it kept the package.
+    source = next((Path(home) / name for name in ('src', 'Python')
+                   if (Path(home) / name / 'build_manager' / 'buildkit' / '__init__.py').is_file()),
+                  Path(home) / 'src')
     if not (source / 'build_manager' / 'buildkit' / '__init__.py').is_file():
         raise SystemExit(f'The Manager build helpers are missing at {source}. Clone '
                          'build-deployment-manager beside this checkout, or set BUILD_MANAGER_HOME.')

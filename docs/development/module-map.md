@@ -1,6 +1,6 @@
 # Module map
 
-Every module in `Python/build_manager/`, grouped by responsibility. Each
+Every module in `src/build_manager/`, grouped by responsibility. Each
 module's docstring is the authoritative one-line summary; this page is the
 index. `test_module_map.py` fails when a module is added without a row here.
 

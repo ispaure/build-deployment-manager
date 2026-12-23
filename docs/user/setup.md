@@ -13,17 +13,10 @@ interpreter and toolchain in its own environment.
    git submodule update --init --recursive
    ```
 
-2. Install into the checkout's root `.venv`. Use the following environment assignment on macOS or Linux.
+2. Install into the checkout's root `.venv`, from the checkout's root on any system.
 
    ```sh
-   UV_PROJECT_ENVIRONMENT="$PWD/.venv" uv sync --project Python --locked --python 3.12.2
-   ```
-
-   Set the environment variable separately in Windows PowerShell.
-
-   ```powershell
-   $env:UV_PROJECT_ENVIRONMENT = "$PWD/.venv"
-   uv sync --project Python --locked --python 3.12.2
+   uv sync --locked --python 3.12.2
    ```
 
 3. Check the installed CLI. On Windows replace `.venv/bin/python` with `.venv\Scripts\python.exe`. Expect a list of commands.
@@ -67,7 +60,7 @@ without this feature, follow its own setup guide.
 
 | Problem | Check |
 | --- | --- |
-| Missing commonUtils or launcher | Initialize the recorded submodule under `Python/commonUtils`. |
+| Missing commonUtils or launcher | Initialize the recorded submodule under `vendor/commonUtils`. |
 | CLI import fails | Use the installed `.venv` from this checkout and rerun locked setup if needed. |
 | Project interpreter is missing | Use the checkout's own setup or supported tooling repair. |
 | Selected backend is unavailable | Check the [host capabilities](hosts.md) and the project's reported prerequisites. |

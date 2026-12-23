@@ -34,7 +34,7 @@ No new directory layout is imposed on established shared libraries.
 {
   "schema": 1,
   "suites": [
-    {"id": "shared", "owner": "Python/commonUtils", "directory": "tests",
+    {"id": "shared", "owner": "vendor/commonUtils", "directory": "tests",
      "interpreter": "desktop"},
     {"id": "project", "groups": ["validation"], "after": ["shared"]}
   ]
@@ -68,7 +68,7 @@ No shell command is evaluated. For example an existing isolated project runner:
 from build_manager.test_manifest import build_test_phases
 checks = build_test_phases(snapshot, 'validation', {'project': project_python,
     'desktop': desktop_python},
-    ('Python/tests/run_regressions.py', '{directory}', '--isolate-modules'),
+    ('tests/run_regressions.py', '{directory}', '--isolate-modules'),
     environment=environment)
 ```
 
@@ -169,7 +169,7 @@ exactly as before, and adapters that build their own Test plans keep working.
 | `expected_skips` | With `skipped_tests: fail`, regular expressions for skip messages that are expected under the Manager, such as tests that need a Git checkout (captures never are one) or a private game copy. A skipped case whose message matches one does not fail the step; any other skip still does. A case without a message is matched by `classname.name`. |
 
 `@manager` is the Manager's own interpreter. Phases on it get the running
-Manager's `Python/` source root as `PYTHONPATH`, so contract suites test the
+Manager's `src/` source root as `PYTHONPATH`, so contract suites test the
 Manager that runs them. A frozen Manager has no interpreter to offer, and
 planning such a suite fails with an explanation. Other route phases run with
 `PYTHONPATH` and `PYTHONHOME` cleared. `{source}`, `{project}` and
