@@ -108,7 +108,13 @@ checks it, and writes the facts it checked as JSON:
 `mac_guest build` is the lower-level step behind it. It builds any xcodebuild arguments
 in the guest and returns one product from the derived data.
 
-Only declared ordinary source files/directories are copied. Links, traversal,
+Only declared ordinary source files/directories are copied. In a Git checkout,
+files Git ignores inside them are skipped, so a hand-run build left in a listed
+folder never enters a capture. Set `"include_ignored": true` in `commands` for a
+project that really needs ignored inputs; `check-project` then warns when that
+copies 50 MB or more, and it always lists ignored content under
+`commands.source` in `ignored_under_source`. Ignored files inside submodules
+are still copied. Links, traversal,
 `.git`, `.venv`, `__pycache__` and `test-results` inside those inputs are rejected.
 Do not select the entire repository with `.`. Captured bytes are hashed and later
 working-tree edits do not change the copy. Command changes enter source identity.
@@ -238,6 +244,11 @@ trees and a third whose tests create a disposable work directory.
   }
 }
 ```
+
+Generated folder names may start with a dot, such as Gradle's `source/android/.gradle`
+or CMake's `source/android/app/.cxx`, but never reach into `.git`. A capture
+that already contains any operation's generated path is refused with the paths
+it found, since that scratch would otherwise be copied into every workspace.
 
 Use the exact names from `commands.operations`. Each path starts at the
 prepared workspace, where `source/` contains captured inputs and `artifacts/`

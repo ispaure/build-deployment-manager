@@ -23,7 +23,8 @@ from .retention import allocated_bytes, beyond_keep, linked, nested_clone_reason
 from .test_storage import BULKY_SUFFIXES
 
 WORKSPACE = re.compile(r'prepared-[a-f0-9]{32}')
-COMPONENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_. -]*')
+# Dot folders (Gradle's .gradle, CMake's .cxx) are allowed; '.', '..' and .git never are.
+COMPONENT = re.compile(r'[A-Za-z0-9_.][A-Za-z0-9_. -]*')
 GROUP = 'Command scratch'
 
 
@@ -56,8 +57,12 @@ def validate_policy(policy, operations):
                 raise ValueError('Generated paths must be relative directory names.')
             parts = pattern.split('/')
             leaf = parts[-1].removesuffix('*')
+            if any(p.casefold() == '.git' for p in parts):
+                raise ValueError(f'Generated path {pattern} reaches into .git, which is never generated scratch.')
             if not all(COMPONENT.fullmatch(p) and not p.endswith((' ', '.')) for p in [*parts[:-1], leaf]):
-                raise ValueError('Use literal workspace directories with at most a final name prefix and *.')
+                raise ValueError(f'Unsupported generated path {pattern}. Use literal workspace directories with at '
+                                 'most a final name prefix and *; names may start with a dot, but cannot be '
+                                 '"." or "..", end with a dot or space, or hold other punctuation.')
             if (parts[0].casefold() == 'artifacts' or len(parts) == 1 and
                     any(_matches(name, pattern.casefold()) for name in ('source', 'artifacts'))):
                 raise ValueError('Captured source and artifact roots are protected.')
@@ -164,8 +169,18 @@ def _identity(plan, workspace):
 
 
 def check_fresh_scope(workspace, policy, operation):
-    if _targets(workspace, policy['generated'].get(operation, [])):
-        raise ValueError('Declared generated directory already exists in captured source.')
+    """Refuse a capture that already holds generated scratch of any operation.
+
+    Every operation's declarations count: an iOS capture that copied a stale Android build
+    tree holds that scratch too, and it would be copied into every later workspace.
+    """
+    patterns = list(dict.fromkeys([*policy['generated'].get(operation, []),
+                                   *(pattern for rows in policy['generated'].values() for pattern in rows)]))
+    found = _targets(workspace, patterns)
+    if found:
+        raise ValueError('Declared generated directory already exists in captured source: '
+                         + ', '.join(sorted(found)) + '. Remove it from the checkout, or let Git ignore it, '
+                         'which the capture then skips.')
 
 
 def record_preparation(project, plan):

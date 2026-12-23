@@ -256,6 +256,43 @@ class CommandProjectTests(unittest.TestCase):
             with redirect_stdout(StringIO()):
                 self.assertEqual(main(['--registry', str(self.registry.directory), 'check-project', *argv]), code, argv)
 
+    def test_capture_skips_git_ignored_files_unless_asked_and_refuses_generated_scratch(self):
+        path = self.create()
+        (self.root / 'android/app/src').mkdir(parents=True)
+        (self.root / 'android/app/src/Main.java').write_text('class Main {}')
+        for name in ('android/app/build/outputs/app.apk', 'android/app/.cxx/cache.bin', 'android/local.log'):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(b'stale build')
+        (self.root / '.gitignore').write_text('build/\n.cxx/\n*.log\n')
+        data = json.loads(path.read_text())
+        data['commands']['source'] = ['android']
+        data['commands']['operations']['iOS'] = [dict(id='ios', effect='build', argv=[sys.executable, '-c', 'pass'],
+                                                      artifacts=['app.zip'])]
+        data['commands']['operations']['Android'] = [dict(id='apk', effect='build', argv=[sys.executable, '-c', 'pass'],
+                                                          artifacts=['app.apk'])]
+        data['command_storage'] = dict(generated={'Android': ['source/android/app/build', 'source/android/app/.cxx']})
+        path.write_text(json.dumps(data))
+        for argv in (['init', '-q'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                                                   'commit', '-qm', 'fixture']):
+            subprocess.run(['git', *argv], cwd=self.root, check=True, capture_output=True)
+        bridge = self.bridge()
+        plan = bridge.make_plan('iOS', 'host', 'Local')
+        self.assertEqual(sorted(plan.source['files_sha256']), ['android/app/src/Main.java'])
+        report = probe_adapter(self.registry, prepare_plan_matrix=False)
+        self.assertEqual({row['path'] for row in report['ignored_under_source']['paths']},
+                         {'android/app/build', 'android/app/.cxx', 'android/local.log'})
+        self.assertFalse(report['ignored_under_source']['captured'])
+        # Opting in copies ignored files; another operation's generated scratch then refuses the capture.
+        data['commands']['include_ignored'] = True
+        path.write_text(json.dumps(data))
+        bridge = self.bridge()
+        with self.assertRaisesRegex(ValueError, 'source/android/app/.cxx, source/android/app/build'):
+            bridge.make_plan('iOS', 'host', 'Local')
+        data['command_storage'] = dict(generated={'Android': ['source/.git/x']})
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'reaches into .git'):
+            read_project_descriptor(self.root)
+
     def test_an_optional_operation_missing_its_executable_leaves_the_project_ready(self):
         path = self.create()
         data = json.loads(path.read_text())

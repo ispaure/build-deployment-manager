@@ -4,6 +4,7 @@
 """Declarative local commands; source membership and commands remain project policy."""
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import shutil
 import sys
@@ -30,8 +31,11 @@ def normalize(descriptor):
         raise ValueError('Declare a nonempty project name and ID.')
     relative(descriptor.get('results', 'test-results/build-manager'))
     spec = descriptor['commands']
-    if not isinstance(spec, dict) or not {'source', 'operations'} <= set(spec) <= {'source', 'operations', 'excluded'}:
-        raise ValueError('Commands require source and operations, with an optional excluded list.')
+    if not isinstance(spec, dict) or not {'source', 'operations'} <= set(spec) <= {'source', 'operations', 'excluded',
+                                                                                 'include_ignored'}:
+        raise ValueError('Commands require source and operations, with optional excluded and include_ignored.')
+    if type(spec.get('include_ignored', False)) is not bool:
+        raise ValueError('commands.include_ignored must be true or false.')
     if not isinstance(spec['source'], list):
         raise ValueError('Command source must be an explicit list of files/directories.')
     excluded = spec.get('excluded', [])
@@ -154,15 +158,96 @@ def source_coverage(root, descriptor):
     return dict(tracked=len(tracked), uncovered_count=len(uncovered), uncovered=uncovered[:200])
 
 
-def inventory(root, names, *, public_only=True):
-    """Reject links and escapes before creating a workspace, including linked parents."""
+def ignored_paths(root):
+    """Untracked paths Git ignores in this checkout (folders whole), or None outside a work tree.
+
+    A hand-run build left inside a listed folder is ignored by Git but would otherwise be copied
+    into every capture. Ignored files inside submodules are not listed.
+    """
+    import subprocess
+    try:
+        found = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--others', '--ignored',
+                                '--exclude-standard', '--directory'], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if found.returncode != 0:
+        return None
+    return {name.rstrip('/') for name in found.stdout.decode('utf-8', 'surrogateescape').split('\0') if name}
+
+
+def skips_ignored(root, include_ignored=False):
+    """A predicate for ``inventory``'s ``skip``: True for a Git-ignored path, unless ignored files are wanted."""
+    ignored = None if include_ignored else ignored_paths(root)
+    if not ignored:
+        return None
+    def skip(name):
+        parts = name.split('/')
+        return any('/'.join(parts[:index]) in ignored for index in range(1, len(parts) + 1))
+    return skip
+
+
+def _candidates(path, root, skip):
+    yield path
+    if not path.is_dir() or path.is_symlink():
+        return
+    if skip is None:
+        yield from path.rglob('*')
+        return
+    for folder, directories, names in os.walk(path):
+        kept = []
+        for name in directories:
+            item = Path(folder) / name
+            if skip(item.relative_to(root).as_posix()):
+                continue
+            kept.append(name)
+            yield item
+        directories[:] = kept  # Never walk into an ignored folder.
+        for name in names:
+            item = Path(folder) / name
+            if not skip(item.relative_to(root).as_posix()):
+                yield item
+
+
+LARGE_IGNORED_BYTES = 50 * 1024 * 1024
+
+
+def ignored_under_source(root, descriptor):
+    """Git-ignored folders and files inside commands.source, largest first, with their sizes."""
+    ignored = ignored_paths(root)
+    if not ignored:
+        return []
+    source = [name.rstrip('/') for name in descriptor['commands']['source']]
+    rows = []
+    for name in sorted(ignored):
+        if not any(name == entry or name.startswith(entry + '/') for entry in source):
+            continue
+        path, size = Path(root) / name, 0
+        if path.is_file() and not path.is_symlink():
+            size = path.stat().st_size
+        elif path.is_dir() and not path.is_symlink():
+            for folder, _, files in os.walk(path):
+                for file in files:
+                    try:
+                        size += os.lstat(os.path.join(folder, file)).st_size
+                    except OSError:
+                        pass
+        rows.append(dict(path=name, bytes=size))
+    return sorted(rows, key=lambda row: -row['bytes'])
+
+
+def inventory(root, names, *, public_only=True, skip=None):
+    """Reject links and escapes before creating a workspace, including linked parents.
+
+    ``skip(relative_path)`` leaves out paths, such as Git-ignored ones, before any check.
+    """
     root = Path(root).resolve()
     files = {}
     for name in names:
         relative(name)
         path = root / name
-        candidates = [path, *path.rglob('*')] if path.is_dir() and not path.is_symlink() else [path]
-        for item in candidates:
+        if skip is not None and skip(name.rstrip('/')):
+            continue
+        for item in _candidates(path, root, skip):
             if any(p.is_symlink() for p in (item, *item.parents) if p != root and root in p.parents):
                 raise ValueError('Source cannot contain symbolic links: ' + str(item))
             if not item.resolve().is_relative_to(root):
@@ -198,7 +283,8 @@ def copy_snapshot(root, files, snapshot, cancelled=lambda: False):
 def prepare_workspace(root, descriptor, output_root, cancelled=lambda: False):
     """Capture the declared source into a fresh workspace; return its paths, identity and settings."""
     root = Path(root).resolve()
-    files = inventory(root, descriptor['commands']['source'])
+    files = inventory(root, descriptor['commands']['source'],
+                      skip=skips_ignored(root, descriptor['commands'].get('include_ignored', False)))
     from .test_storage import layout_roots, prepare_writer
     if output_root is None:
         output_root, = layout_roots(root, descriptor, None)

@@ -159,10 +159,18 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=None):
             optional['undefined_names'] = names
             warnings.append('Step scripts read undefined names, which fail when reached: '
                             + '; '.join(f'{operation}: ' + ', '.join(rows) for operation, rows in names.items()))
-        from .command_project import source_coverage
+        from .command_project import LARGE_IGNORED_BYTES, ignored_under_source, source_coverage
         coverage = source_coverage(bridge.root, bridge.descriptor)
         if coverage is not None:
             optional['source_coverage'] = coverage
+            ignored = ignored_under_source(bridge.root, bridge.descriptor)
+            if ignored:
+                total = sum(row['bytes'] for row in ignored)
+                included = bridge.descriptor['commands'].get('include_ignored', False)
+                optional['ignored_under_source'] = dict(captured=included, bytes=total, paths=ignored[:20])
+                if included and total >= LARGE_IGNORED_BYTES:
+                    warnings.append(f'commands.include_ignored copies {total / 1048576:.0f} MB of Git-ignored files '
+                                    'into every capture, the largest: ' + ', '.join(row['path'] for row in ignored[:5]))
             if coverage['uncovered']:
                 shown = coverage['uncovered'][:10]
                 warnings.append(f"{coverage['uncovered_count']} tracked file(s) are neither captured by "

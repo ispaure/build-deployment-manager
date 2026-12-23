@@ -26,7 +26,8 @@ from .models import Plan
 KEY = 'test_route'
 MANAGER = '@manager'
 FIELDS = {'group', 'runner', 'report_args', 'interpreters', 'environment', 'inventory',
-          'source', 'platforms', 'operation', 'before', 'journeys', 'max_workers', 'skipped_tests', 'expected_skips'}
+          'source', 'platforms', 'operation', 'before', 'journeys', 'max_workers', 'skipped_tests', 'expected_skips',
+          'include_ignored'}
 INVENTORY_LIMIT = 16 * 1024 * 1024
 MANAGER_SOURCE = Path(__file__).resolve().parents[1]
 
@@ -137,13 +138,16 @@ def validate(descriptor, capabilities, *, command_operations=None):
         validate_expected_skips(expected, skipped)
     except ValueError as error:
         raise ValueError('test_route.expected_skips: ' + str(error)) from None
+    if type(route.get('include_ignored', False)) is not bool:
+        raise ValueError('test_route.include_ignored must be true or false.')
     journeys = route.get('journeys', False)
     if type(journeys) is not bool or journeys and (command_operations is not None or not descriptor.get('journey')):
         raise ValueError('test_route.journeys needs a declared journey capability and must be true or false.')
     return dict(group=route['group'], runner=runner, report_args=report, interpreters=normalized,
                 environment=dict(environment), inventory=inventory, source=source, platforms=list(platforms),
                 operation=operation, before=list(before), journeys=journeys, max_workers=max_workers,
-                skipped_tests=skipped, expected_skips=list(expected))
+                skipped_tests=skipped, expected_skips=list(expected),
+                include_ignored=route.get('include_ignored', False))
 
 
 def route_of(descriptor):
@@ -304,11 +308,12 @@ def phases(descriptor, root, source, reports, *, suite=None, cancelled=lambda: F
 GENERATED = {'.git', '.venv', 'test-results', '__pycache__', '.DS_Store'}
 
 
-def _capture(root, names, snapshot, cancelled):
+def _capture(root, names, snapshot, cancelled, include_ignored=False):
     # Local test runs leave bytecode caches and results beside test source; they are
     # never test inputs, so the route skips them instead of refusing the capture.
-    from .command_project import copy_snapshot, inventory
-    files = {name: path for name, path in inventory(root, names, public_only=False).items()
+    from .command_project import copy_snapshot, inventory, skips_ignored
+    skip = skips_ignored(root, include_ignored)
+    files = {name: path for name, path in inventory(root, names, public_only=False, skip=skip).items()
              if not GENERATED.intersection(PurePosixPath(name).parts)}
     return copy_snapshot(root, files, snapshot, cancelled)
 
@@ -339,7 +344,9 @@ def test_plan(project, operation, target, backend, values, cancelled=lambda: Fal
     snapshot = workspace / 'source'
     snapshot.mkdir(parents=True)
     try:
-        hashes = _capture(project.root, _source_names(descriptor), snapshot, cancelled)
+        hashes = _capture(project.root, _source_names(descriptor), snapshot, cancelled,
+                          include_ignored=route.get('include_ignored', False)
+                          or (descriptor.get('commands') or {}).get('include_ignored', False))
         if 'command_storage' in descriptor:
             from .command_storage import check_fresh_scope
             check_fresh_scope(workspace, descriptor['command_storage'], operation)
@@ -376,7 +383,9 @@ def with_gates(project, plan, cancelled=lambda: False):
         else:
             snapshot = directory / 'source'
             snapshot.mkdir()
-            captured = _capture(project.root, _source_names(descriptor), snapshot, cancelled)
+            captured = _capture(project.root, _source_names(descriptor), snapshot, cancelled,
+                                include_ignored=route.get('include_ignored', False)
+                                or (descriptor.get('commands') or {}).get('include_ignored', False))
         checks = phases(descriptor, project.root, snapshot, directory / 'reports', cancelled=cancelled)
         names = {phase.id for phase in checks}
         clashes = sorted(names & {phase.id for phase in plan.phases})
