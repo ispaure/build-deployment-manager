@@ -364,6 +364,8 @@ class ProjectBridge:
             identity['moved_submodules'] = moved
         if self.descriptor.get('host_tools'):
             identity['host_tools'] = list(self.descriptor['host_tools'])
+        if self.descriptor.get('priority'):
+            identity['priority'] = self.descriptor['priority']
         from .scheduler import classify
         plan, sources = classify(plan, self.descriptor.get('work_classes'))
         if sources:
@@ -430,6 +432,8 @@ class ProjectBridge:
             identity['moved_submodules'] = moved
         if self.descriptor.get('host_tools'):
             identity['host_tools'] = list(self.descriptor['host_tools'])
+        if self.descriptor.get('priority'):
+            identity['priority'] = self.descriptor['priority']
         from .scheduler import classify
         plan, sources = classify(plan, self.descriptor.get('work_classes'))
         if sources:

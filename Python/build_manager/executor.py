@@ -297,6 +297,8 @@ class Executor:
         self.project = plan.project
         # Managed tools the project declares; each step installs any missing at its pin first.
         self.host_tools = tuple(plan.adapter.get('host_tools') or ())
+        # The project's place in the host-wide line for work classes (see work_queue).
+        self.priority = plan.adapter.get('priority') or None
         if not resume and not retry_failed:
             raise ValueError('Retaining failed phases requires resuming an existing run.')
         requires_confirmation = plan.effect in EXTERNAL or plan.settings.get('authorize_deliveries_at_start') is True
@@ -356,7 +358,7 @@ class Executor:
                         BUILD_MANAGER_APPROVED_PLAN=plan.identity,BUILD_MANAGER_APPROVED_ARTIFACTS=json.dumps(artifacts),
                         BUILD_MANAGER_OPERATION_ID=rows[phase.id]['operation_id']))
                 # The step's host-wide work class queues with every run and slot job.
-                from .scheduler import held, holding, limits, phase_class, requirement
+                from .scheduler import held, holding, limits, phase_class, requirement, ticket
                 requirements, capacities = dict(phase.resources), dict(plan.capacities)
                 work_class = phase_class(phase)
                 if work_class:
@@ -366,9 +368,15 @@ class Executor:
                         requirements.update(extra)
                         capacities.update(ceilings)
                     phase = replace(phase, environment={**phase.environment, **holding(work_class)})
+                if self.priority:
+                    from .work_queue import PRIORITY_ENVIRONMENT
+                    # A slot job the step starts waits at the step's priority.
+                    phase = replace(phase, environment={PRIORITY_ENVIRONMENT: self.priority, **phase.environment})
                 # Queueing for shared slots is not running: phase.timeout starts at launch.
                 queued_at = time.monotonic()
+                place = ticket(resources.directory, project=self.project, priority=self.priority)
                 with resources.acquire(requirements, capacities, cancelled=self.cancelled, limits=limits(resources.directory),
+                        ticket=place,
                         timeout=None, event=lambda value:self.event(dict(value, phase=phase.id)), cleanup=phase.always,
                         validate=lambda: admitted_environment(phase, plan, resources.directory)):
                     queued = time.monotonic() - queued_at

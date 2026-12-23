@@ -171,6 +171,9 @@ def parser_for_cli():
                       help='compile, metal-check, simulator, device or io')
     slot.add_argument('--wait', type=float, metavar='SECONDS',
                       help='Most seconds to queue for a slot (default: until one frees); exit 75 if none did')
+    slot.add_argument('--priority', choices=('low', 'normal', 'high'),
+                      help='Its place in the host-wide line (default: the running step\'s, else normal)')
+    slot.add_argument('--project', default='', help='Whose fair share it counts against (default: the running step\'s)')
     slot.add_argument('--hold', action='store_true',
                       help='Without a command: print one JSON line once held, keep the slot until stdin closes')
     slot.add_argument('slot_command', nargs=argparse.REMAINDER, metavar='-- COMMAND',
@@ -367,7 +370,8 @@ def execute(args, api):
         return where()
     if command == 'slot':
         from .scheduler import slot
-        return slot(args.work_class, args.slot_command, wait=args.wait, hold=args.hold)
+        return slot(args.work_class, args.slot_command, wait=args.wait, hold=args.hold, project=args.project,
+                    priority=args.priority)
     if command == 'reap':
         from .idle_reaper import run as reap_now
         return reap_now(dry_run=args.dry_run)

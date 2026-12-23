@@ -144,8 +144,10 @@ SAMPLE_SECONDS = 5.0
 
 
 def validate(values):
-    if not isinstance(values, dict) or set(values) - {'capacities', 'admission', 'reaper'}:
-        raise ValueError('scheduler.json holds only "capacities", "admission" and "reaper".')
+    if not isinstance(values, dict) or set(values) - {'capacities', 'admission', 'reaper', 'queue'}:
+        raise ValueError('scheduler.json holds only "capacities", "admission", "reaper" and "queue".')
+    from .work_queue import validate as validate_queue
+    validate_queue(values.get('queue', {}))
     from .idle_reaper import validate as validate_reaper
     validate_reaper(values.get('reaper', {}))
     capacities = values.get('capacities', {})
@@ -171,21 +173,24 @@ def machine_settings(directory=None):
     """The machine's class capacities and admission rules: saved values over the defaults."""
     saved = validate(load_profile(settings_path(directory)) or {})
     from .idle_reaper import DEFAULTS as REAPER
+    from .work_queue import DEFAULTS as QUEUE
     return dict(capacities={**default_capacities(), **saved.get('capacities', {})},
                 admission={**DEFAULT_ADMISSION, **saved.get('admission', {})},
-                reaper={**REAPER, **saved.get('reaper', {})})
+                reaper={**REAPER, **saved.get('reaper', {})},
+                queue={**QUEUE, **saved.get('queue', {})})
 
 
-def configure(capacities=None, directory=None, *, admission=None, reaper=None):
+def configure(capacities=None, directory=None, *, admission=None, reaper=None, queue=None):
     """Save capacities, admission or reaper rules for some keys; the others keep their saved or default values."""
     path = settings_path(directory)
     saved = load_profile(path) or {}
     values = dict(capacities={**saved.get('capacities', {}), **dict(capacities or {})},
                   admission={**saved.get('admission', {}), **dict(admission or {})},
-                  reaper={**saved.get('reaper', {}), **dict(reaper or {})})
+                  reaper={**saved.get('reaper', {}), **dict(reaper or {})},
+                  queue={**saved.get('queue', {}), **dict(queue or {})})
     validate(values)
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_profile(path, values, allowed={'capacities', 'admission', 'reaper'})
+    save_profile(path, values, allowed={'capacities', 'admission', 'reaper', 'queue'})
     return machine_settings(directory)
 
 
@@ -248,6 +253,18 @@ def host_state(directory=None, *, load=None, pressure=memory_pressure, clock=Non
     return dict(mode=mode, load_per_core=per_core, pressure=level)
 
 
+def ticket(directory=None, *, project='', priority=None):
+    """A place in the host-wide line for the work classes (see work_queue)."""
+    import os
+    from .resources import HostResourceSlots
+    from .work_queue import PRIORITY_ENVIRONMENT, Ticket
+    from .simulator_ledger import PROJECT_ENVIRONMENT
+    return Ticket(HostResourceSlots(directory).directory, rules=machine_settings(directory)['queue'],
+                  project=project or os.environ.get(PROJECT_ENVIRONMENT, ''),
+                  priority=priority or os.environ.get(PRIORITY_ENVIRONMENT) or 'normal',
+                  applies=lambda name: name.startswith(ELASTIC))
+
+
 def limits(directory=None, **sampling):
     """For HostResourceSlots.acquire: how many slots of a heavy class may be held right now."""
     def allowed(name):
@@ -264,7 +281,7 @@ def limits(directory=None, **sampling):
 
 
 def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None, stdout=None,
-         message=lambda text: print(text, file=sys.stderr, flush=True)):
+         message=lambda text: print(text, file=sys.stderr, flush=True), project='', priority=None):
     """Run ``command`` while holding one slot of class ``name``; return its result.
 
     ``wait`` is the most seconds to queue (None waits until a slot frees). With ``hold`` and no
@@ -297,7 +314,7 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
             message(f'Waiting for a {name} slot: {detail}.')
     try:
         with slots.acquire(requirements, capacities, cancelled=Event(), timeout=wait, event=queued,
-                           limits=limits(directory)):
+                           limits=limits(directory), ticket=ticket(directory, project=project, priority=priority)):
             if hold:
                 output = stdout or sys.stdout
                 output.write(json.dumps(dict(work_class=name, capacity=capacity, held=True)) + '\n')

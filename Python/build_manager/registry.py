@@ -97,6 +97,10 @@ def read_project_descriptor(root):
     if 'work_classes' in data:
         from .scheduler import validate_patterns
         validate_patterns(data['work_classes'])
+    if 'priority' in data:
+        from .work_queue import priority_name
+        if not isinstance(data['priority'], str) or priority_name(data['priority']) != data['priority']:
+            raise ValueError('A project priority is low, normal or high.')
     if 'buildkit_api' in data:
         from .buildkit import mismatch
         if mismatch(data['buildkit_api']):

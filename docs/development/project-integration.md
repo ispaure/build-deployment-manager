@@ -433,6 +433,10 @@ first of these that gives a class wins.
    `devicectl`, `ios-deploy` or `adb install` is `device`.
 
 Anything else, such as most test and validation steps, does not queue.
+Waiting steps take freed slots in rank order: a project can declare
+`"priority": "low"` or `"high"` (default `normal`) in `build-project.json`,
+and a `build-manager slot` job a step starts waits at that step's priority. See
+[wait in line](../user/configuration-files.md#wait-in-line).
 `check-project` lists each prepared plan's steps under `work_classes`, with the
 class and its source (`adapter`, `project`, `default`, `command` or `none`), so
 a project adds `work_classes` only where the defaults are wrong.

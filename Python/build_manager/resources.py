@@ -23,7 +23,7 @@ class HostResourceSlots:
 
     @contextmanager
     def acquire(self,requirements,capacities,*,cancelled,timeout,event=lambda value:None,cleanup=False,
-                cancel_before_admission=True, validate=lambda: None, limits=None):
+                cancel_before_admission=True, validate=lambda: None, limits=None, ticket=None):
         """Admit cleanup despite cancellation; whole-plan locks may guard that cleanup.
 
         ``limits(name)`` may return how many of a resource's ``capacity`` slots may be held
@@ -32,7 +32,20 @@ class HostResourceSlots:
 
         A timeout of None waits until cancellation: a phase queued behind slots its
         own plan or another run holds is not running, so the wait is not its budget.
+
+        ``ticket`` (a work_queue.Ticket) puts the job in the host-wide line for the resources
+        it ``applies`` to: a free slot goes to the best-ranked waiting job, not the first to probe.
         """
+        try:
+            yield from self._acquire(requirements, capacities, cancelled=cancelled, timeout=timeout, event=event,
+                                     cleanup=cleanup, cancel_before_admission=cancel_before_admission,
+                                     validate=validate, limits=limits, ticket=ticket)
+        finally:
+            if ticket is not None:
+                ticket.close()
+
+    def _acquire(self, requirements, capacities, *, cancelled, timeout, event, cleanup, cancel_before_admission,
+                 validate, limits, ticket):
         check_admission = cancel_before_admission and not cleanup
         if not requirements:
             validate()
@@ -63,6 +76,9 @@ class HostResourceSlots:
                         if not saved or 'name' not in saved or saved.get('capacity')!=capacity:
                             save_profile(path,{'name':name,'capacity':capacity},allowed={'name','capacity'})
                         limit=limits(name) if limits else None
+                        lined = ticket is not None and ticket.applies(name)
+                        if limit is None and lined:
+                            limit=capacity
                         if limit is None:
                             acquired=0
                             for slot in range(capacity):
@@ -72,19 +88,27 @@ class HostResourceSlots:
                                 if acquired==amount:break
                             if acquired<amount:raise RuntimeError('Waiting for resource: '+name)
                         else:
-                            free=[]
+                            free=[];busy_slots=[]
                             for slot in range(capacity):
                                 probe=ExitStack()
                                 try:probe.enter_context(workspace_lock(self.directory/f'{key}.{slot}.lock'))
-                                except RuntimeError:continue
-                                free.append(probe)
-                            busy=capacity-len(free)
-                            for probe in free[amount:]:probe.close()
-                            if len(free)<amount or busy+amount>limit:
-                                for probe in free[:amount]:probe.close()
+                                except RuntimeError:
+                                    busy_slots.append(slot);continue
+                                free.append((slot,probe))
+                            busy=len(busy_slots)
+                            for _,probe in free[amount:]:probe.close()
+                            room=min(len(free),limit-busy)
+                            if room<amount:
+                                for _,probe in free[:amount]:probe.close()
                                 raise RuntimeError(f'Waiting for resource: {name} ({busy} running, '
                                                    f'{limit} allowed now)')
-                            for probe in free[:amount]:held.enter_context(probe)
+                            ahead=ticket.ahead(name,key,room//amount,busy_slots) if lined else 0
+                            if ahead:
+                                for _,probe in free[:amount]:probe.close()
+                                raise RuntimeError(f'Waiting for resource: {name} ({ahead} ahead in line)')
+                            for _,probe in free[:amount]:held.enter_context(probe)
+                            if lined:
+                                ticket.admitted(name,key,[slot for slot,_ in free[:amount]])
                 break
             except RuntimeError as error:
                 held.close()

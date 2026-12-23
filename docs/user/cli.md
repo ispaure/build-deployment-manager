@@ -240,6 +240,9 @@ timeouts and the never-reap list.
 
 ## Share the host with ad-hoc jobs
 
+`--priority low|normal|high` sets the job's place in line, and `--project`
+names whose fair share it counts against. Both default to the running step's.
+
 Heavy work outside a run, such as a hand-started check or a lane script, can
 queue with every run and project for a host-wide slot of its work class:
 

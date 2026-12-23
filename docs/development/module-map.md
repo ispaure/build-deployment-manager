@@ -145,6 +145,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `testflight` | TestFlight upload and tester group assignment. |
 | `firebase` | Firebase CLI transport. |
 | `firebase_tools` | Pinned Node and Firebase CLI in the tools cache. |
+| `work_queue` | The host-wide waiting line for work-class slots: ranks waiting jobs by priority, age and each project's fair share, and records which project holds each slot. |
 | `idle_reaper` | Shuts down booted simulators that no lease or host client has used past their kind's idle timeout, and logs each shutdown with its reason. |
 | `host_load` | Samples the host load while each step runs, marks a timeout under overload as starved, and waits for the load to fall before its one retry. |
 | `host_tools` | Gives every phase the Manager's pinned Node and Rust first on PATH, plus the installed Android SDK and JDK; records which Node and Rust a step ran; probes inherited build tools such as ccache and bypasses a broken ccache; `tooling --shared` reports and repairs them; `ensure` installs a project's declared `host_tools` before its steps. |

@@ -98,6 +98,23 @@ Waiting jobs say why, for example `2 running, 1 allowed now`. Every process
 shares one load reading, taken at most every 5 seconds and kept in
 `resources/scheduler-state.json`.
 
+### Wait in line
+
+Jobs waiting for a work class take freed slots in rank order, not whichever
+asks first. A job's rank is its priority (`low`, `normal` or `high`), plus one
+for every 10 minutes it has waited, so a low-priority job still gets its turn,
+minus one for every slot of that class its project already holds, so one
+project can't take every slot while another waits. Ties go to the job that
+started waiting first. A waiting job says how many are ahead, for example
+`1 ahead in line`. Change the aging or turn off the fair share under `queue`:
+
+```json
+{ "queue": { "aging_minutes": 10, "fair_share": true } }
+```
+
+A project sets its priority with `"priority": "low"` in `build-project.json`;
+`build-manager slot --priority` sets a slot job's.
+
 ### Shut down idle simulators
 
 The Manager shuts down booted simulators that nothing has used for a while, so
