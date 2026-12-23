@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import math
+import re
 import os
 import shutil
 import stat
@@ -54,9 +55,42 @@ def nested_clone_reason(git_path):
         return 'Contains a Git clone that could not be checked'
     if local.returncode:
         return 'Contains a Git clone that could not be checked'
-    if local.stdout.strip() and not _held_by_local_origin(run, environment):
+    if local.stdout.strip() and not _held_by_local_origin(run, environment) and not _fetched(run, git_path):
         return 'Contains a Git clone with commits that are not on its remote'
     return ''
+
+
+NETWORK_URL = re.compile(r'(?:https?|ssh|git)://\S+|[\w.-]+@[\w.-]+:\S+')
+
+
+def _fetched(run, git_path):
+    """True when every local commit came from a commit fetched by its id from a network remote.
+
+    Builds pin a dependency with ``git init``, ``git fetch --depth 1 URL REV`` and a detached
+    checkout: no remote is configured, so no remote-tracking branch names the commit, yet
+    nothing in the clone exists only here. FETCH_HEAD records each fetched commit and its
+    source. Only network sources count; a commit made on top of a fetched one keeps the clone.
+    """
+    record = git_path / 'FETCH_HEAD'
+    try:
+        if linked(record) or not record.is_file() or record.stat().st_size > 65536:
+            return False
+        lines = record.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return False
+    fetched = []
+    for line in lines:
+        sha, _, rest = line.partition('\t')
+        source = rest.rpartition(' of ')[2].strip()
+        if re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', sha) and NETWORK_URL.fullmatch(source):
+            fetched.append(sha)
+    if not fetched:
+        return False
+    try:
+        local = run('rev-list', '--max-count=1', 'HEAD', '--branches', '--not', '--remotes', '--tags', *fetched)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return not local.returncode and not local.stdout.strip()
 
 
 def _held_by_local_origin(run, environment):

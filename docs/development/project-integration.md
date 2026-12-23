@@ -329,16 +329,18 @@ new inode and stays protected.
 
 Some workspaces never enroll: a plan prepared but never run, a failed or
 cancelled run, or a workspace prepared before the project declared
-`command_storage` and so without a receipt. They are never swept
-automatically. The reviewed storage dialog, Bulk clean up and `storage
---delete` can remove one as a whole, named by its `prepared-…` folder. Such a
-workspace is offered only when:
+`command_storage` and so without a receipt. The storage maintenance after each
+run removes a due one as a whole, and so can the reviewed storage dialog, Bulk
+clean up and `storage --delete`, named by its `prepared-…` folder. Such a
+workspace is due only when:
 
 - it is beyond the newest `keep` unfinished workspaces of its operation
   (receiptless workspaces count as one group), or idle for more than three
   days, when the count no longer keeps it;
 - its last activity is older than `age_days`, and never less than one day, since
-  a prepared plan may still be waiting in Review plan;
+  a prepared plan may still be waiting in Review plan, unless every saved run
+  that used it has ended (failed or cancelled, none open or held): the count then
+  keeps the newest for a resume, and the grace no longer applies;
 - no saved run in the project's run folders that uses it is queued, running,
   awaiting review or of unknown outcome, holds it or cannot be read;
 - it has no active workflow hold, `.keep` pin or operation or retention lock.
@@ -349,7 +351,12 @@ Manager runs. The inventory applies the same tree checks, so it never offers a
 workspace that removal would refuse. A nested `.git` directory below the
 workspace or generated root, such as a dependency clone a build patched in
 place, passes when every commit in it is on its remote, as described for
-[test evidence](adapters.md#test-evidence-folders). Removal then retires each
+[test evidence](adapters.md#test-evidence-folders). A pin made with `git init`,
+`git fetch --depth 1 URL REV` and a detached checkout has no remote; it passes
+when `FETCH_HEAD` shows every commit it holds was fetched from a network URL.
+A directory link inside a generated root may point anywhere in the same
+workspace on POSIX, where removal unlinks the link and never follows it; a link
+that leaves the workspace keeps the scratch. Removal then retires each
 failed or cancelled saved run that used the workspace, because it can no longer
 continue, and removes the workspace and its receipt. A saved run written with `--output` outside the project's run folders
 is not found, so its workspace relies on the age and count rules alone.
@@ -372,6 +379,19 @@ location and does not govern ad hoc files or other results folders.
 Compaction runs in the storage maintenance after each successful run, and
 it records the payloads of runs completed before `keep_completed` was set
 when it first reaches them, so turning the setting on also compacts those.
+It compares each artifact folder, subfolders included, with the saved run's
+inventory: a package in `artifacts/development/` is expected, while a file no
+phase recorded keeps the payload. A generated folder that the descriptor
+declared only after a run enrolled is left in place and does not keep the
+enrolled folders; a recorded folder that was replaced since still does.
+
+`build-manager storage --project NAME --retention` previews what retention
+would do now, with no run triggering it, one row per workspace: `compact`,
+`scratch`, `remove`, or `keep` with the reason. The sizes are allocated bytes,
+so APFS clones that share blocks count more than once. `--apply --confirm`
+applies the same rules. The [free-space floor](../user/configuration-files.md#limit-heavy-work-across-projects)
+applies them across command projects before a capture when the volume is short
+of space.
 
 Each prepared workspace has a receipt binding it to its plan identity. The GUI
 and `--authorize-deliveries` rewrite a plan as it starts (the start-review

@@ -289,6 +289,9 @@ def parser_for_cli():
                          help='Exact group and direct output name from storage inventory; repeat for each output')
     storage.add_argument('--confirm', action='store_true', help='Confirm reviewed generated-output deletion')
     storage.add_argument('--retire-workflow', metavar='NAME_OR_PATH', help='Retire a saved workflow by unique name or exact history path; retain its evidence')
+    storage.add_argument('--retention', action='store_true',
+                         help='Preview what command-storage retention would remove now and why; with --apply --confirm, apply it')
+    storage.add_argument('--apply', action='store_true', help='With --retention: remove what the preview lists')
     retry = sub.add_parser('retry-device', help='Prepare a separate retry of a failed device connection or uncertain install')
     retry.add_argument('run', type=Path)
     retry.add_argument('--step', required=True)
@@ -449,6 +452,12 @@ def execute(args, api):
     if command in ('capabilities', 'inputs', 'presets'):
         return getattr(api, command)(args.project)
     if command == 'storage':
+        if args.apply and not args.retention:
+            raise ArgumentError('--apply goes with --retention.')
+        if args.retention:
+            if args.delete or args.retire_workflow:
+                raise ArgumentError('Preview retention separately from deleting outputs or retiring workflows.')
+            return api.storage_retention(args.project, apply=args.apply, confirmed=args.confirm)
         if args.retire_workflow:
             if args.delete:
                 raise ArgumentError('Retire workflows separately from deleting outputs.')

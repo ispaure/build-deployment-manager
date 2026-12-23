@@ -70,6 +70,34 @@ class TestNestedClones(unittest.TestCase):
         broken.mkdir(parents=True)
         self.assertIn('could not be checked', nested_clone_reason(broken))
 
+    def test_a_pin_fetched_by_id_from_a_network_remote_is_disposable(self):
+        # Builds pin a dependency with git init, git fetch --depth 1 URL REV and a detached checkout.
+        upstream = self.root / 'fork'
+        upstream.mkdir()
+        git('init', '-q', '-b', 'main', cwd=upstream)
+        (upstream / 'source.c').write_text('pinned\n')
+        git('add', 'source.c', cwd=upstream)
+        git('commit', '-q', '-m', 'Pinned', cwd=upstream)
+        revision = (upstream / '.git/refs/heads/main').read_text().strip()
+        clones = {}
+        for name in ('network', 'local-source', 'patched-on-top'):
+            clone = self.root / name
+            clone.mkdir()
+            git('init', '-q', cwd=clone)
+            git('fetch', '-q', '--depth', '1', upstream.as_uri(), revision, cwd=clone)
+            git('checkout', '-q', '--force', 'FETCH_HEAD', cwd=clone)
+            if name != 'local-source':
+                # Recorded as fetched from a network URL; nothing is contacted.
+                record = clone / '.git/FETCH_HEAD'
+                record.write_text(record.read_text().replace(upstream.as_uri(), 'https://example.invalid/fork'))
+            (clone / 'source.c').write_text('patched by the build\n')
+            clones[name] = clone
+        git('commit', '-q', '-am', 'Local only', cwd=clones['patched-on-top'])
+        shutil.rmtree(upstream)
+        self.assertEqual(nested_clone_reason(clones['network'] / '.git'), '')
+        self.assertIn('not on its remote', nested_clone_reason(clones['local-source'] / '.git'))
+        self.assertIn('not on its remote', nested_clone_reason(clones['patched-on-top'] / '.git'))
+
     def test_snapshot_clone_of_a_local_folder_at_its_detached_pin_is_disposable(self):
         # A source snapshot clones a submodule folder that sits at a detached pin no branch names.
         upstream = self.root / 'checkout-submodule'

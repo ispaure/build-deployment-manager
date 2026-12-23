@@ -94,8 +94,19 @@ of these under `admission`:
 ```json
 { "admission": { "heavy": ["compile", "metal-check", "test"], "busy_load_per_core": 1.25,
                  "calm_load_per_core": 0.75, "quiet_load_per_core": 0.35,
-                 "quiet_extra": 1, "memory_pressure": true, "busy_jobs": 0 } }
+                 "quiet_extra": 1, "memory_pressure": true, "busy_jobs": 0, "min_free_gb": 100 } }
 ```
+
+`min_free_gb` is the free-space floor before a command project copies its
+checkout into a new workspace (0 turns it off). When the volume that holds the
+project's runs has less free space, the Manager first applies storage retention:
+this project, then the other registered command projects whose runs share the
+volume. It removes only what retention would remove after a run, and never a
+workspace that an open, held or unreadable run needs. If the volume is still
+under the floor, the plan is refused and the message says what was tried. To see
+what retention would remove from one project, without changing anything, run
+`build-manager storage --project NAME --retention`. Add `--apply --confirm` to
+apply it.
 
 Waiting jobs say why, for example `2 running, 1 allowed now`. Every process
 shares one load reading, taken at most every 5 seconds and kept in

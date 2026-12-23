@@ -76,9 +76,10 @@ def run_modules(tests, *, runner=subprocess.run, python=sys.executable, jobs=1, 
         environment = _child_environment(tests)
         if not environment.get('BUILD_MANAGER_RESOURCES'):
             # Fixtures queue in a line of their own: they never hold this host's slots, and
-            # their timing never depends on how busy the host is (no class is load-gated there).
+            # their timing never depends on how busy the host is (no class is load-gated there),
+            # and fixture captures never trip this host's free-space floor.
             from .scheduler import configure
-            configure(directory=resources, admission={'heavy': []})
+            configure(directory=resources, admission={'heavy': [], 'min_free_gb': 0})
             environment['BUILD_MANAGER_RESOURCES'] = resources
         return _run(modules, tests, environment, runner, python, jobs)
 

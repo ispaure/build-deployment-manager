@@ -70,7 +70,7 @@ class ProjectBridge:
         projects use declared adapter_actions, else plan, settings, save_settings and verification.
         """
         if 'commands' in self.descriptor:
-            if action == 'run_storage_maintenance':
+            if action in {'run_storage_maintenance', 'storage_retention'}:
                 return 'command_storage' in self.descriptor
             if action in {'storage_inventory', 'delete_storage'}:
                 return 'command_storage' in self.descriptor or 'command_caches' in self.descriptor
@@ -202,15 +202,20 @@ class ProjectBridge:
         preparing = action in {'plan', 'journey_plan', 'verification', 'retained_delivery_plan'}
         if preparing:
             row, descriptor = check_storage_registration(self)
+            if action in {'plan', 'journey_plan'} and 'commands' in descriptor:
+                # A command plan copies the checkout: keep the volume above the machine's floor first.
+                from .disk_guard import ensure
+                ensure(self, cancelled)
         else:
-            maintenance = action in {'storage_maintenance', 'run_storage_maintenance'} or (
+            maintenance = action in {'storage_maintenance', 'run_storage_maintenance', 'storage_retention'} or (
                 action == 'delete_storage' and 'commands' in self.descriptor)
             row, descriptor = self.registry.resolve(self.key, trusted=True, storage=maintenance)
             if (row['root'] != str(self.root) or descriptor != self.descriptor
                     or maintenance and row['descriptor'] != self.row['descriptor']):
                 raise ValueError('Adapter registration changed; select this project again.')
         if 'commands' in descriptor:
-            if action in {'storage_inventory', 'delete_storage', 'run_storage_maintenance'} and self.supports_action(action):
+            if (action in {'storage_inventory', 'delete_storage', 'run_storage_maintenance', 'storage_retention'}
+                    and self.supports_action(action)):
                 if row.get('results_layout') != self.row.get('results_layout'):
                     raise ValueError('Project results layout changed. Reopen the project.')
                 from . import command_caches, command_storage
@@ -238,6 +243,11 @@ class ProjectBridge:
                     if not scratch:
                         raise ValueError('Select exact Project caches entries from the project inventory.')
                     return self.delete_command_storage(directory, selections, cancelled)
+                if action == 'storage_retention':
+                    # Retention with no triggering run: a preview by default, applied only when asked.
+                    if values.get('apply') is True:
+                        return command_storage.sweep(self, directory, cancelled)
+                    return dict(status='preview', entries=command_storage.preview(self, directory, cancelled))
                 return command_storage.maintain(self, directory, values.get('run'), cancelled)
             from .command_project import call
             return call(self.root, descriptor, action, values, cancelled, output_root=self.results_directory,

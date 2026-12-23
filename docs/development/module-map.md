@@ -71,6 +71,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `command_settings` | Settings for command projects. |
 | `command_journey` | Delivery journeys for command projects. |
 | `command_storage` | Retention of command-project workspace scratch and stale unfinished workspaces. |
+| `disk_guard` | Free-space floor before a command capture: applies storage retention across command projects, then refuses. |
 | `cli_install` | The `build-manager` command on PATH: `where`, a check that it runs this Manager, and the wrapper `tooling --install-cli` writes. |
 | `command_caches` | Declared checkout caches of a command project: listing, keep patterns, removal, and the cache slot its writing operations hold. |
 | `digests` | Scoped artifact digest reuse keyed by file identity and change time. |

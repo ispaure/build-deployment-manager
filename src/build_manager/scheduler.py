@@ -152,9 +152,10 @@ def settings_path(directory=None):
 # the load falls to calm_load_per_core, so admission does not flap; while busy, a heavy class
 # admits one job. At or under quiet_load_per_core it admits quiet_extra more than its capacity.
 # A step that starts while busy also caps its own parallel tools at busy_jobs (0: a quarter of the
-# cores, at least two); see parallelism.
+# cores, at least two); see parallelism. min_free_gb is the free-space floor before a command
+# project captures its source (0: off); see disk_guard.
 DEFAULT_ADMISSION = dict(heavy=['compile', 'metal-check', 'test'], busy_load_per_core=1.25, calm_load_per_core=0.75,
-                         quiet_load_per_core=0.35, quiet_extra=1, memory_pressure=True, busy_jobs=0)
+                         quiet_load_per_core=0.35, quiet_extra=1, memory_pressure=True, busy_jobs=0, min_free_gb=100)
 STATE = 'scheduler-state.json'
 SAMPLE_SECONDS = 5.0
 
@@ -180,9 +181,10 @@ def validate(values):
             or not loads[0] <= loads[1] < loads[2]
             or type(merged['quiet_extra']) is not int or not 0 <= merged['quiet_extra'] <= 16
             or type(merged['memory_pressure']) is not bool
-            or type(merged['busy_jobs']) is not int or not 0 <= merged['busy_jobs'] <= 64):
+            or type(merged['busy_jobs']) is not int or not 0 <= merged['busy_jobs'] <= 64
+            or type(merged['min_free_gb']) not in (int, float) or not 0 <= merged['min_free_gb'] <= 100000):
         raise ValueError('Scheduler admission needs heavy classes, loads per core with quiet <= calm < busy, '
-                         'quiet_extra 0–16, memory_pressure true or false and busy_jobs 0–64.')
+                         'quiet_extra 0–16, memory_pressure true or false, busy_jobs 0–64 and min_free_gb 0–100000.')
     return values
 
 

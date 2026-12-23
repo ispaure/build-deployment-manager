@@ -14,6 +14,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from build_manager import command_storage
 from build_manager.bridge import ProjectBridge
 from build_manager.models import Plan
 from build_manager.cli import main
@@ -250,6 +251,103 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertTrue((newest / 'source/build/example/scratch').is_file())
         self.assertTrue((newest_output / 'artifacts/compile-0.zip').is_file())
 
+    def test_retention_preview_lists_and_apply_removes_only_on_confirmation(self):
+        self.registry.trust(self.key)
+        old, output, _ = self.start()
+        newest, _, _ = self.start()
+        never_run = Path(self.bridge.make_plan('Build', 'host', 'Local').workspace)
+        self.data['command_storage'].update(keep_completed=1)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        preview = self.cli('storage', '--project', self.key, '--retention')
+        self.assertEqual(preview['status'], 'preview')
+        rows = {row['workspace']: row for row in preview['entries']}
+        self.assertEqual(rows[old.name]['action'], 'compact')
+        self.assertGreater(rows[old.name]['bytes'], 0)
+        self.assertEqual(rows[never_run.name]['action'], 'keep')
+        self.assertNotIn(newest.name, rows)
+        self.assertTrue((old / 'source').exists())  # a preview changes nothing
+        self.cli('storage', '--project', self.key, '--retention', '--apply', code=1)
+        self.assertTrue((old / 'source').exists())
+        applied = self.cli('storage', '--project', self.key, '--retention', '--apply', '--confirm')
+        self.assertEqual(applied['status'], 'passed', applied)
+        self.assertFalse((old / 'source').exists())
+        self.assertTrue((output / 'result.json').is_file())
+        self.assertTrue((newest / 'source').exists())
+        self.assertTrue(never_run.exists())
+
+    def test_a_plan_under_the_free_space_floor_applies_retention_then_refuses(self):
+        self.registry.trust(self.key)
+        with patch('build_manager.disk_guard.floor_bytes', return_value=100 * 10**9), \
+                patch('build_manager.disk_guard.free_bytes', return_value=10**9), \
+                patch('build_manager.command_storage.sweep', wraps=__import__(
+                    'build_manager.command_storage', fromlist=['sweep']).sweep) as sweep:
+            with self.assertRaisesRegex(ValueError, 'floor before a source capture is 100 GB'):
+                ProjectBridge(self.registry, self.key).make_plan('Build', 'host', 'Local')
+        self.assertEqual(sweep.call_count, 1)
+        self.assertEqual(list(self.bridge.results_directory.glob('prepared-*')), [])
+
+    def test_packages_in_subfolders_still_let_completed_runs_compact(self):
+        step = self.data['commands']['operations']['Build'][0]
+        step['artifacts'] = ['development/product.ipa', 'report.json']
+        step['argv'] = [sys.executable, '-B', '-c', """
+from pathlib import Path
+out = Path(r'{output}')
+(out / 'development').mkdir(parents=True)
+(out / 'development/product.ipa').write_bytes(b'package')
+(out / 'report.json').write_text('{}')
+"""]
+        self.data['command_storage'] = dict(generated={'Build': ['source/build/example']}, keep_completed=1)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        old, output, _ = self.start()
+        newest, _, result = self.start()
+        self.assertEqual(result['skipped'], [])
+        self.assertFalse((old / 'artifacts').exists())
+        self.assertTrue((newest / 'artifacts/development/product.ipa').is_file())
+        # A file nobody recorded still keeps a run's payload.
+        third, _, _ = self.start()
+        (third / 'artifacts/development/stray.bin').write_bytes(b'unknown')
+        _, _, result = self.start()
+        self.assertTrue(any('outside the saved run inventory' in row['reason'] for row in result['skipped']), result)
+        self.assertTrue((third / 'artifacts/development/stray.bin').is_file())
+
+    def test_a_generated_folder_declared_after_enrollment_is_left_alone(self):
+        self.registry.trust(self.key)
+        old, _, _ = self.start()
+        # The descriptor later declares another generated folder that the old workspace holds.
+        (old / 'source/build/later').mkdir(parents=True)
+        (old / 'source/build/later/keep').write_text('never enrolled')
+        self.data['command_storage']['generated']['Build'].append('source/build/later')
+        self.data['command_storage'].update(keep=1, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        bridge = ProjectBridge(self.registry, self.key)
+        receipt = command_storage._read(bridge, old)
+        targets = command_storage._completed_targets(bridge, old, receipt)
+        self.assertEqual(sorted(path.relative_to(old).as_posix() for path in targets),
+                         sorted(receipt['directories']))
+        # A recorded folder replaced since its run still keeps the workspace.
+        name = next(iter(receipt['directories']))
+        shutil.rmtree(old / name)
+        (old / name).mkdir()
+        with self.assertRaisesRegex(ValueError, 'new or was replaced'):
+            command_storage._completed_targets(bridge, old, command_storage._read(bridge, old))
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX removal unlinks a link without following it')
+    def test_links_inside_the_workspace_are_unlinked_but_links_out_of_it_keep_the_scratch(self):
+        workspace = Path(self.temp.name).resolve() / 'prepared-links'
+        generated, other = workspace / 'source/work/android', workspace / 'source/work/ios/ffmpeg'
+        generated.mkdir(parents=True)
+        other.mkdir(parents=True)
+        (generated / 'video').symlink_to(other)
+        with self.assertRaisesRegex(ValueError, 'redirected'):
+            command_storage._foreign_tree(generated)
+        command_storage._foreign_tree(generated, owner=workspace)
+        (generated / 'video').unlink()
+        (generated / 'video').symlink_to(Path(self.temp.name))
+        with self.assertRaisesRegex(ValueError, 'redirected'):
+            command_storage._foreign_tree(generated, owner=workspace)
+
     def test_device_delivery_receipts_do_not_block_retention(self):
         # Install receipts live in the workspace's receipts/ folder, beside its artifacts.
         # Delivered runs must still enroll and compact instead of failing their sweep.
@@ -439,8 +537,10 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         pinned = Path(bridge.make_plan('Build', 'host', 'Local').workspace)
         (pinned / '.keep').touch()
         busy = Path(bridge.make_plan('Build', 'host', 'Local').workspace)
-        for path in (reviewed, failed, legacy):
+        for path in (reviewed, legacy):
             self.assertIn('kept by count or age', self.entry(path)['protected'])
+        # A run that ended needs no grace: its workspace goes as soon as the count stops keeping it.
+        self.assertEqual(self.entry(failed)['protected'], '')
         with patch('build_manager.retention.time.time', return_value=time.time() + 2 * 86400), self.age():
             self.assertIn('Retained for workflow review', self.entry(held)['protected'])
             self.assertEqual(self.entry(pinned)['protected'], 'Pinned by .keep')

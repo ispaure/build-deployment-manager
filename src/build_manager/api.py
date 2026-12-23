@@ -132,6 +132,18 @@ class ManagerAPI:
         """List only adapter-declared generated outputs, including active/pinned holds."""
         return self._project(project).call('storage_inventory', timeout=600)
 
+    def storage_retention(self, project=None, *, apply=False, confirmed=False):
+        """Preview what command-storage retention removes now, or apply it with ``confirmed=True``.
+
+        Applying runs the same rules as the sweep after a run, with no run triggering it.
+        """
+        bridge = self._project(project)
+        if not bridge.supports_action('storage_retention'):
+            raise ValueError('This project declares no command_storage, so it has no retention to preview.')
+        if apply and not confirmed:
+            raise ValueError('Review the retention preview, then confirm applying it.')
+        return bridge.call('storage_retention', timeout=3600, apply=bool(apply))
+
     def prepare_retained_delivery(self, run_directory, destinations, *, project=None, run_overrides=None):
         """Prepare a fresh project-owned delivery from verified retained inputs."""
         return self._project(project).retained_delivery_plan(run_directory, destinations, run_overrides)

@@ -311,9 +311,24 @@ def _saved_run(project, workspace, output, identity, *, discard_payload=False):
             expected_copies.add(output / 'artifacts' / ARTIFACT_INDEX)
             for folder, expected in zip(_payload_paths(workspace, output)[1:], (expected_originals, expected_copies)):
                 _plain(folder)
-                if folder.exists() and set(folder.iterdir()) - expected:
+                if folder.exists() and _unexpected(folder, expected):
                     raise ProtectedRun('Artifact folder contains files outside the saved run inventory.')
         yield receipt
+
+
+def _unexpected(folder, expected):
+    """Entries under ``folder`` that are neither an expected file nor a folder leading to one.
+
+    Packages may sit in subfolders (``artifacts/development/App.ipa``), so the whole tree is
+    compared, not only its top level. Links are never followed.
+    """
+    allowed = set(expected)
+    for path in expected:
+        allowed.update(parent for parent in path.parents if folder in parent.parents)
+    found = []
+    for base, folders, files in os.walk(folder, followlinks=False):
+        found.extend(Path(base) / name for name in (*folders, *files))
+    return [path for path in found if path not in allowed]
 
 
 def _verify_retained(copy):
@@ -407,7 +422,9 @@ def _unfinished(project, directory):
     prepared before command storage existed; a damaged receipt is never listed here.
     Each operation keeps its newest count, and nothing younger than the policy age
     or the unfinished grace period is due. The count keeps nothing idle for longer than
-    UNFINISHED_STALE_DAYS.
+    UNFINISHED_STALE_DAYS. The grace is for a plan that may still start: a workspace whose
+    runs all ended (failed or cancelled, none open or held) is due as soon as the count
+    no longer keeps it.
     """
     found, groups = {}, defaultdict(list)
     for path in _workspaces(directory):
@@ -430,9 +447,13 @@ def _unfinished(project, directory):
     cutoff_ns = time.time_ns() - days * 86400_000_000_000
     stale_ns = time.time_ns() - max(days, UNFINISHED_STALE_DAYS) * 86400_000_000_000
     due = set()
+    runs = _runs_using(project, found)
+    ended = {path for path, rows in runs.items()
+             if rows and all(report is not None and report['status'] not in _OPEN_STATUSES and not report.get('holds')
+                             for _, report in rows)}
     for entries in groups.values():
         older = beyond_keep(entries, keep=policy.get('keep', 3), last_used=_last_activity_ns)
-        due.update(path for path in older if _last_activity_ns(path) <= cutoff_ns)
+        due.update(path for path in older if _last_activity_ns(path) <= cutoff_ns or path in ended)
         due.update(path for path in entries if _last_activity_ns(path) <= stale_ns)
     return found, due
 
@@ -536,8 +557,12 @@ def _remove_unfinished(project, directory, workspace, removed):
             _receipt(workspace).unlink(missing_ok=True)
 
 
-def _foreign_tree(path):
-    """Check the owned tree without descending through directory links or mounts."""
+def _foreign_tree(path, owner=None):
+    """Check the owned tree without descending through directory links or mounts.
+
+    A directory link may point inside ``path``, or inside ``owner`` (the workspace that holds
+    it) on POSIX, where removal unlinks a link and never follows it.
+    """
     _plain(path)
     device = path.stat().st_dev
     pending = [path]
@@ -564,7 +589,9 @@ def _foreign_tree(path):
                         continue
                     if stat.S_ISREG(mode) and entry.is_symlink():
                         continue
-                    if not stat.S_ISDIR(mode) or not child.resolve().is_relative_to(path):
+                    bounds = [path, *([owner] if owner is not None and os.name != 'nt' else [])]
+                    if not stat.S_ISDIR(mode) or not any(child.resolve().is_relative_to(Path(bound).resolve())
+                                                         for bound in bounds):
                         raise ValueError('Generated directory contains a redirected directory or special file.')
                 elif entry.is_dir(follow_symlinks=False):
                     pending.append(child)
@@ -585,10 +612,12 @@ def _completed_targets(project, workspace, receipt):
             not isinstance(receipt.get('directories'), dict)):
         raise ValueError('Workspace has changed since its completed run.')
     present = _targets(workspace, _patterns(project, receipt))
+    # A folder a later descriptor added to ``generated`` was never enrolled: it is left alone,
+    # not a reason to keep the folders that were. A recorded folder replaced since is.
     for name, inode in present.items():
-        if not _same_id(receipt['directories'].get(name), inode):
+        if name in receipt['directories'] and not _same_id(receipt['directories'][name], inode):
             raise ValueError('Generated directory is new or was replaced. Review this workspace manually.')
-    return [workspace / name for name in present]
+    return [workspace / name for name in present if name in receipt['directories']]
 
 
 def _review(project, workspace, *, due, removed=None, selected=None):
@@ -619,7 +648,7 @@ def _review(project, workspace, *, due, removed=None, selected=None):
                 reason = tree_protection_reason(path)
                 if reason:
                     raise ValueError(reason)
-                _foreign_tree(path)
+                _foreign_tree(path, owner=workspace)
             if removed is not None:
                 for path in targets:
                     name = path.relative_to(workspace).as_posix()
@@ -724,7 +753,7 @@ def _compact(project, workspace, receipt, removed):
         for target in targets:
             if not _same_id(receipt['payload_ids'].get(str(target)), _id(target)):
                 raise ValueError('Completed run payload directory was replaced.')
-            _foreign_tree(target)
+            _foreign_tree(target, owner=workspace if workspace in target.parents else None)
         record = output / 'result.json'
         _, result = load_run(record)
         # Disable continuation before dropping the workspace. A partial removal
@@ -855,12 +884,100 @@ def _sweep(project, directory, workspace, output, identity, cancelled):
         save_json(_receipt(workspace), enrolled)
         # Keep the triggering run admitted while acting on older workspaces.
         removed, skipped = [], []
-        _compact_completed(project, directory, workspace, cancelled, removed, skipped)
-        for old in sorted(_candidates(project, directory) - {workspace}):
-            if cancelled():
-                raise ValueError('Project request cancelled.')
-            try:
-                _review(project, old, due=True, removed=removed)
-            except (OSError, RuntimeError, ValueError) as error:
-                skipped.append(dict(workspace=str(old), reason=str(error)))
+        _retire(project, directory, workspace, cancelled, removed, skipped)
     return dict(status='passed', removed=removed, skipped=skipped)
+
+
+def _retire(project, directory, current, cancelled, removed, skipped):
+    """Compact completed runs, remove due scratch, and remove whole unfinished workspaces that are due."""
+    _compact_completed(project, directory, current, cancelled, removed, skipped)
+    for old in sorted(_candidates(project, directory) - {current}):
+        if cancelled():
+            raise ValueError('Project request cancelled.')
+        try:
+            _review(project, old, due=True, removed=removed)
+        except (OSError, RuntimeError, ValueError) as error:
+            skipped.append(dict(workspace=str(old), reason=str(error)))
+    # Abandoned plans and the workspaces of runs that ended retire too, never one a run still needs.
+    for old in sorted(_unfinished(project, directory)[1] - {current}):
+        if cancelled():
+            raise ValueError('Project request cancelled.')
+        try:
+            _remove_unfinished(project, directory, old, removed)
+        except (OSError, RuntimeError, ValueError) as error:
+            skipped.append(dict(workspace=str(old), reason=str(error)))
+
+
+def sweep(project, directory, cancelled):
+    """Run retention with no triggering run, as the free-space guard does: the same rules as after a run."""
+    try:
+        with workspace_lock(_plain(directory / '.command-storage.lock')):
+            removed, skipped = [], []
+            _retire(project, directory, None, cancelled, removed, skipped)
+    except WorkspaceBusy as error:
+        return dict(status='incomplete', reason=str(error), removed=[], skipped=[])
+    return dict(status='passed', removed=removed, skipped=skipped)
+
+
+def preview(project, directory, cancelled):
+    """What retention would remove now, and what it keeps, without changing anything.
+
+    Rows are ``{workspace, action, bytes, reason}``: ``compact`` drops a completed run's capture
+    and packages and keeps its record and logs; ``scratch`` drops a completed run's generated
+    folders; ``remove`` drops an unfinished workspace whole; ``keep`` says why one stays.
+    """
+    rows, compacted = [], set()
+    policy = project.descriptor['command_storage']
+
+    def size(paths):
+        return sum(allocated_bytes(path) for path in paths if path.exists())
+
+    if 'keep_completed' in policy:
+        grouped = defaultdict(list)
+        for workspace in _workspaces(directory):
+            try:
+                receipt = _read(project, workspace)
+            except (OSError, ValueError):
+                continue
+            if receipt.get('output') and not receipt.get('compacted'):
+                grouped[receipt['operation']].append((workspace, receipt))
+        for operation, entries in grouped.items():
+            entries.sort(key=lambda row: (row[1]['used_ns'], row[0].name), reverse=True)
+            for workspace, receipt in entries[policy['keep_completed']:]:
+                if cancelled():
+                    raise ValueError('Project request cancelled.')
+                output = Path(receipt['output'])
+                targets = [path for path in _payload_paths(workspace, output) if path.exists()]
+                try:
+                    with _saved_run(project, workspace, output, receipt['plan_identity'], discard_payload=True):
+                        for target in targets:
+                            _foreign_tree(target, owner=workspace if workspace in target.parents else None)
+                except (OSError, RuntimeError, ValueError, WorkspaceBusy) as error:
+                    rows.append(dict(workspace=workspace.name, action='keep', bytes=size([workspace]),
+                                     reason=f'Would compact, but: {error}'))
+                    continue
+                compacted.add(workspace)
+                rows.append(dict(workspace=workspace.name, action='compact', bytes=size(targets),
+                                 reason=f'Run {output.name} passed and is beyond the newest '
+                                        f'{policy["keep_completed"]} completed {operation} runs; its record and '
+                                        'logs stay, its capture and packages go.'))
+    for workspace in sorted(_candidates(project, directory) - compacted):
+        try:
+            targets = _review(project, workspace, due=True)
+        except (OSError, RuntimeError, ValueError) as error:
+            rows.append(dict(workspace=workspace.name, action='keep', bytes=size([workspace]), reason=str(error)))
+            continue
+        if targets:
+            rows.append(dict(workspace=workspace.name, action='scratch', bytes=size(targets),
+                             reason='Its run passed and it is beyond the count and age the policy keeps; only its '
+                                    'enrolled generated folders go.'))
+    unfinished, due = _unfinished(project, directory)
+    runs = _runs_using(project, unfinished)
+    for workspace, receipt in sorted(unfinished.items()):
+        reason = _unfinished_reason(project, workspace, receipt, due, runs)
+        ended = [report['status'] for _, report in runs.get(workspace, ()) if report]
+        rows.append(dict(workspace=workspace.name, action='keep' if reason else 'remove', bytes=size([workspace]),
+                         reason=reason or ('Its runs ended (' + ', '.join(sorted(set(ended))) + ') and none is open '
+                                           'or held' if ended else 'Prepared and never run') +
+                         ', and it is beyond the newest count or age the policy keeps.'))
+    return rows
