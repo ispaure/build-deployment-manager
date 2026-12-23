@@ -39,15 +39,35 @@ PLACEHOLDERS = ('{source}/', '{project}/')
 TEST_SCAN_BYTES = 1_000_000
 
 
+FIELDS = {'upstream', 'package_root', 'commonutils'}
+SHARED_DEFAULT = 'vendor/commonUtils'
+
+
+def _relative(value):
+    return (isinstance(value, str) and value.strip('/') and not value.startswith('/')
+            and '..' not in PurePosixPath(value).parts)
+
+
 def validate(value):
-    """A descriptor's ``layout``: ``{"upstream": [checkout-relative folders or files]}``.
+    """A descriptor's ``layout``: ``{"upstream": [...], "package_root": ".", "commonutils": "path"}``.
+
+    ``package_root: "."`` says the project ships its Python package at the checkout's root, as a
+    Blender-style add-on must: root packages are then not asked to move to src/. ``commonutils``
+    names where the project keeps commonUtils when it can't be vendor/commonUtils, such as
+    inside a package it ships. Both are optional.
 
     An upstream folder may have a standard name, such as a port's upstream ``src``: the checks
     then leave it alone, and the project's own files inside it are expected. Only the folders
     that are always the project's own (``OURS``) are refused.
     """
-    if not isinstance(value, dict) or set(value) - {'upstream'}:
-        raise ValueError('layout holds only "upstream", the upstream folders and files kept as they are.')
+    if not isinstance(value, dict) or set(value) - FIELDS:
+        raise ValueError('layout holds only upstream, package_root and commonutils.')
+    if 'package_root' in value and value['package_root'] != '.':
+        raise ValueError('layout.package_root is ".", for a package shipped at the checkout root.')
+    if 'commonutils' in value and not (_relative(value['commonutils'])
+                                       and PurePosixPath(value['commonutils'].strip('/')).name == 'commonUtils'):
+        raise ValueError('layout.commonutils is the checkout-relative folder holding commonUtils, '
+                         'such as Lib/commonUtils.')
     upstream = value.get('upstream', [])
     if (not isinstance(upstream, list) or len(set(upstream)) != len(upstream)
             or any(not isinstance(name, str) or not name.strip('/') or name.startswith('/')
@@ -55,6 +75,11 @@ def validate(value):
         raise ValueError('layout.upstream lists distinct checkout-relative folders or files, other than '
                          + ', '.join(name + '/' for name in OURS) + ', which are always the project\'s own.')
     return value
+
+
+def shared_library(descriptor):
+    """Where the project keeps commonUtils: vendor/commonUtils unless layout.commonutils names another."""
+    return (descriptor.get('layout') or {}).get('commonutils', SHARED_DEFAULT).strip('/')
 
 
 def upstream(descriptor):
@@ -115,6 +140,8 @@ def check(root, descriptor):
         return []
     tracked = _names(found)
     kept = upstream(descriptor)
+    library = shared_library(descriptor)
+    root_package = (descriptor.get('layout') or {}).get('package_root') == '.'
     findings = []
 
     def report(code, message, paths=()):
@@ -164,20 +191,20 @@ def check(root, descriptor):
 
     candidates = _git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
     names = _names(candidates) if candidates is not None and candidates.returncode == 0 else tracked
-    secrets = [path for path in names if not within(path, ('vendor', *kept))
+    secrets = [path for path in names if not within(path, ('vendor', library, *kept))
                and any(fnmatchcase(PurePosixPath(path).name, pattern) for pattern in SECRETS)]
     if secrets:
         report('secret_names', 'Files named like credentials are tracked or not ignored; keep secrets in '
                'protected references outside the repository', secrets)
 
     shared = sorted({path[:path.index('commonUtils') + len('commonUtils')] for path in tracked
-                     if re.search(r'(^|/)commonUtils(/|$)', path) and not within(path, ('vendor/commonUtils', *kept))})
+                     if re.search(r'(^|/)commonUtils(/|$)', path) and not within(path, (library, *kept))})
     if shared:
-        report('shared_library_location', 'commonUtils belongs at vendor/commonUtils', shared)
+        report('shared_library_location', f'commonUtils belongs at {library}', shared)
 
     packages = sorted({path.split('/')[0] for path in tracked
                        if path.count('/') == 1 and path.endswith('/__init__.py')
-                       and path.split('/')[0] not in STANDARD and not within(path, kept)}
+                       and not root_package and path.split('/')[0] not in STANDARD and not within(path, kept)}
                       | ({'Python'} if 'Python' in top and not within('Python', kept) else set()))
     if packages:
         report('python_outside_src', 'Python packages belong in src/ (or manager/ for build steps), '
@@ -185,7 +212,7 @@ def check(root, descriptor):
 
     reads = []
     for path in tracked:
-        if not TEST_FILE.search(path) or not path.endswith('.py') or within(path, ('vendor', *kept)):
+        if not TEST_FILE.search(path) or not path.endswith('.py') or within(path, ('vendor', library, *kept)):
             continue
         try:
             text = (root / path).read_bytes()[:TEST_SCAN_BYTES].decode('utf-8', 'replace')

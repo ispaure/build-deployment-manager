@@ -114,6 +114,29 @@ class ProjectLayoutTests(unittest.TestCase):
         self.commit()
         self.assertEqual(self.codes(descriptor), {})
 
+    def test_a_package_shipped_at_the_root_may_keep_commonutils_inside_it(self):
+        # An add-on whose archive root is the package: __init__.py and subpackages at the top.
+        descriptor = self.standard()
+        (self.root / 'vendor' / 'commonUtils' / '__init__.py').unlink()
+        self.write('__init__.py', 'bl_info = {}\n')
+        self.write('operators/__init__.py')
+        self.write('Lib/__init__.py')
+        self.write('Lib/commonUtils/__init__.py')
+        self.write('Lib/commonUtils/tests/test_copy.py', 'rules = (ROOT / ".gitignore").read_text()\n')
+        self.write('Python/tool/__init__.py')
+        self.commit()
+        flagged = self.codes(descriptor)
+        self.assertEqual(flagged['python_outside_src'], ['Lib/', 'Python/', 'operators/'])
+        self.assertEqual(flagged['shared_library_location'], ['Lib/commonUtils'])
+        descriptor['layout'] = {'package_root': '.', 'commonutils': 'Lib/commonUtils'}
+        project_layout.validate(descriptor['layout'])
+        # Only the root packages and the named commonUtils are exempt; Python/ is still reported.
+        self.assertEqual(self.codes(descriptor), {'python_outside_src': ['Python/']})
+        for wrong in ({'package_root': 'src'}, {'commonutils': '/abs/commonUtils'}, {'commonutils': 'Lib/shared'},
+                      {'commonutils': '../commonUtils'}):
+            with self.subTest(layout=wrong), self.assertRaisesRegex(ValueError, 'layout'):
+                project_layout.validate(wrong)
+
     def test_outside_a_git_work_tree_nothing_is_reported(self):
         plain = self.root.parent / 'plain'
         plain.mkdir()

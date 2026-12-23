@@ -40,6 +40,21 @@ the checks skip them. Files the port adds inside an upstream folder are
 expected and aren't flagged. Only `manager/`, `vendor/`, `local/` and `tmp/`
 are always the project's own and can't be listed.
 
+## Packages shipped at the root
+
+Some projects must ship their package at the archive root, such as an add-on
+whose `__init__.py` and subpackages sit at the top. Such a project says so,
+and names where it keeps commonUtils when it ships it inside its package:
+
+```json
+{ "layout": { "package_root": ".", "commonutils": "Lib/commonUtils" } }
+```
+
+`package_root` (only `"."`) exempts root packages from the `src/` rule and
+nothing else: a `Python/` folder is still reported. `commonutils` replaces
+`vendor/commonUtils` as the expected location, and the checks skip that
+folder as they skip `vendor/`.
+
 ## What check-project reports
 
 | Finding | Fix |
@@ -50,8 +65,8 @@ are always the project's own and can't be listed.
 | Tool caches at the root, such as `.pytest_cache` | Delete them; runs keep caches under `tmp/caches/`. |
 | Build or delivery steps that run scripts outside `manager/` | Move the script to `manager/`. Test and smoke steps may run `src/` and `tests/`. |
 | Files named like credentials (`*.p8`, `*.mobileprovision`, `.env` …) | Move them out of the repository; they're named, never read. |
-| commonUtils outside `vendor/commonUtils` | Move the submodule or copy. |
-| Python packages at the root or in `Python/` | Move them to `src/<package>`, or to `manager/` for build steps. |
+| commonUtils outside `vendor/commonUtils` | Move the submodule or copy, or name its place in `layout.commonutils`. |
+| Python packages at the root or in `Python/` | Move them to `src/<package>`, or to `manager/` for build steps, unless the package ships at the root (`layout.package_root`). |
 | Tests that read `.git`, `.gitignore` or `.gitattributes`, or call `git check-ignore` | See [captured runs](#tests-in-captured-runs). |
 
 The check reads Git's file lists and the root folder only. It never opens a
