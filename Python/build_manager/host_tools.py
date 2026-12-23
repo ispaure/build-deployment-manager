@@ -12,6 +12,13 @@ fallback, so an upgrade elsewhere never changes what a gate runs. ``ANDROID_HOME
 ``ANDROID_SDK_ROOT`` and ``JAVA_HOME`` name an installed SDK and JDK where the host has not set
 them. Nothing here downloads during a run: ``repair`` does, only when asked
 (``build-manager tooling --shared --update --confirm``).
+
+Phases also inherit build tools from the host's PATH, such as Homebrew's ccache, cmake, ninja
+and pkg-config. A package-manager upgrade can leave one installed but unable to start (a
+library it links was replaced), and builds then fail with nothing but compile errors. Each
+phase probes them with ``--version`` (``build_tools``) and its result names a broken one with
+its fix. A broken ccache is bypassed: a Manager-owned ``ccache`` that runs its arguments
+unchanged goes first on PATH, and ``CCACHE_DISABLE=1`` is set, so builds use the plain compiler.
 """
 from functools import lru_cache
 import hashlib
@@ -20,6 +27,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
@@ -165,6 +173,84 @@ def _system_java_home():
     return found.stdout.strip() if found.returncode == 0 else None
 
 
+BUILD_TOOLS = ('ccache', 'cmake', 'ninja', 'pkg-config')
+PROBE_SECONDS = 5
+PROBE_LIFETIME = 300
+_probes = {}
+SHIM = """#!/bin/sh
+# Build Manager pass-through: this host's ccache cannot start, so compile without it.
+# Builds configured while it was bypassed may keep this path; it stays valid.
+case "$1" in
+  ''|-*) echo 'build-manager: ccache is bypassed because it cannot start on this host.' >&2; exit 0 ;;
+esac
+exec "$@"
+"""
+
+
+def shim_directory():
+    return firebase_tools.tools_directory() / 'shims'
+
+
+def probe(executable):
+    """Whether a build tool starts: ``--version`` answers within a few seconds. Cached briefly."""
+    key = str(executable)
+    now = time.monotonic()
+    cached = _probes.get(key)
+    if cached and now - cached[0] < PROBE_LIFETIME:
+        return cached[1]
+    try:
+        found = subprocess.run([key, '--version'], capture_output=True, text=True, timeout=PROBE_SECONDS,
+                               stdin=subprocess.DEVNULL)
+        problem = '' if found.returncode == 0 else (
+            next((line.strip() for line in (found.stderr or found.stdout).splitlines() if line.strip()), '')
+            or f'--version exited with status {found.returncode}')
+    except subprocess.TimeoutExpired:
+        problem = f'--version did not answer within {PROBE_SECONDS} s'
+    except OSError as error:
+        problem = str(error)
+    result = dict(broken=bool(problem), message=problem[:300])
+    _probes[key] = (now, result)
+    return result
+
+
+def repair_hint(name, executable):
+    """``brew reinstall <formula>`` for a Homebrew copy, else a reinstall of that path."""
+    parts = Path(os.path.realpath(executable)).parts
+    if 'Cellar' in parts and parts.index('Cellar') + 1 < len(parts):
+        formula = parts[parts.index('Cellar') + 1]
+        # An upgraded dependency is fixed by the formula's newer bottle; reinstall repairs a current one.
+        return f'brew upgrade {formula}, or brew reinstall {formula} if it is already current'
+    return f'Reinstall {name} ({executable})'
+
+
+def build_tools(path):
+    """Each build tool on ``path`` (the Manager's shim excepted) with whether it starts."""
+    shims = str(shim_directory())
+    entries = os.pathsep.join(entry for entry in path.split(os.pathsep) if entry and entry != shims)
+    rows = {}
+    for name in BUILD_TOOLS:
+        found = shutil.which(name, path=entries)
+        if found:
+            row = dict(path=found, **probe(found))
+            if row['broken']:
+                row['repair'] = repair_hint(name, found)
+            rows[name] = row
+    return rows
+
+
+def ccache_shim():
+    """The pass-through ``ccache`` folder, written once; it is never removed."""
+    folder = shim_directory()
+    executable = folder / 'ccache'
+    if not executable.is_file() or executable.read_text() != SHIM:
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / '.ccache.tmp'
+        temporary.write_text(SHIM)
+        temporary.chmod(0o755)
+        os.replace(temporary, executable)
+    return folder
+
+
 def environment(base):
     """Variables to add to a phase's environment ``base``.
 
@@ -178,6 +264,14 @@ def environment(base):
         if tool.ready():
             folders.append(str(tool.path()))
             added.update(tool.variables())
+    if os.name != 'nt' and build_tools(os.pathsep.join(entries)).get('ccache', {}).get('broken'):
+        # A ccache that cannot start fails every compile; CCACHE_DISABLE cannot help a binary
+        # that never loads, so a pass-through ccache goes first and builds use the plain compiler.
+        try:
+            folders.insert(0, str(ccache_shim()))
+            added['CCACHE_DISABLE'] = '1'
+        except OSError:
+            pass
     if folders:
         added['PATH'] = os.pathsep.join([*folders, *(entry for entry in entries if entry not in folders)])
     sdk = android_sdk(base)
@@ -191,13 +285,32 @@ def environment(base):
 
 
 def used(environment):
-    """Which Node a step with this environment runs, for its result: the Manager's pin or a fallback."""
-    found = shutil.which('node', path=environment.get('PATH', ''))
-    if not found:
-        return {}
-    pinned = Path(found) == firebase_tools.node()
-    return dict(node=dict(path=found, version=firebase_tools.NODE_VERSION if pinned else _version(found),
-                          managed=pinned))
+    """For a step's result: which Node it runs (the Manager's pin or a fallback), and any build
+    tool on its PATH that cannot start, with its fix and whether ccache was bypassed."""
+    path = environment.get('PATH', '')
+    result = {}
+    found = shutil.which('node', path=path)
+    if found:
+        pinned = Path(found) == firebase_tools.node()
+        result['node'] = dict(path=found, version=firebase_tools.NODE_VERSION if pinned else _version(found),
+                              managed=pinned)
+    broken = {name: row for name, row in build_tools(path).items() if row['broken']}
+    if broken:
+        if 'ccache' in broken:
+            shim = shutil.which('ccache', path=path)
+            broken['ccache']['bypassed'] = bool(shim) and Path(shim).parent == shim_directory()
+        result['broken'] = broken
+    return result
+
+
+def broken_warning(tools):
+    """One warning naming each broken build tool and its fix, or ''."""
+    rows = (tools or {}).get('broken') or {}
+    return ' '.join(
+        f"{name} cannot start ({row.get('message') or 'unknown error'})"
+        + ('; this step bypassed it (a build folder configured earlier may still call it by path:'
+           ' reconfigure it)' if row.get('bypassed') else '')
+        + f". Fix: {row.get('repair') or 'reinstall ' + name}." for name, row in sorted(rows.items()))
 
 
 @lru_cache(maxsize=16)
@@ -219,8 +332,16 @@ def status():
         java_home=dict(ready=jdk is not None, path=str(jdk) if jdk else '',
                        message='' if jdk else 'Install a JDK, or set JAVA_HOME.'))
     missing = [name for name, row in rows.items() if not row['ready']]
-    return dict(status='ready' if not missing else 'missing', ready=not missing, tools=rows,
-                message='Shared host tools are ready.' if not missing else 'Missing: ' + ', '.join(missing) + '.')
+    inherited = build_tools(os.environ.get('PATH', ''))
+    broken = sorted(name for name, row in inherited.items() if row['broken'])
+    message = 'Shared host tools are ready.' if not missing else 'Missing: ' + ', '.join(missing) + '.'
+    if broken:
+        message = ('' if not missing else message + ' ') + 'Broken: ' + '; '.join(
+            f"{name} ({inherited[name]['message']}); fix: {inherited[name]['repair']}" for name in broken) + '.'
+        if 'ccache' in broken:
+            message += ' Runs bypass ccache until it is fixed.'
+    return dict(status='missing' if missing else 'broken' if broken else 'ready', ready=not missing and not broken,
+                tools=rows, build_tools=inherited, message=message)
 
 
 def repair(*, confirmed=False):

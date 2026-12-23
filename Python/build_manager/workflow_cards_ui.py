@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QHBoxLayout, QSi
 from commonUtils.ui.card_graph.geometry import port
 from commonUtils.ui.card_graph.qt import CardButton, arrow_polygon, paint_connection
 
+from . import host_tools
 from .review_presentation import phase_category
 from .workflow_icons import NAMES, WorkflowIcons, step_icons
 from .workflow_graph import (layout_positions, visible_dependencies, connection_groups,
@@ -543,6 +544,12 @@ class FlowCanvas(QWidget):
                 + node_label(fact)) if tests else '')
             counts_label.setToolTip(skip_reasons(tests))
             counts_label.setVisible(bool(tests))
+            warning = host_tools.broken_warning(fact.get('host_tools'))
+            if warning:
+                # A broken host build tool fails compiles with errors that never name it.
+                counts_label.setText((counts_label.text() + '\n' if tests else '') + '⚠ ' + warning)
+                counts_label.setWordWrap(True)
+                counts_label.show()
             if fact.get('current_test'):
                 current = fact['current_test']
                 counts_label.setText(f'Running: {current["name"]} · ' +

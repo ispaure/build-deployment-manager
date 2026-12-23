@@ -28,6 +28,22 @@ class CardProgressTests(unittest.TestCase):
             canvas.reset(Plan('Fixture', 'device', {}, (phase,), directory))
             self.assertIsNone(canvas.cards['install'][0].findChild(QLabel, 'approvalBadge'))
 
+    def test_a_broken_host_build_tool_is_named_on_the_card(self):
+        with TemporaryDirectory() as directory:
+            phase = Phase('build', (sys.executable, '-V'), directory)
+            canvas = FlowCanvas()
+            self.addCleanup(canvas.close)
+            plan = Plan('Fixture', 'Build', {}, (phase,), directory)
+            canvas.reset(plan)
+            broken = dict(ccache=dict(path='/opt/homebrew/bin/ccache', broken=True, bypassed=True,
+                                      message='dyld: Library not loaded: libfmt.11.dylib',
+                                      repair='brew upgrade ccache'))
+            canvas.update_facts(plan, {'build': dict(status='failed', host_tools=dict(broken=broken))}, '')
+            label = canvas.cards['build'][2]
+            self.assertFalse(label.isHidden())
+            self.assertIn('ccache cannot start', label.text())
+            self.assertIn('Fix: brew upgrade ccache', label.text())
+
     def test_time_share_paints_duration_in_cell_at_larger_font_sizes(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem

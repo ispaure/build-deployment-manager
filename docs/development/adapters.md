@@ -567,6 +567,22 @@ these tools, and `--shared --update --confirm` installs the pinned ones that are
 missing; the SDK and JDK are only found, never installed. To pin another tool,
 add a `ManagedTool` to `host_tools.MANAGED`.
 
+Phases also inherit the host's build tools from PATH, such as Homebrew's
+`ccache`, `cmake`, `ninja` and `pkg-config` (`host_tools.BUILD_TOOLS`). A
+package-manager upgrade can replace a library one of them links, leaving it
+installed but unable to start; builds then fail with only compile errors. Each
+phase therefore runs `--version` on each one found, with a 5-second timeout,
+cached for five minutes. A tool that fails is recorded in the step result under
+`host_tools.broken` with its error and fix (`brew upgrade <formula>`, or
+`brew reinstall` when it is current), and the step's card warns.
+`tooling --shared` reports the same probe as status `broken`. A broken `ccache`
+is bypassed: `CCACHE_DISABLE=1` cannot help a binary that never loads, so the
+shared tools folder's `shims/ccache`, which runs its arguments unchanged, goes
+first on PATH and builds use the plain compiler. The shim is never removed,
+because a build configured while ccache was bypassed keeps its path. A CMake
+build folder configured earlier may still name the real ccache by path;
+reconfigure it.
+
 Every phase also gets `BUILD_MANAGER_VM_HOME`, the running Manager's checkout.
 Its `VM/` folder holds the ownership receipts of the dedicated Linux and Windows
 test machines. A pinned snapshot has no `VM/` of its own, so `build_manager.vm`

@@ -23,6 +23,7 @@ class HostToolsTests(unittest.TestCase):
         (self.jdk / 'bin').mkdir(parents=True)
         (self.jdk / 'bin/java').touch()
         self.enterContext(mock.patch.object(host_tools, '_system_java_home', return_value=None))
+        self.enterContext(mock.patch.dict(host_tools._probes, clear=True))
 
     def install_node(self):
         executable = firebase_tools.node()
@@ -124,6 +125,64 @@ class HostToolsTests(unittest.TestCase):
         from build_manager.workflow_cards_ui import node_label
         self.assertEqual(node_label(dict(host_tools=host_tools.used(dict(PATH=str(other.parent))))),
                          ' · Node 26.1.0 (not the Manager’s)')
+
+    def brew_tool(self, formula, name, script):
+        """A Homebrew-style install: the Cellar copy, linked from brew/bin."""
+        cellar = self.temp / f'brew/Cellar/{formula}/1.0/bin/{name}'
+        cellar.parent.mkdir(parents=True, exist_ok=True)
+        cellar.write_text('#!/bin/sh\n' + script + '\n')
+        cellar.chmod(0o755)
+        link = self.temp / 'brew/bin' / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(cellar)
+        return link
+
+    @unittest.skipIf(os.name == 'nt', 'Homebrew build tools are POSIX')
+    def test_a_broken_ccache_is_bypassed_named_and_given_its_fix(self):
+        self.brew_tool('ccache', 'ccache', "echo 'dyld[1]: Library not loaded: libfmt.11.dylib' >&2; exit 134")
+        self.brew_tool('cmake', 'cmake', 'echo cmake version 4.1.0')
+        brew = str(self.temp / 'brew/bin')
+        added = host_tools.environment(dict(PATH=brew + os.pathsep + '/usr/bin:/bin'))
+        shims = host_tools.shim_directory()
+        self.assertEqual(added['PATH'].split(os.pathsep)[0], str(shims))
+        self.assertEqual(added['CCACHE_DISABLE'], '1')
+        # The pass-through runs the compiler it was given and accepts ccache's own options.
+        import subprocess
+        shim = str(shims / 'ccache')
+        self.assertEqual(subprocess.run([shim, '/bin/echo', 'compiled'], capture_output=True, text=True).stdout,
+                         'compiled\n')
+        self.assertEqual(subprocess.run([shim, '--version'], capture_output=True).returncode, 0)
+        tools = host_tools.used(dict(PATH=added['PATH']))
+        self.assertEqual(set(tools['broken']), {'ccache'})
+        row = tools['broken']['ccache']
+        self.assertTrue(row['bypassed'])
+        self.assertIn('Library not loaded', row['message'])
+        self.assertEqual(row['repair'], 'brew upgrade ccache, or brew reinstall ccache if it is already current')
+        self.assertIn('bypassed it', host_tools.broken_warning(tools))
+        with mock.patch.dict(os.environ, {'PATH': brew}):
+            report = host_tools.status()
+        self.assertFalse(report['build_tools']['cmake']['broken'])
+        self.assertTrue(report['build_tools']['ccache']['broken'])
+        self.assertIn('Broken: ccache', report['message'])
+        self.assertIn('bypass ccache', report['message'])
+        self.assertFalse(report['ready'])
+        from build_manager.workflow_cards_ui import node_label
+        self.assertEqual(node_label(dict(host_tools=tools)), '')
+
+    @unittest.skipIf(os.name == 'nt', 'Homebrew build tools are POSIX')
+    def test_working_or_slow_build_tools(self):
+        self.brew_tool('ccache', 'ccache', 'echo ccache version 4.12')
+        self.brew_tool('pkgconf', 'pkg-config', 'sleep 5')
+        brew = str(self.temp / 'brew/bin')
+        with mock.patch.object(host_tools, 'PROBE_SECONDS', 0.5):
+            added = host_tools.environment(dict(PATH=brew))
+            tools = host_tools.used(dict(PATH=brew))
+        self.assertNotIn('CCACHE_DISABLE', added)
+        self.assertNotIn(str(host_tools.shim_directory()), added.get('PATH', ''))
+        self.assertEqual(set(tools['broken']), {'pkg-config'})
+        self.assertIn('did not answer', tools['broken']['pkg-config']['message'])
+        self.assertTrue(tools['broken']['pkg-config']['repair'].startswith('brew upgrade pkgconf'))
+        self.assertNotIn('bypassed', host_tools.broken_warning(tools))
 
 
 if __name__ == '__main__':

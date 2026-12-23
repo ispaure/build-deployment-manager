@@ -138,7 +138,7 @@ through them.
 | `testflight` | TestFlight upload and tester group assignment. |
 | `firebase` | Firebase CLI transport. |
 | `firebase_tools` | Pinned Node and Firebase CLI in the tools cache. |
-| `host_tools` | Gives every phase the Manager's pinned Node and Rust first on PATH, plus the installed Android SDK and JDK; records which Node a step ran; `tooling --shared` reports and repairs them. |
+| `host_tools` | Gives every phase the Manager's pinned Node and Rust first on PATH, plus the installed Android SDK and JDK; records which Node a step ran; probes inherited build tools such as ccache and bypasses a broken ccache; `tooling --shared` reports and repairs them. |
 | `google_play` | Google Play internal testing. |
 | `github` | GitHub repository transport. |
 | `cpython_mobile` | CPython mobile preparation. |
