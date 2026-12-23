@@ -15,6 +15,7 @@ data folder is `~/Library/Application Support/BuildDeploymentManager` on macOS,
 | `configuration/shared-settings.json` | Named account references, project bindings and machine settings. |
 | `appearance.json` | Manager text size. |
 | `simulators/ledger.json` | Simulators projects created or adopted through the Manager, under the host's default application data folder. The disk-space view uses it to find unowned simulators. |
+| `resources/scheduler.json` | How many jobs of each work class may run at once on this computer, for every project; see below. |
 | `resources/test-workers.json` | Local worker ceilings under the host's default application data folder, shared even with other registries. |
 
 Use **Project settings…** for validated project edits. Use **Manager settings…
@@ -64,6 +65,20 @@ Plans that participate reserve from both ceilings, including other Manager runs.
 Some project tests use one worker. Compiler, emulator and external-tool
 concurrency follows its own policy. After changing limits, prepare a fresh plan
 so the review shows the current reservations.
+
+## Limit heavy work across projects
+
+`resources/scheduler.json` sets how many jobs of each work class run at once
+on this computer, across every project and `build-manager slot` job. List only
+the classes you change; the others keep defaults sized from the core count:
+one `compile` job (two on 16 or more cores), two `metal-check`, two
+`simulator`, one `device`, and `io` at a quarter of the cores (2–8).
+
+```json
+{ "capacities": { "compile": 1, "metal-check": 2 } }
+```
+
+A change applies to the next job that queues; jobs holding slots keep them.
 
 ## Back up and recover
 

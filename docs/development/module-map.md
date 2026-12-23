@@ -32,6 +32,7 @@ through them.
 | `executor` | Dependency-ordered execution, process ownership and cleanup. |
 | `scheduling` | Pure admission, skip and final-status decisions. |
 | `resources` | Host-wide resource slots across Manager processes. |
+| `scheduler` | Host-wide work classes (`class:<name>` resource slots), their machine capacities in `resources/scheduler.json`, and `build-manager slot`. |
 | `test_workers` | Opt-in test worker reservations. |
 | `locking` | Workspace lock policy over commonUtils locks. |
 | `run_recording` | `result.json` persistence and attempt timing. |

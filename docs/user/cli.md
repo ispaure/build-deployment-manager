@@ -226,6 +226,30 @@ only simulators in the ledger, and NAME must match the record. Take the device
 type and runtime identifiers from `xcrun simctl list devicetypes` and
 `xcrun simctl list runtimes`.
 
+## Share the host with ad-hoc jobs
+
+Heavy work outside a run, such as a hand-started check or a lane script, can
+queue with every run and project for a host-wide slot of its work class:
+
+```sh
+build-manager slot --class metal-check -- ./run-check.sh Retail
+build-manager slot --class compile --wait 600 -- cmake --build build
+```
+
+The classes are `compile`, `metal-check`, `simulator`, `device` and `io`. The
+command runs once a slot is free, with `BUILD_MANAGER_SLOT_CLASS` set to its
+class, and the slot command exits with the command's code. With `--wait
+SECONDS` it gives up after that long, without running the command, and exits
+75. A slot is an operating-system file lock, so a job that is killed frees it
+at once. A command started inside a slot that asks for the same class runs in
+that slot instead of queueing again. A script that cannot wrap one command can
+run `slot --class CLASS --hold`, read the one JSON line it prints once the slot
+is held, and keep its stdin open; closing stdin releases the slot. Leases still
+pick which simulator a job uses: see `simulator lease` above.
+
+How many jobs of each class may run at once is set per computer in
+[`resources/scheduler.json`](configuration-files.md).
+
 ## Scaffold and check a project
 
 Use [Command projects](../development/project-integration.md#command-projects)

@@ -12,6 +12,11 @@ from .profiles import load_profile,save_profile
 from .registry import config_directory
 
 
+# Machine-set capacities (scheduler classes) may change between runs: a lowered capacity only
+# stops new admissions to the slots above it, so no reconcile is needed.
+ELASTIC='class:'
+
+
 class HostResourceSlots:
     def __init__(self,directory=None):
         self.directory=Path(directory) if directory else config_directory()/'resources'
@@ -49,9 +54,9 @@ class HostResourceSlots:
                             raise ValueError('Invalid resource capacity requirement: '+name)
                         key=hashlib.sha256(name.encode()).hexdigest()
                         path=self.directory/(key+'.json');saved=load_profile(path)
-                        if saved and saved.get('capacity')!=capacity:
+                        if saved and saved.get('capacity')!=capacity and not name.startswith(ELASTIC):
                             raise ValueError('Resource capacity changed; explicitly reconcile idle host configuration: '+name)
-                        if not saved or 'name' not in saved:
+                        if not saved or 'name' not in saved or saved.get('capacity')!=capacity:
                             save_profile(path,{'name':name,'capacity':capacity},allowed={'name','capacity'})
                         acquired=0
                         for slot in range(capacity):

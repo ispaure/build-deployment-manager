@@ -160,6 +160,16 @@ def parser_for_cli():
     check.add_argument('--strict', action='store_true',
                        help='Exit 1 unless the status is passed: warnings and not_checked fail too')
     sub.add_parser('where', help='Show which Manager source and interpreter this build-manager command runs')
+    slot = sub.add_parser('slot', help='Run a command in a host-wide work-class slot shared with every run and project')
+    from .scheduler import CLASSES
+    slot.add_argument('--class', dest='work_class', required=True, choices=CLASSES,
+                      help='compile, metal-check, simulator, device or io')
+    slot.add_argument('--wait', type=float, metavar='SECONDS',
+                      help='Most seconds to queue for a slot (default: until one frees); exit 75 if none did')
+    slot.add_argument('--hold', action='store_true',
+                      help='Without a command: print one JSON line once held, keep the slot until stdin closes')
+    slot.add_argument('slot_command', nargs=argparse.REMAINDER, metavar='-- COMMAND',
+                      help='The command to run while the slot is held')
     tooling = sub.add_parser('tooling', help='Check project tooling before adapter imports; explicitly repair its declared dependencies')
     tooling.add_argument('--project')
     tooling.add_argument('--install-cli', action='store_true',
@@ -350,6 +360,9 @@ def execute(args, api):
     if command == 'where':
         from .cli_install import where
         return where()
+    if command == 'slot':
+        from .scheduler import slot
+        return slot(args.work_class, args.slot_command, wait=args.wait, hold=args.hold)
     if command == 'tooling' and args.install_cli:
         if args.project or args.shared or args.update:
             raise ArgumentError('Use --install-cli on its own, with --confirm and an optional --bin.')
@@ -591,6 +604,9 @@ def main(argv=None):
             code = 0 if result['ready'] else 1
         if command == 'simulator' and 'exit_code' in result:
             code = result['exit_code']
+        if command == 'slot':
+            # 75 (EX_TEMPFAIL): no slot freed in time, so the command did not run.
+            code = result['exit_code'] if 'exit_code' in result else 75
         # Existing registration/planning fields stay at the top level.
         emit(dict(result, cli_schema=API_VERSION, command=command, ok=code == 0))
         return code
