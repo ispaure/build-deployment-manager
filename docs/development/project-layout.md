@@ -34,6 +34,12 @@ The layout check leaves those paths alone, steps may run scripts from them,
 and source coverage doesn't count them as uncovered, so they need no entry in
 `commands.excluded`.
 
+An upstream folder may have a standard name: a port whose upstream keeps its
+code in `src/` and its tests and docs in `tests/` and `docs/` lists them, and
+the checks skip them. Files the port adds inside an upstream folder are
+expected and aren't flagged. Only `manager/`, `vendor/`, `local/` and `tmp/`
+are always the project's own and can't be listed.
+
 ## What check-project reports
 
 | Finding | Fix |

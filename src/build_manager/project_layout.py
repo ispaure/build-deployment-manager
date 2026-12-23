@@ -20,6 +20,8 @@ import re
 import subprocess
 
 STANDARD = ('manager', 'src', 'tests', 'docs', 'vendor', 'local', 'tmp')
+# Always the project's own: never an upstream folder. A port's upstream may own src/, tests/ or docs/.
+OURS = ('manager', 'vendor', 'local', 'tmp')
 SCRATCH = ('tmp', 'local')
 # Tool caches that belong under tmp/: steps get variables that put them there.
 CACHES = ('.pytest_cache', '.ruff_cache', '.mypy_cache', '__pycache__', '.hypothesis', '.tox', '.nox', 'htmlcov')
@@ -38,15 +40,20 @@ TEST_SCAN_BYTES = 1_000_000
 
 
 def validate(value):
-    """A descriptor's ``layout``: ``{"upstream": [checkout-relative folders or files]}``."""
+    """A descriptor's ``layout``: ``{"upstream": [checkout-relative folders or files]}``.
+
+    An upstream folder may have a standard name, such as a port's upstream ``src``: the checks
+    then leave it alone, and the project's own files inside it are expected. Only the folders
+    that are always the project's own (``OURS``) are refused.
+    """
     if not isinstance(value, dict) or set(value) - {'upstream'}:
         raise ValueError('layout holds only "upstream", the upstream folders and files kept as they are.')
     upstream = value.get('upstream', [])
     if (not isinstance(upstream, list) or len(set(upstream)) != len(upstream)
             or any(not isinstance(name, str) or not name.strip('/') or name.startswith('/')
-                   or '..' in PurePosixPath(name).parts or name.strip('/') in STANDARD for name in upstream)):
-        raise ValueError('layout.upstream lists distinct checkout-relative folders or files, '
-                         'other than the standard folders.')
+                   or '..' in PurePosixPath(name).parts or name.strip('/') in OURS for name in upstream)):
+        raise ValueError('layout.upstream lists distinct checkout-relative folders or files, other than '
+                         + ', '.join(name + '/' for name in OURS) + ', which are always the project\'s own.')
     return value
 
 

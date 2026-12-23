@@ -94,9 +94,25 @@ class ProjectLayoutTests(unittest.TestCase):
         self.assertEqual(self.codes(descriptor), {})
         project_layout.validate(descriptor['layout'])
         for wrong in ({'upstream': ['/abs']}, {'upstream': ['../out']}, {'upstream': ['tmp']}, {'other': []},
-                      {'upstream': ['a', 'a']}):
+                      {'upstream': ['a', 'a']}, {'upstream': ['manager']}, {'upstream': ['vendor/']},
+                      {'upstream': ['local']}):
             with self.assertRaisesRegex(ValueError, 'layout'):
                 project_layout.validate(wrong)
+
+    def test_an_upstream_may_own_standard_folders_and_the_port_may_add_files_inside(self):
+        descriptor = self.standard()
+        # Upstream's C++ in src/, its own tests and docs; the port adds files beside them.
+        self.write('src/engine/main.cpp', 'int main() {}\n')
+        self.write('src/ports/__init__.py')
+        self.write('tests/upstream_test.py', 'rules = (ROOT / ".gitignore").read_text()\n')
+        self.write('docs/upstream.md', '# Upstream\n')
+        self.write('build/ios_package.py', 'print(1)\n')
+        descriptor['layout'] = {'upstream': ['src', 'tests', 'docs', 'build']}
+        descriptor['commands']['operations']['Port'] = [dict(id='port', effect='build',
+                                                            argv=['python3', 'build/ios_package.py'])]
+        project_layout.validate(descriptor['layout'])
+        self.commit()
+        self.assertEqual(self.codes(descriptor), {})
 
     def test_outside_a_git_work_tree_nothing_is_reported(self):
         plain = self.root.parent / 'plain'
