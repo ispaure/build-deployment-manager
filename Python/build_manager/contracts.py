@@ -21,6 +21,8 @@ import time
 def _child_environment(tests):
     """Return the child environment: the checkout's ``Python/`` first, plus Windows offscreen fonts."""
     environment = dict(os.environ)
+    # Tests never shut down this host's simulators; the reaper's tests call it with fakes.
+    environment['BUILD_MANAGER_REAPER'] = 'off'
     environment['PYTHONPATH'] = os.pathsep.join(filter(None, (str(tests.parent), os.environ.get('PYTHONPATH', ''))))
     # Windows offscreen Qt uses FreeType rather than the native font database.
     # Without a font directory, missing-glyph metrics invalidate layout checks.

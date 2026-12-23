@@ -98,6 +98,36 @@ Waiting jobs say why, for example `2 running, 1 allowed now`. Every process
 shares one load reading, taken at most every 5 seconds and kept in
 `resources/scheduler-state.json`.
 
+### Shut down idle simulators
+
+The Manager shuts down booted simulators that nothing has used for a while, so
+they don't pile up. Something is using a simulator while a lease holds it, or
+while a host program names its UDID: `xcodebuild`, `simctl`, `lldb`, `idb`,
+Appium, Maestro, Detox, fastlane or `xctrace`. A `simctl spawn` counts only
+while it's younger than the timeout, so a forgotten `notifyutil -w` doesn't
+keep a device up for days. A simulator nothing uses is shut down once it has
+been idle for its kind's timeout:
+
+| Kind | Idle minutes |
+| --- | --- |
+| Shared-pool simulators that `simulator lease` lends | 10 (`shared_minutes`) |
+| Simulators a project recorded | 30 (`recorded_minutes`) |
+| Unowned and Xcode-default simulators | 60 (`unowned_minutes`), and never while Simulator.app is open |
+
+Each shutdown is logged with its reason in `resources/reaper.log`. A pass runs
+when a run or a `slot` job starts, at most every 5 minutes, and whenever you
+run `build-manager reap`. Change the timeouts, list simulators to leave alone
+by UDID or name, turn on dry-run or turn reaping off under `reaper`:
+
+```json
+{ "reaper": { "shared_minutes": 10, "recorded_minutes": 30, "unowned_minutes": 60,
+              "never": ["Demo iPad"], "dry_run": false, "enabled": true } }
+```
+
+The reaper's idle clock starts at the first pass that finds a simulator idle,
+so a device booted long before any pass gets its full timeout. Android
+emulators and virtual machines aren't reaped yet.
+
 ## Back up and recover
 
 Close the Manager before backing up or editing JSON. Copy `configuration/`

@@ -428,6 +428,8 @@ def run_plan(plan, output, *, confirmed=False, resume=False, approval_identities
     """
     plan = Plan.from_data(plan.data()) if isinstance(plan, Plan) else Plan.load(plan)
     output = Path(output).resolve()
+    from .idle_reaper import in_background
+    in_background()  # Shut down simulators left idle, at most every few minutes, without waiting.
     if expected_identity is not None and plan.identity != expected_identity:
         raise ValueError('Plan identity changed; inspect the current plan before execution.')
     cancelled = cancelled or Event()

@@ -162,6 +162,9 @@ def parser_for_cli():
     check.add_argument('--strict', action='store_true',
                        help='Exit 1 unless the status is passed: warnings and not_checked fail too')
     sub.add_parser('where', help='Show which Manager source and interpreter this build-manager command runs')
+    reap = sub.add_parser('reap', help='Shut down booted simulators nothing has used past their idle timeout')
+    reap.add_argument('--dry-run', action='store_true', default=None,
+                      help='List what would be shut down, and shut nothing down')
     slot = sub.add_parser('slot', help='Run a command in a host-wide work-class slot shared with every run and project')
     from .scheduler import CLASSES
     slot.add_argument('--class', dest='work_class', required=True, choices=CLASSES,
@@ -365,6 +368,9 @@ def execute(args, api):
     if command == 'slot':
         from .scheduler import slot
         return slot(args.work_class, args.slot_command, wait=args.wait, hold=args.hold)
+    if command == 'reap':
+        from .idle_reaper import run as reap_now
+        return reap_now(dry_run=args.dry_run)
     if command == 'tooling' and args.install_cli:
         if args.project or args.shared or args.update:
             raise ArgumentError('Use --install-cli on its own, with --confirm and an optional --bin.')

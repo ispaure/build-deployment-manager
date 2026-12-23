@@ -144,8 +144,10 @@ SAMPLE_SECONDS = 5.0
 
 
 def validate(values):
-    if not isinstance(values, dict) or set(values) - {'capacities', 'admission'}:
-        raise ValueError('scheduler.json holds only "capacities" and "admission".')
+    if not isinstance(values, dict) or set(values) - {'capacities', 'admission', 'reaper'}:
+        raise ValueError('scheduler.json holds only "capacities", "admission" and "reaper".')
+    from .idle_reaper import validate as validate_reaper
+    validate_reaper(values.get('reaper', {}))
     capacities = values.get('capacities', {})
     if (not isinstance(capacities, dict) or set(capacities) - set(CLASSES)
             or any(type(value) is not int or not 1 <= value <= 64 for value in capacities.values())):
@@ -168,19 +170,22 @@ def validate(values):
 def machine_settings(directory=None):
     """The machine's class capacities and admission rules: saved values over the defaults."""
     saved = validate(load_profile(settings_path(directory)) or {})
+    from .idle_reaper import DEFAULTS as REAPER
     return dict(capacities={**default_capacities(), **saved.get('capacities', {})},
-                admission={**DEFAULT_ADMISSION, **saved.get('admission', {})})
+                admission={**DEFAULT_ADMISSION, **saved.get('admission', {})},
+                reaper={**REAPER, **saved.get('reaper', {})})
 
 
-def configure(capacities=None, directory=None, *, admission=None):
-    """Save capacities or admission rules for some keys; the others keep their saved or default values."""
+def configure(capacities=None, directory=None, *, admission=None, reaper=None):
+    """Save capacities, admission or reaper rules for some keys; the others keep their saved or default values."""
     path = settings_path(directory)
     saved = load_profile(path) or {}
     values = dict(capacities={**saved.get('capacities', {}), **dict(capacities or {})},
-                  admission={**saved.get('admission', {}), **dict(admission or {})})
+                  admission={**saved.get('admission', {}), **dict(admission or {})},
+                  reaper={**saved.get('reaper', {}), **dict(reaper or {})})
     validate(values)
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_profile(path, values, allowed={'capacities', 'admission'})
+    save_profile(path, values, allowed={'capacities', 'admission', 'reaper'})
     return machine_settings(directory)
 
 
@@ -267,6 +272,8 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
     ``stdin`` reaches end of file, so a script that keeps the pipe open holds it.
     """
     import json
+    from .idle_reaper import in_background
+    in_background(directory)
     command = list(command)
     if command[:1] == ['--']:
         command = command[1:]

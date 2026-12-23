@@ -226,6 +226,18 @@ only simulators in the ledger, and NAME must match the record. Take the device
 type and runtime identifiers from `xcrun simctl list devicetypes` and
 `xcrun simctl list runtimes`.
 
+## Shut down idle simulators
+
+```bash
+build-manager reap --dry-run
+```
+
+This lists each booted simulator with why it's kept, or why it would be shut
+down. Without `--dry-run`, it shuts down the ones idle past their timeout. Runs
+and `slot` jobs also start a pass, at most every 5 minutes. See
+[idle simulators](configuration-files.md#shut-down-idle-simulators) for the
+timeouts and the never-reap list.
+
 ## Share the host with ad-hoc jobs
 
 Heavy work outside a run, such as a hand-started check or a lane script, can
