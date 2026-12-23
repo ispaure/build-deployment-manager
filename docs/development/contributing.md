@@ -30,6 +30,13 @@ intact.
 - Keep one coherent change per commit. Generated caches, `tmp/` and `VM/` stay out of Git.
 - Never commit credentials. Settings hold protected references only; see [settings and migration](migration.md).
 
+## Checkouts from before the src/ layout
+
+A checkout updated from before the `src/` layout can keep an ignored `Python/`
+folder holding only two links, `build_manager` to `../src/build_manager` and
+`commonUtils` to `../vendor/commonUtils`, for project scripts that still name
+`Python/`. Remove it once no project does.
+
 ## Bump the commonUtils pin
 
 `vendor/commonUtils` is a submodule pinned to an exact commit. Shared APIs
