@@ -366,6 +366,8 @@ class ProjectBridge:
             identity['host_tools'] = list(self.descriptor['host_tools'])
         if self.descriptor.get('priority'):
             identity['priority'] = self.descriptor['priority']
+        if self.descriptor.get('work_limits'):
+            identity['work_limits'] = dict(self.descriptor['work_limits'])
         from .scheduler import classify
         plan, sources = classify(plan, self.descriptor.get('work_classes'))
         if sources:
@@ -434,6 +436,8 @@ class ProjectBridge:
             identity['host_tools'] = list(self.descriptor['host_tools'])
         if self.descriptor.get('priority'):
             identity['priority'] = self.descriptor['priority']
+        if self.descriptor.get('work_limits'):
+            identity['work_limits'] = dict(self.descriptor['work_limits'])
         from .scheduler import classify
         plan, sources = classify(plan, self.descriptor.get('work_classes'))
         if sources:

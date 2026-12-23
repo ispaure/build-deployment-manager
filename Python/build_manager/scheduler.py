@@ -253,16 +253,27 @@ def host_state(directory=None, *, load=None, pressure=memory_pressure, clock=Non
     return dict(mode=mode, load_per_core=per_core, pressure=level)
 
 
-def ticket(directory=None, *, project='', priority=None):
-    """A place in the host-wide line for the work classes (see work_queue)."""
+def ticket(directory=None, *, project='', priority=None, work_limits=None):
+    """A place in the host-wide line for the work classes (see work_queue).
+
+    ``work_limits`` are the project's own lower limits per class; a slot job a step starts
+    inherits its step's from BUILD_MANAGER_WORK_LIMITS.
+    """
+    import json
     import os
     from .resources import HostResourceSlots
-    from .work_queue import PRIORITY_ENVIRONMENT, Ticket
+    from .work_queue import LIMITS_ENVIRONMENT, PRIORITY_ENVIRONMENT, Ticket, validate_limits
     from .simulator_ledger import PROJECT_ENVIRONMENT
+    if work_limits is None:
+        try:
+            work_limits = validate_limits(json.loads(os.environ.get(LIMITS_ENVIRONMENT) or '{}'))
+        except ValueError:
+            work_limits = {}
     return Ticket(HostResourceSlots(directory).directory, rules=machine_settings(directory)['queue'],
                   project=project or os.environ.get(PROJECT_ENVIRONMENT, ''),
                   priority=priority or os.environ.get(PRIORITY_ENVIRONMENT) or 'normal',
-                  applies=lambda name: name.startswith(ELASTIC))
+                  applies=lambda name: name.startswith(ELASTIC),
+                  limits={resource(name): value for name, value in work_limits.items()})
 
 
 def limits(directory=None, **sampling):

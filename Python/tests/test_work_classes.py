@@ -55,6 +55,23 @@ class WorkClassTests(unittest.TestCase):
                          (2, 2, [dict(slot=0, project='ad-hoc')], []))
         self.assertNotIn('simulators', shown)
 
+    def test_a_project_limit_holds_its_jobs_below_the_machines_capacity(self):
+        scheduler.configure({'compile': 2}, self.directory)
+        self.holder()  # An ad-hoc job holds one of two compile slots.
+        os.environ['BUILD_MANAGER_WORK_LIMITS'] = json.dumps({'compile': 1})
+        notes = []
+        capped = scheduler.slot('compile', ['true'], wait=0, directory=self.directory, message=notes.append)
+        self.assertEqual(capped['status'], 'busy')
+        self.assertIn('ad-hoc allows 1 at once', notes[0])
+        # Another project, or the same one without its limit, still gets the free slot.
+        self.assertEqual(scheduler.slot('compile', ['true'], wait=0, directory=self.directory,
+                                        project='other')['status'], 'passed')
+        del os.environ['BUILD_MANAGER_WORK_LIMITS']
+        self.assertEqual(scheduler.slot('compile', ['true'], wait=0, directory=self.directory)['status'], 'passed')
+        from build_manager.work_queue import validate_limits
+        with self.assertRaisesRegex(ValueError, 'whole numbers 1–64'):
+            validate_limits({'compile': 0})
+
     def test_capacities_default_from_the_core_count_and_saved_ones_override_some(self):
         self.assertEqual(scheduler.default_capacities(8)['compile'], 1)
         self.assertEqual(scheduler.default_capacities(24)['compile'], 2)

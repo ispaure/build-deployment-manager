@@ -437,6 +437,17 @@ Waiting steps take freed slots in rank order: a project can declare
 `"priority": "low"` or `"high"` (default `normal`) in `build-project.json`,
 and a `build-manager slot` job a step starts waits at that step's priority. See
 [wait in line](../user/configuration-files.md#wait-in-line).
+
+A project can also hold fewer slots of a class at once than the machine
+allows, for example to keep its walks from filling every `metal-check` slot:
+
+```json
+{ "work_limits": { "metal-check": 1 } }
+```
+
+A project limit only lowers its own share: it never raises a class's capacity,
+and a `build-manager slot` job a step starts counts against the same limit. A
+step held back by it says so, for example `MyProject allows 1 at once`.
 `check-project` lists each prepared plan's steps under `work_classes`, with the
 class and its source (`adapter`, `project`, `default`, `command` or `none`), so
 a project adds `work_classes` only where the defaults are wrong.

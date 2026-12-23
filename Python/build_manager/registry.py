@@ -101,6 +101,9 @@ def read_project_descriptor(root):
         from .work_queue import priority_name
         if not isinstance(data['priority'], str) or priority_name(data['priority']) != data['priority']:
             raise ValueError('A project priority is low, normal or high.')
+    if 'work_limits' in data:
+        from .work_queue import validate_limits
+        validate_limits(data['work_limits'])
     if 'buildkit_api' in data:
         from .buildkit import mismatch
         if mismatch(data['buildkit_api']):

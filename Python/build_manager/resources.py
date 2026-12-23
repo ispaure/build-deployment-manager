@@ -97,6 +97,10 @@ class HostResourceSlots:
                                 free.append((slot,probe))
                             busy=len(busy_slots)
                             for _,probe in free[amount:]:probe.close()
+                            capped=ticket.capped(name,key,busy_slots) if lined else ''
+                            if capped:
+                                for _,probe in free[:amount]:probe.close()
+                                raise RuntimeError(f'Waiting for resource: {name} ({capped})')
                             room=min(len(free),limit-busy)
                             if room<amount:
                                 for _,probe in free[:amount]:probe.close()

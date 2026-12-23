@@ -299,6 +299,7 @@ class Executor:
         self.host_tools = tuple(plan.adapter.get('host_tools') or ())
         # The project's place in the host-wide line for work classes (see work_queue).
         self.priority = plan.adapter.get('priority') or None
+        self.work_limits = dict(plan.adapter.get('work_limits') or {})
         if not resume and not retry_failed:
             raise ValueError('Retaining failed phases requires resuming an existing run.')
         requires_confirmation = plan.effect in EXTERNAL or plan.settings.get('authorize_deliveries_at_start') is True
@@ -368,13 +369,17 @@ class Executor:
                         requirements.update(extra)
                         capacities.update(ceilings)
                     phase = replace(phase, environment={**phase.environment, **holding(work_class)})
-                if self.priority:
-                    from .work_queue import PRIORITY_ENVIRONMENT
-                    # A slot job the step starts waits at the step's priority.
-                    phase = replace(phase, environment={PRIORITY_ENVIRONMENT: self.priority, **phase.environment})
+                from .work_queue import LIMITS_ENVIRONMENT, PRIORITY_ENVIRONMENT
+                # A slot job the step starts waits at the step's priority, within its project's limits.
+                inherited = {PRIORITY_ENVIRONMENT: self.priority} if self.priority else {}
+                if self.work_limits:
+                    inherited[LIMITS_ENVIRONMENT] = json.dumps(self.work_limits, sort_keys=True)
+                if inherited:
+                    phase = replace(phase, environment={**inherited, **phase.environment})
                 # Queueing for shared slots is not running: phase.timeout starts at launch.
                 queued_at = time.monotonic()
-                place = ticket(resources.directory, project=self.project, priority=self.priority)
+                place = ticket(resources.directory, project=self.project, priority=self.priority,
+                               work_limits=self.work_limits)
                 with resources.acquire(requirements, capacities, cancelled=self.cancelled, limits=limits(resources.directory),
                         ticket=place,
                         timeout=None, event=lambda value:self.event(dict(value, phase=phase.id)), cleanup=phase.always,

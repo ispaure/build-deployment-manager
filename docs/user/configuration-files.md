@@ -113,7 +113,10 @@ started waiting first. A waiting job says how many are ahead, for example
 ```
 
 A project sets its priority with `"priority": "low"` in `build-project.json`;
-`build-manager slot --priority` sets a slot job's.
+`build-manager slot --priority` sets a slot job's. A project can also hold
+fewer slots of a class than the machine allows, with `work_limits` (see
+[work classes](../development/project-integration.md#work-classes)); machine
+capacities are the ceiling every project shares.
 
 ### Shut down idle simulators
 

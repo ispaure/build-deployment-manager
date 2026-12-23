@@ -24,6 +24,7 @@ from .profiles import load_profile, save_profile
 
 PRIORITIES = {'low': -1, 'normal': 0, 'high': 1}
 PRIORITY_ENVIRONMENT = 'BUILD_MANAGER_PRIORITY'
+LIMITS_ENVIRONMENT = 'BUILD_MANAGER_WORK_LIMITS'
 DEFAULTS = dict(aging_minutes=10, fair_share=True)
 TICKET_FIELDS = {'project', 'priority', 'filed', 'pid'}
 HOLDER_FIELDS = {'project', 'pid'}
@@ -46,6 +47,15 @@ def priority_name(value):
     return value
 
 
+def validate_limits(values):
+    """A project's ``work_limits``: the most slots of each class its jobs hold at once."""
+    from .scheduler import CLASSES
+    if (not isinstance(values, dict) or set(values) - set(CLASSES)
+            or any(type(value) is not int or not 1 <= value <= 64 for value in values.values())):
+        raise ValueError('work_limits maps work classes (' + ', '.join(CLASSES) + ') to whole numbers 1–64.')
+    return values
+
+
 def alive(pid):
     if pid == os.getpid():
         return True
@@ -62,13 +72,15 @@ class Ticket:
     """One job's place in line for the work classes it waits on."""
 
     def __init__(self, directory, *, project='', priority='normal', rules=None, clock=time.time,
-                 applies=lambda name: True):
+                 applies=lambda name: True, limits=None):
         self.directory = Path(directory)
         self.project = project or 'ad-hoc'
         self.priority = priority_name(priority)
         self.rules = {**DEFAULTS, **(rules or {})}
         self.clock = clock
         self.applies = applies
+        # The project's own lower limits, by resource name: {'class:compile': 1}.
+        self.limits = dict(limits or {})
         self.id = uuid4().hex
         self.filed = {}       # name -> ticket path
         self.holding = []     # holder record paths
@@ -86,6 +98,22 @@ class Ticket:
             score -= held.get(ticket.get('project'), 0)
         return (-score, ticket['filed'], ticket['id'])
 
+    def _held(self, key, busy):
+        """{project: slots held} among the ``busy`` slots of one resource."""
+        held = {}
+        for slot in busy:
+            record = load_profile(self._holder(key, slot)) or {}
+            if record.get('pid') and alive(record['pid']):
+                held[record.get('project')] = held.get(record.get('project'), 0) + 1
+        return held
+
+    def capped(self, name, key, busy):
+        """Why the project's own limit keeps this job waiting, or ''."""
+        limit = self.limits.get(name)
+        if limit and self._held(key, busy).get(self.project, 0) >= limit:
+            return f'{self.project} allows {limit} at once'
+        return ''
+
     def ahead(self, name, key, room, busy):
         """How many live tickets rank before this one beyond the ``room`` slots free now; 0 admits."""
         line = self._line(name)
@@ -95,11 +123,7 @@ class Ticket:
             save_profile(path, dict(project=self.project, priority=self.priority, filed=self.clock(),
                                     pid=os.getpid()), allowed=TICKET_FIELDS)
             self.filed[name] = path
-        held = {}
-        for slot in busy:
-            record = load_profile(self._holder(key, slot)) or {}
-            if record.get('pid') and alive(record['pid']):
-                held[record.get('project')] = held.get(record.get('project'), 0) + 1
+        held = self._held(key, busy)
         tickets = []
         for path in line.glob('*.json'):
             ticket = load_profile(path) or {}
