@@ -599,7 +599,7 @@ never by a project or game that uses them.
 | --- | --- | --- |
 | `packaging.zip_app(app, archive, store=False)` | `packaging zip-app APP ARCHIVE [--store]` or `--find-in FOLDER` | Zips an .app with the .app as the top level, without resource forks, extended attributes or quarantine flags, and refuses an archive that would hold AppleDouble `._` sidecars, which break unpacking on a device. |
 | `toolchains.unity.ensure(version, changeset, modules=('ios',))` (API 1.1) | `toolchains.unity ensure VERSION CHANGESET [--module ios ...]`, `list`, `remove VERSION CHANGESET` | Fetches a Unity editor and its platform modules at an exact version and changeset from Unity's public release API into the shared tools folder (`unity/<version>-<changeset>/`), once for every project, and returns the folder. It checks each package's size and checksum and refuses a changeset that doesn't match. Nothing is installed system-wide, and no Unity account is needed. A later module is added beside the editor without fetching it again; a lock keeps two projects from fetching at once. macOS only. |
-| `signing.xcodebuild_arguments`, `export_options`, `resign`, `verify`, `identity` (API 1.2) | `signing xcodebuild-args`, `export-options`, `resign`, `verify`, `identity` | Signs, re-signs and verifies iOS apps and their extensions and watch apps from the Manager's Apple signing values; see [Apple signing helper](#apple-signing-helper). |
+| `signing.xcodebuild_arguments`, `export_options`, `resign`, `verify`, `identity` (API 1.2); `developer_id_sign`, `developer_id_verify`, `notarize`, `requirements` (API 1.3) | `signing xcodebuild-args`, `export-options`, `resign`, `verify`, `identity`, `developer-id-status`, `developer-id-sign`, `developer-id-verify`, `notarize` | Signs, re-signs and verifies iOS and tvOS apps and their extensions and watch apps from the Manager's Apple signing values, checks designated requirements and CDHashes, and signs and notarizes macOS apps for Developer ID; see [Apple signing helper](#apple-signing-helper). |
 | `build_info.revision(root)`, `build_info.write(output, kind, bundle_id=, **facts)` | `build_info revision`, `build_info write OUTPUT KIND [--bundle-id ID] [--fact K=V]` | Names the revision a build came from: the plan's captured one inside a run, `git describe` only in a real checkout, else `unknown`, never the live checkout around a capture. `write` stamps it in `build-info-KIND.json` with the time and other facts. |
 
 ### Concurrent operations
@@ -737,7 +737,16 @@ A target's bundle ID starts with the app's. It follows the app's team and
 always uses Automatic; its capabilities are those it declares. Each target is
 resolved, refreshed and verified on its own. A watchOS target's refresh seed is
 a watch app (SDK `watchos`, device family 4), and connected iPhones are not its
-destinations. A profile without a declared App Group is a problem and starts
+destinations.
+
+The app itself may set `"platform": "tvos"`. An iOS app with a tvOS version
+declares it as a target with `"platform": "tvos"`, which may share the app's
+bundle ID: `{"name": "tv", "bundle_id": "com.example.game", "platform": "tvos"}`.
+Bundles are told apart by bundle ID and platform family: an iOS app with its
+extensions and watch apps, or a tvOS app with its extensions. Each platform
+uses only profiles Apple made for it. A tvOS refresh seed builds a tvOS app
+(SDK `appletvos`, device family 3); Xcode registers an Apple TV when it builds
+to it once. A profile without a declared App Group is a problem and starts
 a refresh, which asks Xcode for the group. Development builds never use an App
 Store profile, and distribution never uses a development one.
 
@@ -749,8 +758,10 @@ Builds receive the resolved values:
 - `app_groups`, `keychain_groups`.
 - `targets`: one row per target with its `name`, `platform`, `profile` and the
   same capability fields.
-- `distribution`: `{bundle_id: UUID}` of the newest installed App Store profile
-  for each bundle.
+- `platform` and `distribution_profile` for the app; each target row also has
+  its own `distribution_profile`, the newest installed App Store profile for its
+  bundle and platform.
+- `distribution`: `{bundle_id: UUID}` of those for the app's own platform family.
 - `xcodebuild_authentication` and `problems`, which include each target's
   problems prefixed with its name.
 
@@ -763,17 +774,22 @@ Manager with `python -m build_manager.apple_signing BUNDLE_ID TEAM --icloud`.
 
 #### Apple signing helper
 
-`build_manager.buildkit.signing` (build helper API 1.2) turns those values into
+`build_manager.buildkit.signing` (build helper API 1.2; tvOS, requirements and
+Developer ID need 1.3) turns those values into
 what a build needs. It reads `BUILD_MANAGER_SETTINGS`, or takes a bridge
 request's `apple_signing` mapping through `signing.values(mapping)`:
 
 | Task | Command | Python |
 | --- | --- | --- |
-| Sign an `xcodebuild build` or `archive` | `signing xcodebuild-args [--distribution]` prints `{"argv": [...]}` | `xcodebuild_arguments(values, distribution=False)` |
-| Export an archive for TestFlight | `signing export-options OUTPUT.plist [--automatic]` | `export_options(values, automatic=False)` |
+| Sign an `xcodebuild build` or `archive` | `signing xcodebuild-args [--distribution] [--platform tvos]` prints `{"argv": [...]}` | `xcodebuild_arguments(values, distribution=False, platform=None)` |
+| Export an archive for TestFlight | `signing export-options OUTPUT.plist [--automatic] [--platform tvos]` | `export_options(values, automatic=False, platform=None)` |
 | Re-sign a prebuilt `.app`, ZIP or IPA (CMake, Unity, manual bundles, an unsigned guest build) | `signing resign PACKAGE OUTPUT [--distribution] [--entitlements FILE]` | `resign(package, output, values, distribution=False, extra=None, devices=())` |
-| Verify a signed app and every nested bundle | `signing verify PACKAGE [--distribution]`, exits 1 on problems | `verify(package, values, distribution=False, devices=())` |
-| Pick a keychain identity | `signing identity [--distribution \| --developer-id] [--profile UUID]` | `identity(profile=None, purpose='development')` |
+| Verify a signed app and every nested bundle | `signing verify PACKAGE [--distribution] [--requirement] [--certificate SHA1] [--cdhash PATH=HASH]`, exits 1 on problems | `verify(package, values, distribution=False, devices=(), requirement=False, certificate=None, cdhashes=None)` |
+| Pick a keychain identity | `signing identity [--distribution \| --developer-id] [--profile UUID]` | `identity(profile=None, purpose='development', team='')` |
+| Check that a Mac can sign and notarize for Developer ID | `signing developer-id-status` | `developer_id_status(values)` |
+| Sign a macOS app for distribution outside the App Store | `signing developer-id-sign APP [OUTPUT.app] [--entitlements FILE]` | `developer_id_sign(app, values, output=None, entitlements_file=None)` |
+| Verify a Developer ID app | `signing developer-id-verify APP [--signed-only] [--cdhash PATH=HASH]`, exits 1 on problems | `developer_id_verify(app, values, notarized=True, cdhashes=None)` |
+| Notarize and staple an `.app`, ZIP, disk image or installer | `signing notarize PATH [--no-staple]` | `notarize(path, values, staple=True)` |
 
 Development arguments use Automatic signing with the team, Apple Development,
 `-allowProvisioningUpdates`, `-allowProvisioningDeviceRegistration` and the
@@ -808,8 +824,43 @@ Verification checks:
 - For development, the connected devices (`BUILD_MANAGER_IOS_DEVICES`).
 - The signed entitlements.
 
-It lists declared iOS targets missing from the app. `apple_resign`, the
-command that signs a guest build here, now delegates to this helper.
+It lists declared targets missing from the app (watch apps excepted). `resign`
+and `verify` read the platform from the built app, so a tvOS app uses the tvOS
+bundles; `--platform tvos` does the same for xcodebuild and export options. The
+build's own app also gets the unsuffixed variables, so a tvOS app named `tv`
+gets both `BUILD_MANAGER_BUNDLE_ID` and `BUILD_MANAGER_BUNDLE_ID_TV`.
+`apple_resign`, the command that signs a guest build here, delegates to this
+helper.
+
+`verify --requirement` adds `code` to the report: each bundle, framework and
+dylib with its identifier, designated requirement and CDHash. Each must satisfy
+`identifier "<id>" and anchor apple generic and certificate leaf[subject.OU] = "<team>"`,
+checked with `codesign --verify -R`. `--certificate SHA1` adds
+`certificate leaf = H"<SHA1>"`, pinning the identity a reviewed plan chose.
+`--cdhash` compares a recorded CDHash, keyed by the path from the app's folder
+(`Game.app/Frameworks/Engine.framework`) or by identifier.
+
+Developer ID signing, for macOS apps outside the App Store, needs only the team,
+not a profile. Problems with the iOS signing don't stop it.
+- `developer-id-sign` uses the team's Developer ID Application identity with
+  the hardened runtime and a secure timestamp. It signs inside out:
+  1. Loose Mach-O files, found by their header. Each gets the stable identifier
+     `<app id>.<file name>`.
+  2. Nested apps, frameworks, extensions, XPC services and plug-ins.
+  3. The app, with `--entitlements`. Entitlements with `get-task-allow` are
+     refused.
+- `developer-id-verify` checks:
+  - `codesign --verify --strict --deep`.
+  - Each piece's Developer ID authority, hardened runtime, timestamp,
+    requirement and CDHash.
+  - Unless `--signed-only`: `spctl --assess --type execute` and
+    `stapler validate`.
+- `notarize` zips an app with `ditto`, submits it with `xcrun notarytool submit
+  --wait` and the Manager's App Store Connect API key (the key xcodebuild gets),
+  and staples the ticket. For a ZIP, it staples the app inside and zips it
+  again. A rejection names the notary log's issues.
+- `developer-id-status` names what this Mac lacks: the team, a Developer ID
+  Application certificate for it, or the key.
 
 ## Shared guest execution
 

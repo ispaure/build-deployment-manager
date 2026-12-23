@@ -78,7 +78,7 @@ class ToolbarGoalTests(unittest.TestCase):
         self.assertEqual(set(window.menu_actions), {'Locate moved checkout…', 'Remove registration',
             'Manage build storage…'})
         # Manager-wide actions sit above the run tabs, not in a project's menu.
-        self.assertEqual(set(window.manager_actions), {'General…', 'Accounts…', 'Test machines…', 'Devices…',
+        self.assertEqual(set(window.manager_actions), {'General…', 'Accounts…', 'Test machines…', 'Devices…', 'Apple signing…',
                                                        'Manager diagnostics…'})
         for control in (window.add_project_button, window.manager_settings_button, window.help_button):
             self.assertTrue(window.manager_bar.isAncestorOf(control))

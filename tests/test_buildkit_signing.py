@@ -49,7 +49,7 @@ def key(path):
 
 class FakeTools:
     def __init__(self):
-        self.calls, self.signed = [], {}
+        self.calls, self.signed, self.sha1 = [], {}, {}
 
     def __call__(self, argv, **options):
         self.calls.append(argv)
@@ -64,7 +64,23 @@ class FakeTools:
             target = argv[-1]
             entitled = argv[argv.index('--entitlements') + 1] if '--entitlements' in argv else None
             self.signed[key(target)] = plistlib.loads(Path(entitled).read_bytes()) if entitled else {}
+            info = Path(target) / 'Info.plist'
+            self.sha1[key(target)] = (argv[argv.index('--sign') + 1],
+                                      plistlib.loads(info.read_bytes())['CFBundleIdentifier'] if info.is_file()
+                                      else Path(target).stem)
             return subprocess.CompletedProcess(argv, 0, b'', b'')
+        if tool == 'codesign' and argv[1] in ('-dvvv', '-d') and argv[2:3] != ['--entitlements']:
+            sha1, identifier = self.sha1[key(argv[-1])]
+            if argv[1] == '-d':
+                return subprocess.CompletedProcess(argv, 0, f'designated => identifier "{identifier}" and anchor apple '
+                                                   f'generic and certificate leaf[subject.OU] = {TEAM}', '')
+            return subprocess.CompletedProcess(argv, 0, '', f'Identifier={identifier}\nTeamIdentifier={TEAM}\n'
+                                               f'CDHash=hash-{Path(argv[-1]).name}\n')
+        if tool == 'codesign' and any(part.startswith('-R=') for part in argv):
+            sha1, identifier = self.sha1[key(argv[-1])]
+            wanted = next(part for part in argv if part.startswith('-R='))
+            ok = f'identifier "{identifier}"' in wanted and ('H"' not in wanted or f'H"{sha1}"' in wanted)
+            return subprocess.CompletedProcess(argv, 0 if ok else 3, b'', b'')
         if tool == 'codesign' and '-d' in argv:
             return subprocess.CompletedProcess(argv, 0, b'Executable=x\n' + plistlib.dumps(self.signed.get(key(argv[-1]), {})),
                                                b'')
@@ -189,6 +205,69 @@ class SigningTests(unittest.TestCase):
         stranger = dict(self.profiles['AAAA-APP'], DeveloperCertificates=[b'elsewhere'])
         with self.assertRaisesRegex(signing.SigningError, 'keychain'):
             signing.identity(stranger, run=self.tools)
+
+
+
+class RequirementTests(unittest.TestCase):
+    def setUp(self):
+        SigningTests.setUp(self)
+
+    def test_verify_checks_each_bundles_requirement_and_reports_its_cdhash(self):
+        output = self.root / 'signed/Game.app'
+        signing.resign(self.app, output, self.values, home=self.home, run=self.tools)
+        report = signing.verify(output, self.values, requirement=True, certificate=SHA1,
+                                cdhashes={'Game.app': 'hash-Game.app'}, run=self.tools)
+        self.assertEqual(report['problems'], [])
+        self.assertEqual([row['path'] for row in report['code']],
+                         ['Game.app/Frameworks/Lib.framework', 'Game.app/PlugIns/Widget.appex/Frameworks/Lib.framework',
+                          'Game.app', 'Game.app/PlugIns/Widget.appex'])
+        self.assertEqual(report['code'][2]['identifier'], APP)
+        pinned = signing.verify(output, self.values, certificate=DIST_SHA1, cdhashes={WIDGET: 'other'}, run=self.tools)
+        text = ' '.join(pinned['problems'])
+        self.assertIn('does not satisfy', text)
+        self.assertIn('not the recorded other', text)
+        self.assertNotIn('code', signing.verify(output, self.values, run=self.tools))
+
+
+class TvSigningTests(unittest.TestCase):
+    """A tvOS app sharing the iOS app's bundle ID signs with its own tvOS profiles."""
+
+    def setUp(self):
+        SigningTests.setUp(self)
+        settings = dict(SETTINGS, **{'apple.targets': [*SETTINGS['apple.targets'],
+            dict(name='tv', bundle_id=APP, platform='tvos', profile='CCCC-TV', distribution_profile='DDDD-TV',
+                 icloud_container='', entitlements=[], app_groups=[], keychain_groups=[], problems=[])]})
+        self.values = signing.values(settings)
+        folder = self.home / signing.PROFILE_DIRECTORIES[0]
+        for uuid, development in (('CCCC-TV', True), ('DDDD-TV', False)):
+            (folder / f'{uuid}.mobileprovision').write_bytes(plistlib.dumps(
+                dict(profile(uuid, APP, development=development, groups=()), Platform=['tvOS'])))
+        self.tv = self.root / 'TV/Game.app'
+        (self.tv / 'Frameworks/Lib.framework').mkdir(parents=True)
+        (self.tv / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=APP,
+                                                                 CFBundleSupportedPlatforms=['AppleTVOS'])))
+
+    def test_tvos_arguments_and_export_use_the_tvos_bundles(self):
+        development = signing.xcodebuild_arguments(self.values, platform='tvos')
+        self.assertIn('BUILD_MANAGER_BUNDLE_ID=' + APP, development)
+        self.assertIn('BUILD_MANAGER_BUNDLE_ID_TV=' + APP, development)
+        self.assertNotIn('BUILD_MANAGER_BUNDLE_ID_WIDGET=' + WIDGET, development)
+        distribution = signing.xcodebuild_arguments(self.values, platform='tvos', distribution=True)
+        self.assertIn('BUILD_MANAGER_PROFILE=DDDD-TV', distribution)
+        self.assertEqual(signing.export_options(self.values, platform='tvos')['provisioningProfiles'], {APP: 'DDDD-TV'})
+        self.assertEqual(signing.export_options(self.values)['provisioningProfiles'],
+                         {APP: 'BBBB-APP', WIDGET: 'BBBB-WIDGET'})
+        with self.assertRaisesRegex(signing.SigningError, 'Developer ID'):
+            signing.bundles(self.values, 'macos')
+
+    def test_a_tvos_app_is_resigned_and_verified_with_its_tvos_profile(self):
+        output = self.root / 'signed-tv/Game.app'
+        result = signing.resign(self.tv, output, self.values, home=self.home, run=self.tools)
+        self.assertEqual([row['profile'] for row in result['bundles']], ['CCCC-TV'])
+        report = signing.verify(output, self.values, run=self.tools)
+        self.assertEqual(report['problems'], [])
+        self.assertEqual(signing.resign(self.tv, self.root / 'store-tv/Game.app', self.values, distribution=True,
+                                        home=self.home, run=self.tools)['bundles'][0]['profile'], 'DDDD-TV')
 
 
 if __name__ == '__main__':

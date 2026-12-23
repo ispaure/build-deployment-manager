@@ -38,7 +38,10 @@ for command projects): arguments to add next to -allowProvisioningUpdates.
 
 Apps with extensions (share, widgets, widget actions) or a watch app declare each extra
 bundle in `targets`: `{"name": "widget", "bundle_id": "<app id>.widget"}`, optionally with
-`platform` ("ios" or "watchos"), `icloud`, `entitlements`, `app_groups` and `keychain_groups`.
+`platform` ("ios", "watchos" or "tvos"), `icloud`, `entitlements`, `app_groups` and `keychain_groups`.
+The app itself may set `platform` ("ios" or "tvos"). A tvOS target of an iOS app may share the
+app's bundle ID (one App ID, a separate tvOS profile); bundles are told apart by bundle ID and
+platform family, iOS with its watch apps or tvOS.
 `app_groups` (`group.…` identifiers) and `keychain_groups` (without the team prefix) may be
 declared for the app itself too. Each target gets its own profile, refresh, status and
 verification; builds receive them as `targets`. Installed App Store distribution profiles for
@@ -70,10 +73,15 @@ import time
 PREFIX = 'apple.'
 SECTION = 'Apple signing'
 AUTOMATIC = 'automatic'
-FIELDS = {'bundle_id', 'icloud', 'icloud_container', 'entitlements', 'app_groups', 'keychain_groups', 'targets'}
+FIELDS = {'bundle_id', 'platform', 'icloud', 'icloud_container', 'entitlements', 'app_groups', 'keychain_groups', 'targets'}
 TARGET_FIELDS = {'name', 'bundle_id', 'platform', 'icloud', 'icloud_container', 'entitlements', 'app_groups',
                  'keychain_groups'}
-PLATFORMS = ('ios', 'watchos')
+PLATFORMS = ('ios', 'watchos', 'tvos')
+APP_PLATFORMS = ('ios', 'tvos')
+# The builds a bundle belongs to: an iOS app embeds its watch apps; a tvOS app is built on its own.
+FAMILIES = dict(ios='ios', watchos='ios', tvos='tvos')
+# The Platform names Apple writes into the profiles that can sign each platform.
+PROFILE_PLATFORMS = dict(ios={'iOS'}, watchos={'iOS', 'watchOS'}, tvos={'tvOS'})
 TARGET_NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,39}')
 APP_GROUP = re.compile(r'group\.[A-Za-z0-9][A-Za-z0-9.-]{0,154}')
 APP_GROUPS = 'com.apple.security.application-groups'
@@ -108,13 +116,17 @@ def spec(descriptor):
     if declared is None:
         return None
     if not isinstance(declared, dict) or set(declared) - FIELDS or 'bundle_id' not in declared:
-        raise ValueError('apple_signing declares bundle_id, and optionally icloud, icloud_container, entitlements, '
-                         'app_groups, keychain_groups and targets.')
+        raise ValueError('apple_signing declares bundle_id, and optionally platform, icloud, icloud_container, '
+                         'entitlements, app_groups, keychain_groups and targets.')
     result = _bundle(declared, 'apple_signing')
+    platform = declared.get('platform', 'ios')
+    if platform not in APP_PLATFORMS:
+        raise ValueError('apple_signing.platform must be ios or tvos.')
+    result['platform'] = platform
     targets = declared.get('targets', [])
     if not isinstance(targets, list):
         raise ValueError('apple_signing.targets must be a list.')
-    names, rows = set(), []
+    names, rows, seen = set(), [], {(result['bundle_id'], FAMILIES[platform])}
     for index, target in enumerate(targets):
         where = f'apple_signing.targets[{index}]'
         if not isinstance(target, dict) or set(target) - TARGET_FIELDS or not {'name', 'bundle_id'} <= set(target):
@@ -124,11 +136,17 @@ def spec(descriptor):
             raise ValueError(where + '.name must be a unique identifier such as "widget".')
         names.add(target['name'])
         row = _bundle(target, where)
-        if not row['bundle_id'].startswith(result['bundle_id'] + '.'):
-            raise ValueError(where + '.bundle_id must start with the app\'s bundle ID and a dot.')
-        if target.get('platform', 'ios') not in PLATFORMS:
-            raise ValueError(where + '.platform must be ios or watchos.')
-        rows.append(dict(row, name=target['name'], platform=target.get('platform', 'ios')))
+        kind = target.get('platform', platform)
+        if kind not in PLATFORMS or (platform == 'tvos' and kind != 'tvos'):
+            raise ValueError(where + '.platform must be ios, watchos or tvos; a tvOS app has only tvOS targets.')
+        shares = kind == 'tvos' and platform == 'ios' and row['bundle_id'] == result['bundle_id']
+        if not (shares or row['bundle_id'].startswith(result['bundle_id'] + '.')):
+            raise ValueError(where + '.bundle_id must start with the app\'s bundle ID and a dot '
+                             '(a tvOS target may share it).')
+        if (row['bundle_id'], FAMILIES[kind]) in seen:
+            raise ValueError(where + ' repeats a bundle ID on the same platform.')
+        seen.add((row['bundle_id'], FAMILIES[kind]))
+        rows.append(dict(row, name=target['name'], platform=kind))
     return dict(result, targets=tuple(rows))
 
 
@@ -322,7 +340,9 @@ def candidates(declared, team, profiles, now=None, kind='development'):
     """Unexpired profiles of ``kind`` that can sign this app for this team, the ones Xcode prefers first."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     exact, wildcard = team + '.' + declared['bundle_id'], team + '.*'
+    platforms = PROFILE_PLATFORMS[declared.get('platform', 'ios')]
     rows = [row for row in profiles if row['app_id'] in (exact, wildcard) and row.get('kind', 'development') == kind
+            and (not row.get('platforms') or platforms & set(row['platforms']))
             and (row['expires'] is None or row['expires'] > now)]
     return sorted(rows, key=lambda row: (row['app_id'] != exact, not has_icloud(row, declared['container']),
                                          -(row['expires'].timestamp() if row['expires'] else 0)))
@@ -352,7 +372,8 @@ def resolve(declared, values, profiles=None, now=None):
     if chosen == AUTOMATIC:
         row = usable[0] if usable else None
         if not row:
-            result['problems'].append('No unexpired development profile for ' + team + '.' + declared['bundle_id'] +
+            result['problems'].append('No unexpired ' + ('tvOS ' if declared.get('platform') == 'tvos' else '') +
+                                      'development profile for ' + team + '.' + declared['bundle_id'] +
                                       ' is installed. Build once in Xcode with this team, or download it in '
                                       'Xcode › Settings › Accounts.')
     else:
@@ -547,6 +568,8 @@ SEED_PLATFORMS = {
                 destination='generic/platform=iOS'),
     'watchos': dict(sdk='watchos', deployment='WATCHOS_DEPLOYMENT_TARGET = 10.0', family='4',
                     destination='generic/platform=watchOS'),
+    'tvos': dict(sdk='appletvos', deployment='TVOS_DEPLOYMENT_TARGET = 17.0', family='3',
+                 destination='generic/platform=tvOS'),
 }
 
 
@@ -581,8 +604,9 @@ def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements
     team, enables the iCloud container on the App ID when one is given, and
     installs a fresh "iOS Team Provisioning Profile". Each name in
     `entitlements` is requested too, so Xcode enables that capability on the App
-    ID. `app_groups` are requested the same way. For a watchOS target the seed is a watch
-    app, and connected iPhones are not its destinations. Returns '' on success,
+    ID. `app_groups` are requested the same way. For a watchOS or tvOS bundle the seed is
+    built for that platform, and connected iPhones are not its destinations; an Apple TV is
+    registered by building to it once from Xcode. Returns '' on success,
     otherwise a sentence for the person.
     """
     if sys.platform != 'darwin':
@@ -656,12 +680,20 @@ def build_values(descriptor, path):
         legacy = legacy_devices()
         devices = connected_devices(legacy)
         wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
-        resolved = _refreshed_resolution(dict(declared, icloud=wants_icloud), values, resolved, devices)
+        resolved = _refreshed_resolution(dict(declared, icloud=wants_icloud), values, resolved,
+                                         devices if declared['platform'] == 'ios' else [], platform=declared['platform'])
         for udid in unregistered(resolved, legacy, installed_profiles()):
             resolved['problems'].append('Xcode cannot register device ' + udid + ' (iOS 16 or older). Add it once at '
                                         + DEVICES_PAGE + ', then build again so the profile is refreshed.')
     values_out = {key: resolved[key] for key in ('team', 'bundle_id', 'profile', 'icloud_container', 'entitlements',
                                                  'app_groups', 'keychain_groups', 'problems')}
+    store = {}
+    if team:
+        profiles = installed_profiles()
+        store = {(bundle['bundle_id'], bundle['platform']): app_store_profile(bundle, team, profiles)
+                 for bundle in (declared, *declared['targets'])}
+    values_out.update(platform=declared['platform'],
+                      distribution_profile=store.get((declared['bundle_id'], declared['platform']), ''))
     targets = []
     for target in declared['targets']:
         # A target follows the app's team and always uses automatic signing; its capabilities are declared.
@@ -672,7 +704,8 @@ def build_values(descriptor, path):
                                         platform=target['platform'])
         targets.append(dict({key: row[key] for key in ('bundle_id', 'profile', 'icloud_container', 'entitlements',
                                                        'app_groups', 'keychain_groups', 'problems')},
-                            name=target['name'], platform=target['platform']))
+                            name=target['name'], platform=target['platform'],
+                            distribution_profile=store.get((target['bundle_id'], target['platform']), '')))
         values_out['problems'] = values_out['problems'] + [target['name'] + ': ' + problem
                                                            for problem in row['problems']]
     values_out['targets'] = targets
@@ -700,20 +733,31 @@ def _refreshed_resolution(declared, values, resolved, devices, *, platform='ios'
     return resolved
 
 
-def distribution_profiles(declared, team, profiles=None, now=None):
-    """{bundle_id: UUID} of the newest installed App Store profile for the app and each target.
+def app_store_profile(bundle, team, profiles, now=None):
+    """UUID of the newest installed App Store profile for this bundle and its platform, or ''.
 
     Only exact app IDs count: a distribution profile for a team wildcard cannot carry iCloud
-    or App Groups. A bundle without one is left out; an export with automatic signing or a
-    refreshed download fills it in.
+    or App Groups.
+    """
+    rows = [row for row in candidates(bundle, team, profiles, now, kind='app-store')
+            if row['app_id'] == team + '.' + bundle['bundle_id']]
+    return rows[0]['uuid'] if rows else ''
+
+
+def distribution_profiles(declared, team, profiles=None, now=None):
+    """{bundle_id: UUID} of the App Store profiles of the app's own platform family.
+
+    A bundle without one is left out; an export with automatic signing or a refreshed
+    download fills it in. Each bundle row also carries its own as `distribution_profile`,
+    which covers a tvOS target that shares the app's bundle ID.
     """
     profiles = installed_profiles() if profiles is None else profiles
+    family = FAMILIES[declared.get('platform', 'ios')]
     found = {}
     for bundle in (declared, *declared.get('targets', ())):
-        rows = [row for row in candidates(bundle, team, profiles, now, kind='app-store')
-                if row['app_id'] == team + '.' + bundle['bundle_id']]
-        if rows:
-            found[bundle['bundle_id']] = rows[0]['uuid']
+        uuid = FAMILIES[bundle.get('platform', 'ios')] == family and app_store_profile(bundle, team, profiles, now)
+        if uuid:
+            found[bundle['bundle_id']] = uuid
     return found
 
 

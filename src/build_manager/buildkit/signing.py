@@ -11,11 +11,19 @@ their own profiles, App Groups, keychain groups, the installed App Store ``distr
 profiles, the App Store Connect key arguments, and any ``problems``. This module turns them into
 what a build needs, so no project looks up profiles, identities or teams itself:
 
-    python -m build_manager.buildkit.signing xcodebuild-args [--distribution]
-    python -m build_manager.buildkit.signing export-options OUTPUT.plist [--automatic]
+    python -m build_manager.buildkit.signing xcodebuild-args [--distribution] [--platform tvos]
+    python -m build_manager.buildkit.signing export-options OUTPUT.plist [--automatic] [--platform tvos]
     python -m build_manager.buildkit.signing resign PACKAGE OUTPUT [--distribution] [--entitlements FILE]
-    python -m build_manager.buildkit.signing verify PACKAGE [--distribution]
+    python -m build_manager.buildkit.signing verify PACKAGE [--distribution] [--requirement] [--certificate SHA1]
+                                                         [--cdhash PATH=HASH ...]
     python -m build_manager.buildkit.signing identity [--distribution | --developer-id] [--profile UUID]
+
+macOS apps distributed outside the App Store (API 1.3):
+
+    python -m build_manager.buildkit.signing developer-id-status
+    python -m build_manager.buildkit.signing developer-id-sign APP [OUTPUT.app] [--entitlements FILE]
+    python -m build_manager.buildkit.signing developer-id-verify APP [--signed-only] [--cdhash PATH=HASH ...]
+    python -m build_manager.buildkit.signing notarize PATH [--no-staple]
 
 ``PACKAGE`` is an .app folder, or a ZIP or IPA holding one. ``OUTPUT`` ending in ``.ipa`` is
 written as ``Payload/App.app``; ``.zip`` keeps the app at the top; ``.app`` is a folder. Each
@@ -34,6 +42,22 @@ those the project asked for, each checked against the profile: the app ID, team,
 or beta-reports-active as the profile sets them, the declared capabilities, App Groups, keychain
 groups and iCloud container. ``--entitlements FILE`` adds keys (such as ``aps-environment``) that
 must also be in the profile.
+
+A tvOS app is its own build: its bundles are the declared tvOS ones, which may share the iOS
+app's bundle ID. ``--platform tvos`` picks them for xcodebuild and export options; ``resign`` and
+``verify`` read the platform from the built app.
+
+``verify --requirement`` also checks each bundle and its frameworks and dylibs against the
+requirement ``identifier "<id>" and anchor apple generic and certificate leaf[subject.OU] = <team>``
+(plus ``certificate leaf = H"<SHA1>"`` with ``--certificate``), reads the designated requirement
+and reports each one's CDHash; ``--cdhash`` compares them with recorded ones.
+
+Developer ID signing uses the team's "Developer ID Application" identity, the hardened runtime
+and a secure timestamp, inside out: loose Mach-O files and nested bundles first (a loose file
+gets the stable identifier ``<app id>.<file name>``), then the app with ``--entitlements``.
+``notarize`` submits through ``xcrun notarytool`` with the Manager's App Store Connect API key
+(the same one xcodebuild receives), waits, and staples the ticket. ``developer-id-status`` names
+what is missing on this Mac: the team, the certificate or the key.
 """
 import argparse
 from contextlib import contextmanager
@@ -90,6 +114,8 @@ def values(source=None, *, environment=None):
                   profile=source.get('profile') or '', icloud_container=source.get('icloud_container') or '',
                   entitlements=list(source.get('entitlements') or ()), app_groups=list(source.get('app_groups') or ()),
                   keychain_groups=list(source.get('keychain_groups') or ()),
+                  platform=source.get('platform') or 'ios',
+                  distribution_profile=source.get('distribution_profile') or '',
                   targets=[dict(row) for row in source.get('targets') or () if isinstance(row, dict)],
                   distribution=dict(source.get('distribution') or {}),
                   authentication=list(source.get('xcodebuild_authentication') or ()),
@@ -104,11 +130,22 @@ def require_ready(signing):
         raise SigningError("Set the Apple team in the project's Apple signing settings first.")
 
 
-def bundles(signing):
-    """The app and each target as signing rows: name, bundle_id and what the bundle needs."""
-    app = dict(name='', bundle_id=signing['bundle_id'], platform='ios', profile=signing['profile'],
-               icloud_container=signing['icloud_container'], entitlements=signing['entitlements'],
-               app_groups=signing['app_groups'], keychain_groups=signing['keychain_groups'])
+FAMILIES = dict(ios='ios', watchos='ios', tvos='tvos')
+# CFBundleSupportedPlatforms of a built app, to the platform its signing rows use.
+BUILT_PLATFORMS = {'iPhoneOS': 'ios', 'WatchOS': 'watchos', 'AppleTVOS': 'tvos', 'MacOSX': 'macos'}
+
+
+def bundles(signing, platform=None):
+    """The app and each target as signing rows: name, bundle_id, platform and what the bundle needs.
+
+    With ``platform``, only the bundles built with it: an iOS app and its extensions and watch
+    apps, or a tvOS app and its extensions. That build's own app comes first.
+    """
+    app = dict(name='', bundle_id=signing['bundle_id'], platform=signing.get('platform') or 'ios',
+               profile=signing['profile'], icloud_container=signing['icloud_container'],
+               entitlements=signing['entitlements'], app_groups=signing['app_groups'],
+               keychain_groups=signing['keychain_groups'],
+               distribution_profile=signing.get('distribution_profile') or '')
     rows = [app]
     for target in signing['targets']:
         rows.append(dict(name=str(target.get('name', '')), bundle_id=str(target.get('bundle_id', '')),
@@ -116,8 +153,33 @@ def bundles(signing):
                          icloud_container=target.get('icloud_container') or '',
                          entitlements=list(target.get('entitlements') or ()),
                          app_groups=list(target.get('app_groups') or ()),
-                         keychain_groups=list(target.get('keychain_groups') or ())))
+                         keychain_groups=list(target.get('keychain_groups') or ()),
+                         distribution_profile=target.get('distribution_profile') or ''))
+    for row in rows:  # values from before API 1.3 carry App Store profiles only by bundle ID
+        if not row['distribution_profile'] and FAMILIES.get(row['platform']) == FAMILIES.get(app['platform']):
+            row['distribution_profile'] = signing.get('distribution', {}).get(row['bundle_id'], '')
+    if platform is None:
+        return rows
+    family = FAMILIES.get(platform)
+    if family is None:
+        raise SigningError(f'{platform} apps are not signed with iOS profiles; use the Developer ID commands.')
+    rows = [row for row in rows if FAMILIES.get(row['platform']) == family]
+    if not rows:
+        raise SigningError(f'apple_signing declares no {platform} bundle.')
+    rows.sort(key=lambda row: (row['bundle_id'] != signing['bundle_id'], row['platform'] == 'watchos'))
     return rows
+
+
+def built_platform(app):
+    """ios, watchos, tvos or macos: what a built .app was built for."""
+    info = plistlib.loads((Path(app) / 'Info.plist').read_bytes()) if (Path(app) / 'Info.plist').is_file() else {}
+    if not info and (Path(app) / 'Contents/Info.plist').is_file():
+        return 'macos'
+    for name in info.get('CFBundleSupportedPlatforms', []):
+        if name in BUILT_PLATFORMS:
+            return BUILT_PLATFORMS[name]
+    return 'ios'
+
 
 
 def variable(prefix, name):
@@ -126,7 +188,7 @@ def variable(prefix, name):
 
 # ---- 1. xcodebuild ------------------------------------------------------------------------
 
-def xcodebuild_arguments(signing, *, distribution=False):
+def xcodebuild_arguments(signing, *, distribution=False, platform=None):
     """Arguments for ``xcodebuild build`` or ``archive`` that sign the app and its targets.
 
     Development: automatic signing with the team, letting Xcode update profiles and register
@@ -134,10 +196,10 @@ def xcodebuild_arguments(signing, *, distribution=False):
     signing with each bundle's installed App Store profile, so an archive exports for TestFlight.
     """
     require_ready(signing)
+    rows = bundles(signing, platform or signing.get('platform') or 'ios')
     argv = []
     if distribution:
-        profiles = signing['distribution']
-        missing = [row['bundle_id'] for row in bundles(signing) if row['bundle_id'] not in profiles]
+        missing = [row['bundle_id'] for row in rows if not row['distribution_profile']]
         if missing:
             raise SigningError('No installed App Store profile for ' + ', '.join(missing) + '. Download it in '
                                'Xcode or let an automatic export create it (export-options --automatic).')
@@ -146,14 +208,16 @@ def xcodebuild_arguments(signing, *, distribution=False):
         argv += ['-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', *signing['authentication'],
                  'CODE_SIGN_STYLE=Automatic', 'CODE_SIGN_IDENTITY=' + CERTIFICATES['development']]
     argv.append('DEVELOPMENT_TEAM=' + signing['team'])
-    for row in bundles(signing):
-        argv.append(variable('BUILD_MANAGER_BUNDLE_ID', row['name']) + '=' + row['bundle_id'])
+    # The build's own app also answers to the unsuffixed names, also when it is a target (a tvOS app).
+    named = [('', rows[0])] if rows[0]['name'] else []
+    for name, row in [*named, *((row['name'], row) for row in rows)]:
+        argv.append(variable('BUILD_MANAGER_BUNDLE_ID', name) + '=' + row['bundle_id'])
         if distribution:
-            argv.append(variable('BUILD_MANAGER_PROFILE', row['name']) + '=' + signing['distribution'][row['bundle_id']])
+            argv.append(variable('BUILD_MANAGER_PROFILE', name) + '=' + row['distribution_profile'])
     return argv
 
 
-def export_options(signing, *, automatic=False, method='app-store-connect'):
+def export_options(signing, *, automatic=False, method='app-store-connect', platform=None):
     """ExportOptions for ``xcodebuild -exportArchive``.
 
     Manual (the default) names each bundle's installed App Store profile. ``automatic`` lets
@@ -165,7 +229,8 @@ def export_options(signing, *, automatic=False, method='app-store-connect'):
     if automatic:
         options['signingStyle'] = 'automatic'
         return options
-    profiles = {row['bundle_id']: signing['distribution'].get(row['bundle_id']) for row in bundles(signing)}
+    profiles = {row['bundle_id']: row['distribution_profile']
+                for row in bundles(signing, platform or signing.get('platform') or 'ios')}
     missing = [bundle for bundle, uuid in profiles.items() if not uuid]
     if missing:
         raise SigningError('No installed App Store profile for ' + ', '.join(missing) + '.')
@@ -222,7 +287,7 @@ def identities(*, run=subprocess.run):
     return IDENTITY.findall(result.stdout or '')
 
 
-def identity(profile=None, *, purpose='development', run=subprocess.run):
+def identity(profile=None, *, purpose='development', team='', run=subprocess.run):
     """(sha1, name) of the identity to sign with.
 
     With a profile: the keychain identity whose certificate the profile names. Without one,
@@ -238,11 +303,13 @@ def identity(profile=None, *, purpose='development', run=subprocess.run):
                 return sha1, name
         raise SigningError("None of the profile's certificates is in this Mac's keychain with its private key.")
     prefixes = tuple(name + ':' for name in (CERTIFICATES[purpose], LEGACY_CERTIFICATES.get(purpose)) if name)
-    found = sorted({(sha1, name) for sha1, name in listing if name.startswith(prefixes)})
+    found = sorted({(sha1, name) for sha1, name in listing if name.startswith(prefixes)
+                    and (not team or name.endswith(f'({team})'))})
     if len(found) != 1:
         raise SigningError(f'Found {len(found)} {CERTIFICATES[purpose]} identities in the keychain; '
                            'name the profile to choose one.' if found else
-                           f'No {CERTIFICATES[purpose]} identity is in the keychain.')
+                           f'No {CERTIFICATES[purpose]} identity' + (f' for team {team}' if team else '') +
+                           ' is in the keychain.')
     return found[0]
 
 
@@ -338,10 +405,9 @@ def codesign(path, sha1, entitlements_file=None, *, run=subprocess.run):
 def resign(package, output, signing, *, distribution=False, extra=None, devices=(), home=None, run=subprocess.run):
     """Sign a prebuilt app and its nested bundles with each bundle's profile; write ``output``."""
     require_ready(signing)
-    rows = {row['bundle_id']: row for row in bundles(signing)}
 
     def profile_for(row):
-        uuid = signing['distribution'].get(row['bundle_id']) if distribution else row['profile']
+        uuid = row['distribution_profile'] if distribution else row['profile']
         if not uuid:
             raise SigningError(f'No {"App Store" if distribution else "development"} profile for {row["bundle_id"]}.')
         path, data = find_profile(uuid, home=home, run=run)
@@ -357,8 +423,11 @@ def resign(package, output, signing, *, distribution=False, extra=None, devices=
 
     signed = []
     with opened(package, run=run) as app, TemporaryDirectory(prefix='build-manager-entitlements-') as scratch:
-        if bundle_id(app) != signing['bundle_id']:
-            raise SigningError(f'The app is {bundle_id(app)}, but the signing settings are for {signing["bundle_id"]}.')
+        declared = bundles(signing, built_platform(app))
+        rows = {row['bundle_id']: row for row in declared}
+        if bundle_id(app) != declared[0]['bundle_id']:
+            raise SigningError(f'The app is {bundle_id(app)}, but the signing settings are for '
+                               f'{declared[0]["bundle_id"]}.')
         sha1 = name = None
         for bundle in [*nested_bundles(app), app]:
             identifier = bundle_id(bundle)
@@ -414,17 +483,21 @@ def signed_entitlements(bundle, *, run=subprocess.run):
     return plistlib.loads(text[start:])
 
 
-def verify(package, signing, *, distribution=False, devices=(), now=None, run=subprocess.run):
+def verify(package, signing, *, distribution=False, devices=(), now=None, requirement=False, certificate=None,
+           cdhashes=None, run=subprocess.run):
     """Check a signed app and every nested bundle against the Manager's signing values.
 
     Returns ``{bundles: [...], missing_targets: [...], problems: [...]}``; each bundle row names
-    its bundle ID, profile UUID and kind, team and the problems found in it.
+    its bundle ID, profile UUID and kind, team and the problems found in it. With ``requirement``
+    (or ``certificate`` or ``cdhashes``) the report also has ``code``: each bundle, framework and
+    dylib with its identifier, designated requirement and CDHash, checked as `requirements` does.
     """
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    rows = {row['bundle_id']: row for row in bundles(signing)}
     expected = 'app-store' if distribution else 'development'
     report = dict(bundles=[], missing_targets=[], problems=[])
     with opened(package, run=run) as app:
+        declared = bundles(signing, built_platform(app))
+        rows = {row['bundle_id']: row for row in declared}
         result = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], capture_output=True,
                      check=False)
         if result.returncode:
@@ -474,22 +547,318 @@ def verify(package, signing, *, distribution=False, devices=(), now=None, run=su
             facts['problems'] = problems
             report['bundles'].append(facts)
             report['problems'] += [f'{identifier}: {problem}' for problem in problems]
-        report['missing_targets'] = [row['bundle_id'] for row in bundles(signing)[1:]
-                                     if row['platform'] == 'ios' and row['bundle_id'] not in found]
+        report['missing_targets'] = [row['bundle_id'] for row in declared[1:]
+                                     if row['platform'] != 'watchos' and row['bundle_id'] not in found]
+        if requirement or certificate or cdhashes:
+            items = [(code, None) for bundle in [app, *nested_bundles(app)] for code in nested_code(bundle)]
+            items += [(bundle, bundle_id(bundle)) for bundle in [app, *nested_bundles(app)]]
+            checked = requirements(app, items, signing['team'], certificate=certificate, cdhashes=cdhashes, run=run)
+            report['code'] = checked['code']
+            report['problems'] += checked['problems']
     return report
 
 
+# ---- 4. designated requirement and CDHash ---------------------------------------------------
+
+def signature_details(path, *, run=subprocess.run):
+    """codesign's description of a signature: Identifier, TeamIdentifier, CDHash, Authority, flags, Timestamp."""
+    result = run(['/usr/bin/codesign', '-dvvv', str(path)], capture_output=True, text=True, check=False)
+    text = (result.stderr or '') + (result.stdout or '')
+    details = dict(signed=not result.returncode, authority=re.findall(r'^Authority=(.+)$', text, re.M))
+    for name in ('Identifier', 'TeamIdentifier', 'CDHash', 'Timestamp'):
+        found = re.search(rf'^{name}=(.+)$', text, re.M)
+        details[name.lower()] = found.group(1).strip() if found else ''
+    flags = re.search(r'flags=0x[0-9a-f]+\(([^)]*)\)', text)
+    details['flags'] = flags.group(1).split(',') if flags else []
+    return details
+
+
+def designated(path, *, run=subprocess.run):
+    """The designated requirement a signature carries, as codesign prints it."""
+    result = run(['/usr/bin/codesign', '-d', '-r-', str(path)], capture_output=True, text=True, check=False)
+    found = re.search(r'designated => (.+)$', (result.stdout or '') + (result.stderr or ''), re.M)
+    return found.group(1).strip() if found else ''
+
+
+def requirement_for(identifier, team, certificate=None):
+    """The requirement a bundle signed for this team must meet."""
+    text = f'identifier "{identifier}" and anchor apple generic and certificate leaf[subject.OU] = "{team}"'
+    return text + (f' and certificate leaf = H"{certificate.upper()}"' if certificate else '')
+
+
+def requirements(app, items, team, *, certificate=None, cdhashes=None, run=subprocess.run):
+    """Check each signed ``(path, identifier)`` against its requirement; report identifiers and CDHashes.
+
+    An identifier of None takes the one the signature carries (a framework or dylib). ``cdhashes``
+    maps a path from the app's folder (``Game.app/Frameworks/Lib.framework``) or an identifier to
+    the CDHash recorded for it.
+    """
+    report = dict(code=[], problems=[])
+    if not team:
+        report['problems'].append('No Apple team is set, so no requirement can be checked.')
+        return report
+    recorded = dict(cdhashes or {})
+    for path, identifier in items:
+        details = signature_details(path, run=run)
+        identifier = identifier or details['identifier']
+        relative = str(Path(path).relative_to(Path(app).parent))
+        row = dict(path=relative, identifier=identifier, cdhash=details['cdhash'],
+                   designated=designated(path, run=run), problems=[])
+        if not details['signed']:
+            row['problems'].append('It is not signed.')
+        else:
+            if details['teamidentifier'] != team:
+                row['problems'].append(f'It is signed by team {details["teamidentifier"] or "none"}, not {team}.')
+            if f'identifier "{identifier}"' not in row['designated']:
+                row['problems'].append('Its designated requirement names another identifier.')
+            if not re.search(rf'certificate leaf\[subject\.OU\] = "?{re.escape(team)}"?', row['designated']):
+                row['problems'].append('Its designated requirement does not name the team.')
+            wanted = requirement_for(identifier, team, certificate)
+            if run(['/usr/bin/codesign', '--verify', '--strict', '-R=' + wanted, str(path)],
+                   capture_output=True, check=False).returncode:
+                row['problems'].append('It does not satisfy ' + wanted + '.')
+        expected = recorded.get(relative) or recorded.get(identifier)
+        if expected and expected.lower() != row['cdhash'].lower():
+            row['problems'].append(f'Its CDHash is {row["cdhash"] or "missing"}, not the recorded {expected}.')
+        report['code'].append(row)
+        report['problems'] += [f'{relative}: {problem}' for problem in row['problems']]
+    return report
+
+
+# ---- 5. macOS Developer ID ------------------------------------------------------------------
+
+MACHO = {b'\xfe\xed\xfa\xce', b'\xfe\xed\xfa\xcf', b'\xce\xfa\xed\xfe', b'\xcf\xfa\xed\xfe',
+         b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca'}
+MAC_BUNDLES = ('.app', '.framework', '.appex', '.xpc', '.bundle', '.plugin')
+NOTARY_TIMEOUT = '2h'
+
+
+def is_macho(path):
+    path = Path(path)
+    if path.is_symlink() or not path.is_file() or path.suffix == '.class':
+        return False
+    with path.open('rb') as handle:
+        return handle.read(4) in MACHO
+
+
+def _main_executable(bundle):
+    """The executable a bundle's own signature covers, or None."""
+    for info in (bundle / 'Contents/Info.plist', bundle / 'Resources/Info.plist', bundle / 'Info.plist'):
+        if info.is_file():
+            name = plistlib.loads(info.read_bytes()).get('CFBundleExecutable')
+            break
+    else:
+        name = None
+    name = name or bundle.stem
+    for candidate in (bundle / 'Contents/MacOS' / name, bundle / name, bundle / 'Versions/Current' / name):
+        if candidate.exists():
+            return candidate.resolve()
+    return None
+
+
+def mac_code(app):
+    """[(path, kind)] of the code inside a macOS app, deepest first; kind is bundle or file.
+
+    Bundles are nested apps, frameworks, extensions, XPC services and plug-ins; files are Mach-O
+    executables and libraries that no bundle's own signature covers.
+    """
+    app = Path(app)
+    bundles = sorted({path for suffix in MAC_BUNDLES for path in (app / 'Contents').rglob('*' + suffix)
+                      if path.is_dir() and not path.is_symlink() and '/Versions/Current/' not in path.as_posix()})
+    covered = {main for main in (_main_executable(bundle) for bundle in [app, *bundles]) if main}
+    files = [path for path in (app / 'Contents').rglob('*')
+             if '/Versions/Current/' not in path.as_posix() and is_macho(path) and path.resolve() not in covered]
+    items = [(path, 'bundle') for path in bundles] + [(path, 'file') for path in files]
+    return sorted(items, key=lambda item: (-len(item[0].parts), item[1] == 'bundle', str(item[0])))
+
+
+def notary_key(signing):
+    """(key path, key ID, issuer ID) of the Manager's App Store Connect API key, or None."""
+    arguments = list(signing.get('authentication') or ())
+    found = dict(zip(arguments[::2], arguments[1::2]))
+    key = found.get('-authenticationKeyPath')
+    if not (key and found.get('-authenticationKeyID') and found.get('-authenticationKeyIssuerID')):
+        return None
+    return key, found['-authenticationKeyID'], found['-authenticationKeyIssuerID']
+
+
+def developer_id_status(signing, *, run=subprocess.run):
+    """What signing and notarizing a macOS app needs on this Mac: ``{identity, key, problems}``."""
+    team, problems, chosen = signing['team'], [], None
+    if not team:
+        problems.append("Set the Apple team in the project's Apple signing settings or in Manager settings › "
+                        'Apple signing.')
+    else:
+        try:
+            chosen = identity(purpose='developer-id', team=team, run=run)
+        except SigningError:
+            problems.append(f'No "Developer ID Application" certificate for team {team} is in this Mac\'s keychain. '
+                            'The team\'s Account Holder creates it in Xcode › Settings › Accounts › Manage '
+                            'Certificates › + › Developer ID Application, or on the Apple Developer site, and '
+                            'installs it with its private key on this Mac.')
+    key = notary_key(signing)
+    if not key:
+        problems.append('No App Store Connect API key is stored for the team, so nothing can be notarized. Add one '
+                        'to the TestFlight account in Manager settings › Accounts (a team key with the Developer '
+                        'role or higher).')
+    return dict(team=team, identity=dict(sha1=chosen[0], name=chosen[1]) if chosen else None,
+                key=dict(path=key[0], id=key[1], issuer=key[2]) if key else None, problems=problems)
+
+
+def developer_id_sign(app, signing, *, output=None, entitlements_file=None, run=subprocess.run):
+    """Sign a macOS app for Developer ID distribution: hardened runtime, timestamp, inside out.
+
+    Signs ``app`` in place, or a copy at ``output`` (an .app path). Returns what was signed.
+    """
+    app = Path(app)
+    if not (app.suffix == '.app' and (app / 'Contents/Info.plist').is_file()):
+        raise SigningError(f'{app} is not a macOS app.')
+    status = developer_id_status(signing, run=run)
+    if not status['identity']:
+        raise SigningError(' '.join(problem for problem in status['problems'] if 'API key' not in problem))
+    if entitlements_file:
+        rights = plistlib.loads(Path(entitlements_file).read_bytes())
+        if rights.get('get-task-allow'):
+            raise SigningError('Developer ID apps cannot carry get-task-allow; notarization refuses them.')
+    if output:
+        output = Path(output)
+        if output.exists():
+            shutil.rmtree(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(app, output, symlinks=True)
+        app = output
+    sha1 = status['identity']['sha1']
+    app_id = plistlib.loads((app / 'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier', '')
+    base = ['/usr/bin/codesign', '--force', '--options', 'runtime', '--timestamp', '--sign', sha1]
+    signed = []
+    for path, kind_ in mac_code(app):
+        argv = list(base)
+        if kind_ == 'file':
+            argv += ['--identifier', app_id + '.' + re.sub(r'[^A-Za-z0-9-]+', '-', path.name).strip('-')]
+        run([*argv, str(path)], check=True)
+        signed.append(str(path.relative_to(app.parent)))
+    run([*base, *(['--entitlements', str(entitlements_file)] if entitlements_file else []), str(app)], check=True)
+    signed.append(app.name)
+    run(['/usr/bin/codesign', '--verify', '--strict', '--deep', str(app)], check=True)
+    return dict(app=str(app), identity=status['identity']['name'], team=signing['team'], signed=signed)
+
+
+def developer_id_verify(app, signing, *, notarized=True, cdhashes=None, run=subprocess.run):
+    """Check a Developer ID app: the signature, each piece's runtime and timestamp, and Gatekeeper.
+
+    ``notarized`` (the default) also requires ``spctl`` to accept it and its ticket to be stapled.
+    """
+    app = Path(app)
+    report = dict(problems=[], code=[])
+    if run(['/usr/bin/codesign', '--verify', '--strict', '--deep', '--verbose=2', str(app)],
+           capture_output=True, check=False).returncode:
+        report['problems'].append('The signature does not verify (codesign --verify --strict --deep).')
+    app_id = plistlib.loads((app / 'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier', '')
+    items = [(path, None) for path, _ in mac_code(app)] + [(app, app_id)]
+    checked = requirements(app, items, signing['team'], cdhashes=cdhashes, run=run)
+    report['code'], report['problems'] = checked['code'], report['problems'] + checked['problems']
+    for path, _ in items:
+        details = signature_details(path, run=run)
+        relative = str(Path(path).relative_to(app.parent))
+        if details['signed'] and not any(name.startswith(CERTIFICATES['developer-id'] + ':')
+                                         for name in details['authority']):
+            report['problems'].append(f'{relative}: It is not signed with a Developer ID Application certificate.')
+        if details['signed'] and 'runtime' not in details['flags']:
+            report['problems'].append(f'{relative}: It lacks the hardened runtime.')
+        if details['signed'] and not details['timestamp']:
+            report['problems'].append(f'{relative}: It has no secure timestamp.')
+    if notarized:
+        assessed = run(['/usr/sbin/spctl', '--assess', '--type', 'execute', '-vv', str(app)],
+                       capture_output=True, text=True, check=False)
+        report['gatekeeper'] = ((assessed.stderr or '') + (assessed.stdout or '')).strip()
+        if assessed.returncode:
+            report['problems'].append('Gatekeeper rejects it (spctl --assess): ' + report['gatekeeper'])
+        if run(['/usr/bin/xcrun', 'stapler', 'validate', str(app)], capture_output=True, check=False).returncode:
+            report['problems'].append('No notarization ticket is stapled to it (stapler validate).')
+    return report
+
+
+def notarize(path, signing, *, staple=True, run=subprocess.run):
+    """Submit an .app, ZIP, disk image or installer to Apple's notary service, wait, and staple it.
+
+    Uses the Manager's App Store Connect API key. A ZIP is submitted as it is, and the app inside
+    it is stapled and zipped again. Returns ``{id, status, stapled}``; a rejection raises with
+    the notary log's issues.
+    """
+    path = Path(path)
+    key = notary_key(signing)
+    if not key:
+        raise SigningError(' '.join(developer_id_status(signing, run=run)['problems']))
+    credentials = ['--key', key[0], '--key-id', key[1], '--issuer', key[2]]
+    with TemporaryDirectory(prefix='build-manager-notary-') as directory:
+        upload = path
+        if path.suffix == '.app':
+            upload = Path(directory) / (path.stem + '.zip')
+            run(['/usr/bin/ditto', '-c', '-k', '--keepParent', str(path), str(upload)], check=True)
+        elif path.suffix not in ('.zip', '.dmg', '.pkg'):
+            raise SigningError('Notarize an .app, .zip, .dmg or .pkg.')
+        result = run(['/usr/bin/xcrun', 'notarytool', 'submit', str(upload), *credentials, '--wait',
+                      '--timeout', NOTARY_TIMEOUT, '--output-format', 'json'], capture_output=True, text=True,
+                     check=False)
+        try:
+            answer = json.loads(result.stdout or '{}')
+        except ValueError:
+            answer = {}
+        submission, status = answer.get('id', ''), answer.get('status', '')
+        if status != 'Accepted':
+            issues = ''
+            if submission:
+                log = run(['/usr/bin/xcrun', 'notarytool', 'log', submission, *credentials], capture_output=True,
+                          text=True, check=False)
+                try:
+                    issues = '; '.join(f'{issue.get("path", "")}: {issue.get("message", "")}'
+                                       for issue in json.loads(log.stdout or '{}').get('issues') or ())
+                except ValueError:
+                    issues = ''
+            raise SigningError(f'Notarization of {path.name} ended {status or "without an answer"}'
+                               + (f' ({submission})' if submission else '') + '. '
+                               + (issues or (result.stderr or answer.get('message') or '').strip()))
+        stapled = []
+        if staple:
+            if path.suffix == '.zip':
+                unpacked = Path(directory) / 'unpacked'
+                run(['/usr/bin/ditto', '-x', '-k', str(path), str(unpacked)], check=True)
+                apps = sorted(unpacked.glob('*.app'))
+                for app in apps:
+                    run(['/usr/bin/xcrun', 'stapler', 'staple', str(app)], check=True)
+                    stapled.append(app.name)
+                if apps:
+                    path.unlink()
+                    run(['/usr/bin/ditto', '-c', '-k', '--keepParent', *map(str, apps), str(path)], check=True)
+            else:
+                run(['/usr/bin/xcrun', 'stapler', 'staple', str(path)], check=True)
+                stapled.append(path.name)
+    return dict(id=submission, status=status, stapled=stapled)
+
+
 # ---- command line ---------------------------------------------------------------------------
+
+def _hashes(pairs):
+    found = {}
+    for pair in pairs:
+        name, _, value = pair.rpartition('=')
+        if not (name and value):
+            raise SigningError('Give each recorded CDHash as PATH=HASH or IDENTIFIER=HASH.')
+        found[name] = value
+    return found
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     arguments = commands.add_parser('xcodebuild-args', help='signing arguments for xcodebuild build or archive')
     arguments.add_argument('--distribution', action='store_true')
+    arguments.add_argument('--platform', choices=['ios', 'tvos'], help="the build's platform (default: the app's)")
     export = commands.add_parser('export-options', help='write ExportOptions.plist for -exportArchive')
     export.add_argument('output', type=Path)
     export.add_argument('--automatic', action='store_true')
     export.add_argument('--method', default='app-store-connect')
+    export.add_argument('--platform', choices=['ios', 'tvos'])
     sign = commands.add_parser('resign', help='sign a prebuilt app and its nested bundles')
     sign.add_argument('package', type=Path)
     sign.add_argument('output', type=Path)
@@ -498,6 +867,22 @@ def main(argv=None):
     check = commands.add_parser('verify', help='check a signed app against the signing settings')
     check.add_argument('package', type=Path)
     check.add_argument('--distribution', action='store_true')
+    check.add_argument('--requirement', action='store_true', help='check designated requirements; report CDHashes')
+    check.add_argument('--certificate', help='also require this signing certificate (SHA-1)')
+    check.add_argument('--cdhash', action='append', default=[], metavar='PATH=HASH',
+                       help='a recorded CDHash, by path from the app folder or by identifier')
+    commands.add_parser('developer-id-status', help='what Developer ID signing and notarization need here')
+    mac_sign = commands.add_parser('developer-id-sign', help='sign a macOS app for distribution outside the store')
+    mac_sign.add_argument('app', type=Path)
+    mac_sign.add_argument('output', type=Path, nargs='?', help='sign a copy here instead of in place')
+    mac_sign.add_argument('--entitlements', type=Path)
+    mac_check = commands.add_parser('developer-id-verify', help='check a Developer ID app and its notarization')
+    mac_check.add_argument('app', type=Path)
+    mac_check.add_argument('--signed-only', action='store_true', help='before notarization: skip Gatekeeper')
+    mac_check.add_argument('--cdhash', action='append', default=[], metavar='PATH=HASH')
+    notary = commands.add_parser('notarize', help="submit to Apple's notary service with the Manager's key")
+    notary.add_argument('path', type=Path)
+    notary.add_argument('--no-staple', action='store_true')
     pick = commands.add_parser('identity', help='the keychain identity to sign with')
     purpose = pick.add_mutually_exclusive_group()
     purpose.add_argument('--distribution', action='store_const', dest='purpose', const='distribution')
@@ -507,9 +892,9 @@ def main(argv=None):
     signing = values()
     devices = json.loads(os.environ.get(DEVICES) or '[]')
     if args.command == 'xcodebuild-args':
-        result = dict(argv=xcodebuild_arguments(signing, distribution=args.distribution))
+        result = dict(argv=xcodebuild_arguments(signing, distribution=args.distribution, platform=args.platform))
     elif args.command == 'export-options':
-        options = export_options(signing, automatic=args.automatic, method=args.method)
+        options = export_options(signing, automatic=args.automatic, method=args.method, platform=args.platform)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(plistlib.dumps(options))
         result = dict(output=str(args.output), options=options)
@@ -518,10 +903,20 @@ def main(argv=None):
         result = resign(args.package, args.output, signing, distribution=args.distribution, extra=extra,
                         devices=() if args.distribution else devices)
     elif args.command == 'verify':
-        result = verify(args.package, signing, distribution=args.distribution, devices=devices)
+        result = verify(args.package, signing, distribution=args.distribution, devices=devices,
+                        requirement=args.requirement, certificate=args.certificate, cdhashes=_hashes(args.cdhash))
+    elif args.command == 'developer-id-status':
+        result = developer_id_status(signing)
+    elif args.command == 'developer-id-sign':
+        result = developer_id_sign(args.app, signing, output=args.output, entitlements_file=args.entitlements)
+    elif args.command == 'developer-id-verify':
+        result = developer_id_verify(args.app, signing, notarized=not args.signed_only,
+                                     cdhashes=_hashes(args.cdhash))
+    elif args.command == 'notarize':
+        result = notarize(args.path, signing, staple=not args.no_staple)
     else:
         profile = find_profile(args.profile)[1] if args.profile else None
-        sha1, name = identity(profile, purpose=args.purpose or 'development')
+        sha1, name = identity(profile, purpose=args.purpose or 'development', team=signing['team'])
         result = dict(sha1=sha1, name=name)
     print(json.dumps(result, default=str))
     return 1 if result.get('problems') else 0

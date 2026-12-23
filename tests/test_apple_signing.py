@@ -259,7 +259,7 @@ class TargetTests(unittest.TestCase):
         for bad in (dict(targets=[dict(name='widget')]),
                     dict(targets=[dict(name='widget', bundle_id='io.other.widget')]),
                     dict(targets=[dict(name='w', bundle_id=WIDGET), dict(name='w', bundle_id=WATCH)]),
-                    dict(targets=[dict(name='w', bundle_id=WIDGET, platform='tvos')]),
+                    dict(targets=[dict(name='w', bundle_id=WIDGET, platform='macos')]),
                     dict(app_groups=['io.example.shared']),
                     dict(keychain_groups=['TEAM bad'])):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -323,6 +323,65 @@ class TargetTests(unittest.TestCase):
         self.assertIn('TARGETED_DEVICE_FAMILY = "4"', seed)
         self.assertIn('WATCHOS_DEPLOYMENT_TARGET', seed)
         self.assertNotIn('iphoneos', seed)
+
+
+TV = dict(apple_signing=dict(bundle_id=APP, targets=[dict(name='tv', bundle_id=APP, platform='tvos'),
+                                                     dict(name='shelf', bundle_id=APP + '.topshelf', platform='tvos')]))
+
+
+class TvTests(unittest.TestCase):
+    def setUp(self):
+        apple_signing._refreshed.clear()
+        for name in ('legacy_devices', 'connected_devices'):
+            patcher = mock.patch.object(apple_signing, name, return_value=[])
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_tvos_target_may_share_the_apps_bundle_id_but_not_its_platform(self):
+        declared = apple_signing.spec(TV)
+        self.assertEqual([(row['name'], row['platform']) for row in declared['targets']],
+                         [('tv', 'tvos'), ('shelf', 'tvos')])
+        self.assertEqual(apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, platform='tvos')))['platform'],
+                         'tvos')
+        for bad in (dict(targets=[dict(name='again', bundle_id=APP)]),
+                    dict(targets=[dict(name='a', bundle_id=APP, platform='tvos'),
+                                  dict(name='b', bundle_id=APP, platform='tvos')]),
+                    dict(platform='tvos', targets=[dict(name='w', bundle_id=WATCH, platform='watchos')]),
+                    dict(platform='watchos')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, **bad)))
+
+    def test_each_platform_uses_only_profiles_made_for_it(self):
+        ios = dict(APP_CLOUD, platforms=['iOS', 'xrOS'])
+        tv = dict(profile('77777777-7777-7777-7777-777777777777', 'TEAM000001.' + APP), platforms=['tvOS'])
+        tv_store = dict(tv, uuid='88888888-8888-8888-8888-888888888888', kind='app-store')
+        ios_store = dict(ios, uuid='99999999-9999-9999-9999-999999999999', kind='app-store')
+        declared = apple_signing.spec(TV)
+        target = declared['targets'][0]
+        values = {'apple.team': 'TEAM000001', 'apple.profile': 'automatic'}
+        self.assertEqual(apple_signing.resolve(declared, values, [tv, ios])['profile'], ios['uuid'])
+        self.assertEqual(apple_signing.resolve(target, values, [tv, ios])['profile'], tv['uuid'])
+        self.assertIn('tvOS development profile', ' '.join(apple_signing.resolve(target, values, [ios])['problems']))
+        profiles = [ios, tv, ios_store, tv_store]
+        self.assertEqual(apple_signing.app_store_profile(target, 'TEAM000001', profiles), tv_store['uuid'])
+        self.assertEqual(apple_signing.distribution_profiles(declared, 'TEAM000001', profiles), {APP: ios_store['uuid']})
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=profiles), \
+                mock.patch.object(apple_signing, 'refresh', return_value='') as refresh:
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(TV, path, {'apple.team': 'TEAM000001'})
+            built = apple_signing.build_values(TV, path)
+        rows = {row['name']: row for row in built['targets']}
+        self.assertEqual((built['platform'], built['distribution_profile']), ('ios', ios_store['uuid']))
+        self.assertEqual((rows['tv']['profile'], rows['tv']['distribution_profile']), (tv['uuid'], tv_store['uuid']))
+        self.assertEqual([(call.args[0], call.kwargs['platform'], call.args[3]) for call in refresh.call_args_list],
+                         [(APP + '.topshelf', 'tvos', [])])
+
+    def test_the_tvos_seed_builds_a_tv_app(self):
+        seed = apple_signing.SEED_PROJECT % dict(team='TEAM000001', bundle_id=APP, **apple_signing.SEED_PLATFORMS['tvos'])
+        self.assertIn('SDKROOT = appletvos', seed)
+        self.assertIn('TARGETED_DEVICE_FAMILY = "3"', seed)
+        self.assertIn('TVOS_DEPLOYMENT_TARGET', seed)
 
 
 class GeneralSettingTests(unittest.TestCase):
