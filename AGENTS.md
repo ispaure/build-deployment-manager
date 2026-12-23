@@ -29,3 +29,11 @@ persistent side pane without navigating into more cards.
 Validate actual changed contracts; distinguish portable tests from native acceptance.
 Keep credentials as protected references. Do not access held VMs, mutate personal
 devices, publish, push or dispatch without explicit applicable authorization.
+
+## commonUtils
+
+- `Python/commonUtils` is the shared commonUtils library. Many projects vendor it and it names none
+  of them. When you change it, keep this project, its game and every other consumer out
+  of its code, comments, tests, fixtures, docs, commit messages and branch names: describe
+  the behaviour instead, and keep this project's options, keys and wording here. Follow
+  commonUtils' own `AGENTS.md`.
