@@ -356,6 +356,28 @@ class Executor:
                     from .evidence_cache import EvidenceCache
                     from .infrastructure_recovery import execute as recover_infrastructure
                     def run_attempt(command, directory):
+                        row = attempt(command, directory)
+                        from . import host_load
+                        if not (row['status'] == 'timeout' and row.get('starved')
+                                and phase.effect in host_load.RETRY_EFFECTS and not self.cancelled.is_set()):
+                            return row
+                        # Starved, not stuck: keep this attempt's log, wait for the host to calm, retry once.
+                        first_log = phase.id + '.starved.log'
+                        try:
+                            os.replace(directory / row['log'], directory / first_log)
+                        except OSError:
+                            first_log = ''
+                        def say(message):
+                            self.event(dict(type='phase', id=phase.id, status='retrying', message=message))
+                        say('Timed out while the host was overloaded; retrying once when it calms.')
+                        if not host_load.wait_for_calm(self.cancelled.is_set, say):
+                            row['error'] += ' The load stayed high, so it was not retried.'
+                            return row
+                        retried = attempt(command, directory)
+                        retried['starved_retry'] = dict(seconds=row['seconds'], host_load=row['host_load'],
+                                                        log=first_log)
+                        return retried
+                    def attempt(command, directory):
                         if not phase.infrastructure_recovery:
                             return self.run_phase(command, directory, plan.secret_environment, launch=record_launch)
                         first_event = True
@@ -609,6 +631,8 @@ class Executor:
                 emit(dict(type='phase', id=phase.id, status='running', log=opening['log'],
                           host_tools_installed=installed))
         environment = phase_environment(phase)
+        from .host_load import LoadTracker
+        load = LoadTracker()
         tools = host_tools.used(environment)
         if tools:
             # Which Node the step ran: the Manager's pin, or a fallback found on PATH.
@@ -738,6 +762,7 @@ class Executor:
                         row['status'] = 'timeout'
                         stop_process(process, grace=phase.stop_grace)
                         stopped = True
+                    load.poll()
                     report_progress()
                     if (next_checkpoint is not None and row['status'] == 'running'
                             and time.monotonic() >= next_checkpoint):
@@ -807,6 +832,13 @@ class Executor:
             if row.get('tests_provisional'):
                 row['live_tests'] = list(streamed_cases.values())
         row.update(seconds=time.monotonic() - started, finished_at=timestamp(), current_test=None)
+        from . import host_load
+        if host := load.record():
+            row['host_load'] = host
+            if row['status'] == 'timeout' and host_load.starved(host):
+                row['starved'] = True
+                row.setdefault('error', f'Timed out after {phase.timeout:g} s while the host was overloaded '
+                                        f'({host_load.describe(host)}): most likely starved of CPU, not stuck.')
         if row['status'] != 'passed':
             row['summary'] = '\n'.join(tail)
         return row

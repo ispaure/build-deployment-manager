@@ -88,6 +88,16 @@ checks separate from installation, and retain identity/signature/approval checks
 immediately before the actual effect. Unused retry fields are omitted from plan
 serialization to preserve legacy hashes.
 
+Every step records the host load it ran under in `host_load`: the core count
+and the one-minute load average at its start, its peak and its mean, sampled
+every 5 seconds (`build_manager.host_load`). A step that times out while the
+mean load reached 1.5 per core is marked `starved`, and its error says it was
+most likely starved of CPU rather than stuck. A starved `build`, `test` or
+`inspect` step is retried once, after the load falls to 1 per core, waiting at
+most 30 minutes. The first attempt's log is kept as `<step>.starved.log`, and
+the retried result records it under `starved_retry`. Other effects are never
+retried. Windows has no load average, so its steps record none.
+
 ### Storage actions
 
 Adapters that declare `storage_inventory` report explicitly owned entries using
