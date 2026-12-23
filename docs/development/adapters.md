@@ -588,7 +588,10 @@ Its `VM/` folder holds the ownership receipts of the dedicated Linux and Windows
 test machines. A pinned snapshot has no `VM/` of its own, so `build_manager.vm`
 reads the receipts there: that is how a step can resume the Manager's own
 suspended test machine, for example after the host restarts. Guests without a
-receipt there are still never resumed or adopted.
+receipt there are still never resumed or adopted. A start or resume that Parallels
+cancels is asked again with a backoff, unless the guest's `parallels.log` shows an
+unrestorable suspended state; that raises `vm.ParallelsRestoreFailed` with the reason
+and the way to discard the state.
 
 `simulator_pool.SimulatorPool` keeps up to `capacity` simulators per
 (device type, runtime) profile. The default capacity is the Manager's

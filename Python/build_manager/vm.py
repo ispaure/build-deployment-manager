@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 from .retention import linked
 import platform
+import re
 import shutil
 import subprocess
 import sys
+import time
 from uuid import UUID, uuid4
 
 from .locking import workspace_lock
@@ -45,6 +47,42 @@ def dedicated_guest(kind, checkout=None):
         return ''
     record, row = vm.resolve_owned_guest()
     return record['uuid'] if record and row else ''
+
+
+# Parallels can cancel a start or resume that later succeeds, for example while the host is
+# short of memory, so a canceled power request is asked again after these pauses (seconds).
+RETRY_PAUSES = (15, 45, 90)
+CANCELED = re.compile(r'operation (has been )?cancell?ed', re.I)
+RESTORE_FAILED = re.compile(r'Restore failed\. Reason :.*?(The virtual machine failed to restore[^"}\n]*?)\.?["}\n]')
+RESTORE_QUESTION = re.compile(r'PET_QUESTION_\w*RESTORE\w*')
+
+
+class ParallelsRestoreFailed(RuntimeError):
+    """Parallels cannot restore a guest's suspended state; only discarding that state starts it."""
+
+
+def restore_failure(log, offset):
+    """The reason the guest's parallels.log gives, after ``offset``, for not restoring its saved state."""
+    try:
+        with open(log, 'rb') as handle:
+            if handle.seek(0, os.SEEK_END) >= offset:
+                handle.seek(offset)
+            else:
+                handle.seek(0)  # The log was rotated during the attempt.
+            text = handle.read().decode('utf-8', 'replace')
+    except OSError:
+        return ''
+    found = RESTORE_FAILED.search(text)
+    if found:
+        return found.group(1).strip()
+    return 'Parallels asked whether to discard the suspended state' if RESTORE_QUESTION.search(text) else ''
+
+
+def log_size(log):
+    try:
+        return os.path.getsize(log)
+    except OSError:
+        return 0
 
 
 def resume_dedicated_guest(selected, *, client, checkout=None):
@@ -254,11 +292,50 @@ class VM:
             if action == 'stop':
                 self.run(action, record['uuid'], '--acpi')
             else:
-                try:
-                    self.run('resume' if row['status'] == 'suspended' else action, record['uuid'])
-                except subprocess.TimeoutExpired as error:
-                    raise ParallelsStartTimeout(row, error) from error
+                self.start_owned(record, row)
         return self.status()
+
+    def start_owned(self, record, row):
+        """Start or resume the owned guest, asking again when Parallels cancels the request.
+
+        A cancel that the guest's log explains as an unrestorable suspended state raises
+        ParallelsRestoreFailed at once, with the way out; retrying cannot fix it.
+        """
+        log = Path(record['bundle']) / 'parallels.log'
+        current = row
+        for pause in (0, *RETRY_PAUSES):
+            if pause:
+                self.event(f'Parallels canceled the request; asking again in {pause} s')
+                time.sleep(pause)
+                current = next((r for r in self.client.inventory()
+                                if r['uuid'].strip('{}') == record['uuid']), None)
+                if current is None:
+                    raise ValueError('The VM is no longer registered; inspect it in Parallels before continuing.')
+                if current['status'] == 'running':
+                    return
+                if current['status'] not in ('stopped', 'suspended'):
+                    raise ValueError('VM is busy; inspect it in Parallels before continuing.')
+            verb = 'resume' if current['status'] == 'suspended' else 'start'
+            offset = log_size(log)
+            try:
+                self.run(verb, record['uuid'])
+                return
+            except subprocess.TimeoutExpired as error:
+                raise ParallelsStartTimeout(current, error) from error
+            except RuntimeError as error:
+                if not CANCELED.search(str(error)):
+                    raise
+                reason = restore_failure(log, offset)
+                if reason:
+                    raise ParallelsRestoreFailed(
+                        f'{self.name} cannot {verb}: Parallels cannot restore its suspended state ({reason}). '
+                        'Retrying will not help. Discarding that state loses what was in the guest\'s memory '
+                        f"and keeps its disk: run prlctl stop {record['uuid']} --drop-state, or start it in "
+                        'Parallels Desktop and choose to discard, then run or resume the work again.') from error
+                last = error
+        raise RuntimeError(f'Parallels canceled every request to {verb} {self.name} ({last}). Look in Parallels '
+                           'Desktop for a waiting dialog, such as a licence, resource or moved-VM question, '
+                           f"and in {log} for the reason.") from last
 
     def status(self):
         """Return the owned guest's identity, storage, power state, setup stage and requirements."""

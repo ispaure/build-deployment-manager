@@ -96,6 +96,54 @@ class DedicatedVMTests(unittest.TestCase):
                     self.vm.power('start')
                 self.assertNotIn('resume', [c.args[0] for c in run.call_args_list])
 
+    def test_a_canceled_resume_is_asked_again_and_an_unrestorable_state_is_named(self):
+        from build_manager.vm import ParallelsRestoreFailed
+        canceled = RuntimeError('Failed to resume the VM: Operation canceled. The operation has been canceled.')
+        home = json.dumps([dict(Home=self.record['bundle'])])
+        with self.owned(status='suspended') as run, patch('build_manager.vm.time.sleep') as sleep, \
+                patch.object(self.vm, 'status', return_value={'state': 'running'}):
+            run.side_effect = [home, canceled, None]
+            self.vm.power('start')
+            sleep.assert_called_once_with(15)
+            self.assertEqual([c.args[0] for c in run.call_args_list[1:]], ['resume', 'resume'])
+            # A guest that came up while the Manager waited is not asked again.
+            run.side_effect = [home, canceled]
+            self.client.inventory.side_effect = [
+                [dict(name=self.vm.name, uuid=self.record['uuid'], status='suspended')],
+                [dict(name=self.vm.name, uuid='{' + self.record['uuid'] + '}', status='running')]]
+            self.vm.power('start')
+            self.client.inventory.side_effect = None
+            # Every attempt canceled: the message points at Parallels and the guest's log.
+            run.side_effect = [home, *[canceled] * 4]
+            with self.assertRaisesRegex(RuntimeError, 'canceled every request to resume.*waiting dialog'):
+                self.vm.power('start')
+        log = Path(self.record['bundle']) / 'parallels.log'
+        log.write_text('12-19 old line\n')
+
+        def refuse(*args, **kwargs):
+            if args[0] == 'list':
+                return home
+            with log.open('a') as handle:
+                handle.write('12-23 06:08:08.597 F /macvm:1/ Restore failed. Reason : Error Domain=VZErrorDomain '
+                             'Code=12 "The virtual machine failed to restore with error “invalid argument”." '
+                             'UserInfo={}\n12-23 06:08:08.597 F /macvm:1/ Sending question '
+                             'PET_QUESTION_MACVM_CANNOT_RESTORE_SUSPEND_STATE\n')
+            raise canceled
+        with self.owned(status='suspended') as run, patch('build_manager.vm.time.sleep') as sleep:
+            run.side_effect = refuse
+            with self.assertRaises(ParallelsRestoreFailed) as caught:
+                self.vm.power('start')
+            sleep.assert_not_called()
+        message = str(caught.exception)
+        self.assertIn('failed to restore with error “invalid argument”', message)
+        self.assertIn('prlctl stop ' + self.record['uuid'] + ' --drop-state', message)
+        # Another failure is not retried.
+        with self.owned(status='suspended') as run, patch('build_manager.vm.time.sleep') as sleep:
+            run.side_effect = [home, RuntimeError('Unable to open the license file')]
+            with self.assertRaisesRegex(RuntimeError, 'license'):
+                self.vm.power('start')
+            sleep.assert_not_called()
+
     def test_resume_timeout_identifies_only_an_issued_power_request(self):
         from build_manager.parallels import ParallelsStartTimeout
         timeout = subprocess.TimeoutExpired(['prlctl', 'resume', self.record['uuid']], 120)

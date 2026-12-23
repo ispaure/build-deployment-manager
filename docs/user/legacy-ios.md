@@ -65,7 +65,14 @@ a fixed name in `VM/macos-known_hosts`, so a renumbered guest needs no new confi
 
 Other commands: `status`, `start`, `stop`, `console` (the guest's window), `install-xcode
 XIP` and `prepare-xcode` (repeat the Xcode steps alone). Builds start a stopped guest
-themselves.
+themselves, and resume a suspended one.
+
+If Parallels cancels a start or resume, the Manager asks again after 15, 45 and 90
+seconds. When the guest's `parallels.log` shows that Parallels cannot restore its
+suspended state, as after Parallels quit while suspending it, the build fails at once
+and names the reason: retrying cannot help. Discarding that state loses what was in the
+guest's memory and keeps its disk. Run `prlctl stop UUID --drop-state`, or start the
+guest in Parallels Desktop and choose to discard, then resume the run.
 
 The guest never holds a signing identity or an Apple Account: builds there are always
 unsigned, and the host signs them. Parallels cannot pass USB devices to macOS guests on
