@@ -539,11 +539,12 @@ class FlowCanvas(QWidget):
             tests = fact.get('tests') or fact.get('live_tests', [])
             problems = sum(case['status'] in {'failed', 'error'} for case in tests)
             skipped = sum(case['status'] == 'skipped' for case in tests)
+            tools = node_label(fact)
             counts_label.setText((f'{len(tests)} reported tests · suite running' if fact.get('tests_provisional') else
                 f'{len(tests)} tests · {problems} problems' + (f' · {skipped} skipped' if skipped else '')
-                + node_label(fact)) if tests else '')
+                + tools) if tests else tools.removeprefix(' · '))
             counts_label.setToolTip(skip_reasons(tests))
-            counts_label.setVisible(bool(tests))
+            counts_label.setVisible(bool(tests or tools))
             warning = host_tools.broken_warning(fact.get('host_tools'))
             if warning:
                 # A broken host build tool fails compiles with errors that never name it.
@@ -745,8 +746,12 @@ def skip_reasons(tests):
 
 
 def node_label(fact):
-    """' · Node 24.24.0' for the Manager's pinned Node, or names the fallback a step ran instead."""
-    node = (fact.get('host_tools') or {}).get('node')
-    if not node:
-        return ''
-    return f" · Node {node.get('version') or '?'}" + ('' if node.get('managed') else ' (not the Manager’s)')
+    """' · Node 24.24.0 · Rust 1.100.1' for the Manager's pinned tools a step ran; names a fallback."""
+    from .host_tools import MANAGED
+    used = fact.get('host_tools') or {}
+    parts = []
+    for tool in MANAGED:
+        row = used.get(tool.name)
+        if isinstance(row, dict):
+            parts.append(f"{tool.label} {row.get('version') or '?'}" + ('' if row.get('managed') else ' (not the Manager’s)'))
+    return ''.join(' · ' + part for part in parts)

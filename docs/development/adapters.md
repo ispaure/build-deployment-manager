@@ -568,9 +568,9 @@ never changes what a gate runs:
 `ANDROID_HOME` and `ANDROID_SDK_ROOT` name the installed Android SDK, and
 `JAVA_HOME` a JDK: the host's own values, else the standard SDK folder,
 `/usr/libexec/java_home` or Android Studio's bundled JDK. A step's own
-`environment` still wins. Each step's result records which Node it ran
-(`host_tools.node`: path, version and whether it is the Manager's), and its card
-names it. `build-manager tooling --shared` reports these tools, and
+`environment` still wins. Each step's result records which copy of each managed tool it ran
+(`host_tools.node`, `host_tools.rust`: path, version and whether it is the
+Manager's), and its card names them, also on steps without tests. `build-manager tooling --shared` reports these tools, and
 `--shared --update --confirm` installs the pinned ones that are missing; the SDK
 and JDK are only found, never installed. To pin another tool, add a
 `ManagedTool` to `host_tools.MANAGED`.

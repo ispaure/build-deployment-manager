@@ -49,6 +49,13 @@ COMPLETE = '.complete'
 class ManagedTool:
     """A tool the Manager pins, installs into the shared tools folder and puts first on PATH."""
     name = version = ''
+    label = ''
+    executable = ''  # The command a step's result records, found on the step's PATH.
+
+    @staticmethod
+    def found_version(text):
+        """The version in a fallback copy's ``--version`` output."""
+        return text.removeprefix('v')
 
     def ready(self):
         raise NotImplementedError
@@ -69,6 +76,7 @@ class ManagedTool:
 
 class Node(ManagedTool):
     name, version = 'node', firebase_tools.NODE_VERSION
+    label, executable = 'Node', 'node'
 
     def ready(self):
         return firebase_tools.node().is_file()
@@ -92,6 +100,13 @@ def rust_host():
 
 class Rust(ManagedTool):
     name, version = 'rust', RUST_VERSION
+    label, executable = 'Rust', 'cargo'
+
+    @staticmethod
+    def found_version(text):
+        # cargo 1.92.0 (abc1234 2025-10-01)
+        words = text.split()
+        return words[1] if len(words) > 1 and words[0] == 'cargo' else text
 
     def home(self):
         return firebase_tools.tools_directory() / f'rust-{RUST_VERSION}'
@@ -343,15 +358,18 @@ def environment(base):
 
 
 def used(environment):
-    """For a step's result: which Node it runs (the Manager's pin or a fallback), and any build
-    tool on its PATH that cannot start, with its fix and whether ccache was bypassed."""
+    """For a step's result: which copy of each managed tool it runs (the Manager's pin or a
+    fallback, keyed by tool name), and any build tool on its PATH that cannot start, with its
+    fix and whether ccache was bypassed."""
     path = environment.get('PATH', '')
     result = {}
-    found = shutil.which('node', path=path)
-    if found:
-        pinned = Path(found) == firebase_tools.node()
-        result['node'] = dict(path=found, version=firebase_tools.NODE_VERSION if pinned else _version(found),
-                              managed=pinned)
+    for tool in MANAGED:
+        found = shutil.which(tool.executable, path=path)
+        if not found:
+            continue
+        pinned = tool.ready() and Path(found).parent == tool.path()
+        result[tool.name] = dict(path=found, managed=pinned,
+                                 version=tool.version if pinned else tool.found_version(_version(found)))
     broken = {name: row for name, row in build_tools(path).items() if row['broken']}
     if broken:
         if 'ccache' in broken:
@@ -377,7 +395,7 @@ def _version(executable):
         found = subprocess.run([executable, '--version'], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return ''
-    return found.stdout.strip().removeprefix('v')[:40] if found.returncode == 0 else ''
+    return found.stdout.strip()[:60] if found.returncode == 0 else ''
 
 
 def status():

@@ -126,6 +126,26 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(node_label(dict(host_tools=host_tools.used(dict(PATH=str(other.parent))))),
                          ' · Node 26.1.0 (not the Manager’s)')
 
+    def test_a_step_records_which_rust_it_ran(self):
+        rust = host_tools.Rust()
+        cargo = rust.path() / 'cargo'
+        cargo.parent.mkdir(parents=True)
+        cargo.write_text('#!/bin/sh\nexit 1\n')
+        cargo.chmod(0o755)
+        (rust.home() / host_tools.COMPLETE).write_text('done')
+        self.assertEqual(host_tools.used(dict(PATH=str(cargo.parent)))['rust'],
+                         dict(path=str(cargo), version=host_tools.RUST_VERSION, managed=True))
+        other = self.temp / 'brew/bin/cargo'
+        other.parent.mkdir(parents=True)
+        other.write_text('#!/bin/sh\necho "cargo 1.92.0 (abc1234 2025-10-01)"\n')
+        other.chmod(0o755)
+        self.assertEqual(host_tools.used(dict(PATH=str(other.parent)))['rust'],
+                         dict(path=str(other), version='1.92.0', managed=False))
+        from build_manager.workflow_cards_ui import node_label
+        both = host_tools.used(dict(PATH=str(cargo.parent) + os.pathsep + str(self.install_node().parent)))
+        self.assertEqual(node_label(dict(host_tools=both)),
+                         f' · Node {firebase_tools.NODE_VERSION} · Rust {host_tools.RUST_VERSION}')
+
     def brew_tool(self, formula, name, script):
         """A Homebrew-style install: the Cellar copy, linked from brew/bin."""
         cellar = self.temp / f'brew/Cellar/{formula}/1.0/bin/{name}'
