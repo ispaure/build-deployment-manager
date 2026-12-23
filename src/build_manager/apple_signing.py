@@ -36,6 +36,21 @@ Settings › Accounts; an account signed in there is only the fallback. Builds
 receive the same key as `xcodebuild_authentication` (`apple.xcodebuild_authentication`
 for command projects): arguments to add next to -allowProvisioningUpdates.
 
+Apps with extensions (share, widgets, widget actions) or a watch app declare each extra
+bundle in `targets`: `{"name": "widget", "bundle_id": "<app id>.widget"}`, optionally with
+`platform` ("ios" or "watchos"), `icloud`, `entitlements`, `app_groups` and `keychain_groups`.
+`app_groups` (`group.…` identifiers) and `keychain_groups` (without the team prefix) may be
+declared for the app itself too. Each target gets its own profile, refresh, status and
+verification; builds receive them as `targets`. Installed App Store distribution profiles for
+the app and its targets come as `distribution` ({bundle_id: profile UUID}), for TestFlight
+exports. buildkit.signing turns all of this into xcodebuild arguments, export options,
+re-signing and verification.
+
+The team and the profile style also have a general (host-wide) default, kept in the
+Manager's configuration (`configuration/apple-signing.json`, set with `build-manager settings
+apple`). A project without its own team inherits it; the Apple signing rows and the build
+values say where each came from: the project, the general setting or the Manager default.
+
 Current Xcode cannot see iPhones and iPads on iOS 16 and older, so it cannot
 register them. Those connected by USB (see legacy_ios) are still checked
 against the profile; one missing from it is reported with the Apple Developer
@@ -43,6 +58,7 @@ page where it is added once by hand, after which a refresh covers it.
 """
 import datetime
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -54,7 +70,14 @@ import time
 PREFIX = 'apple.'
 SECTION = 'Apple signing'
 AUTOMATIC = 'automatic'
-FIELDS = {'bundle_id', 'icloud', 'icloud_container', 'entitlements'}
+FIELDS = {'bundle_id', 'icloud', 'icloud_container', 'entitlements', 'app_groups', 'keychain_groups', 'targets'}
+TARGET_FIELDS = {'name', 'bundle_id', 'platform', 'icloud', 'icloud_container', 'entitlements', 'app_groups',
+                 'keychain_groups'}
+PLATFORMS = ('ios', 'watchos')
+TARGET_NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,39}')
+APP_GROUP = re.compile(r'group\.[A-Za-z0-9][A-Za-z0-9.-]{0,154}')
+APP_GROUPS = 'com.apple.security.application-groups'
+KEYCHAIN_GROUPS = 'keychain-access-groups'
 ENTITLEMENT = re.compile(r'com\.apple\.developer\.[a-z0-9.-]+')
 BUNDLE = re.compile(r'[A-Za-z0-9][A-Za-z0-9.-]{0,154}')
 TEAM = re.compile(r'[A-Z0-9]{10}')
@@ -85,20 +108,101 @@ def spec(descriptor):
     if declared is None:
         return None
     if not isinstance(declared, dict) or set(declared) - FIELDS or 'bundle_id' not in declared:
-        raise ValueError('apple_signing declares bundle_id, and optionally icloud, icloud_container and entitlements.')
+        raise ValueError('apple_signing declares bundle_id, and optionally icloud, icloud_container, entitlements, '
+                         'app_groups, keychain_groups and targets.')
+    result = _bundle(declared, 'apple_signing')
+    targets = declared.get('targets', [])
+    if not isinstance(targets, list):
+        raise ValueError('apple_signing.targets must be a list.')
+    names, rows = set(), []
+    for index, target in enumerate(targets):
+        where = f'apple_signing.targets[{index}]'
+        if not isinstance(target, dict) or set(target) - TARGET_FIELDS or not {'name', 'bundle_id'} <= set(target):
+            raise ValueError(where + ' declares name and bundle_id, and optionally platform, icloud, icloud_container, '
+                             'entitlements, app_groups and keychain_groups.')
+        if not isinstance(target['name'], str) or not TARGET_NAME.fullmatch(target['name']) or target['name'] in names:
+            raise ValueError(where + '.name must be a unique identifier such as "widget".')
+        names.add(target['name'])
+        row = _bundle(target, where)
+        if not row['bundle_id'].startswith(result['bundle_id'] + '.'):
+            raise ValueError(where + '.bundle_id must start with the app\'s bundle ID and a dot.')
+        if target.get('platform', 'ios') not in PLATFORMS:
+            raise ValueError(where + '.platform must be ios or watchos.')
+        rows.append(dict(row, name=target['name'], platform=target.get('platform', 'ios')))
+    return dict(result, targets=tuple(rows))
+
+
+def _bundle(declared, where):
+    """The signing needs of one bundle: the app or one of its targets."""
     if not isinstance(declared['bundle_id'], str) or not BUNDLE.fullmatch(declared['bundle_id']):
-        raise ValueError('apple_signing.bundle_id must be a bundle identifier.')
+        raise ValueError(where + '.bundle_id must be a bundle identifier.')
     if type(declared.get('icloud', False)) is not bool:
-        raise ValueError('apple_signing.icloud must be true or false.')
+        raise ValueError(where + '.icloud must be true or false.')
     container = declared.get('icloud_container', 'iCloud.' + declared['bundle_id'])
     if not isinstance(container, str) or not re.fullmatch(r'iCloud\.' + BUNDLE.pattern, container):
-        raise ValueError('apple_signing.icloud_container must start with iCloud.')
+        raise ValueError(where + '.icloud_container must start with iCloud.')
     entitlements = declared.get('entitlements', [])
     if not isinstance(entitlements, list) or not all(isinstance(key, str) and ENTITLEMENT.fullmatch(key)
                                                      for key in entitlements):
-        raise ValueError('apple_signing.entitlements must list com.apple.developer.* capability names.')
+        raise ValueError(where + '.entitlements must list com.apple.developer.* capability names.')
+    groups = declared.get('app_groups', [])
+    if not isinstance(groups, list) or not all(isinstance(group, str) and APP_GROUP.fullmatch(group) for group in groups):
+        raise ValueError(where + '.app_groups must list group.* identifiers.')
+    keychain = declared.get('keychain_groups', [])
+    if not isinstance(keychain, list) or not all(isinstance(group, str) and BUNDLE.fullmatch(group) for group in keychain):
+        raise ValueError(where + '.keychain_groups must list keychain group names without the team prefix.')
     return dict(bundle_id=declared['bundle_id'], icloud=declared.get('icloud', False), container=container,
-                entitlements=tuple(entitlements))
+                entitlements=tuple(entitlements), app_groups=tuple(groups), keychain_groups=tuple(keychain))
+
+
+GENERAL_ENVIRONMENT = 'BUILD_MANAGER_APPLE_SIGNING'
+STYLES = (AUTOMATIC,)
+ORIGINS = dict(project='private project settings', general='Manager general setting', default='Manager default')
+
+
+def general_path():
+    """The general Apple signing defaults: BUILD_MANAGER_APPLE_SIGNING, else the Manager's configuration."""
+    named = os.environ.get(GENERAL_ENVIRONMENT, '').strip()
+    if named:
+        return Path(named)
+    from .registry import config_directory
+    return config_directory() / 'configuration' / 'apple-signing.json'
+
+
+def general(path=None):
+    """{'apple.team': ..., 'apple.profile': 'automatic'} saved host-wide; {} when none is."""
+    from .profiles import load_profile
+    path = Path(path) if path else general_path()
+    if not path.is_file():
+        return {}
+    saved = load_profile(path) or {}
+    result = {}
+    if isinstance(saved.get('apple.team'), str) and TEAM.fullmatch(saved['apple.team']):
+        result['apple.team'] = saved['apple.team']
+    if saved.get('apple.profile') in STYLES:
+        result['apple.profile'] = saved['apple.profile']
+    return result
+
+
+def save_general(*, team=None, style=None, path=None):
+    """Set the host-wide team (an empty string clears it) or profile style; return the saved values."""
+    from .profiles import save_json
+    path = Path(path) if path else general_path()
+    values = general(path)
+    if team is not None:
+        if team and not TEAM.fullmatch(team):
+            raise ValueError('An Apple team ID is 10 capital letters and digits.')
+        if team:
+            values['apple.team'] = team
+        else:
+            values.pop('apple.team', None)
+    if style is not None:
+        if style not in STYLES:
+            raise ValueError('The general profile style is ' + ' or '.join(STYLES) + '; pin a profile per project.')
+        values['apple.profile'] = style
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    save_json(path, dict(schema=1, values=values))
+    return values
 
 
 def defaults(declared):
@@ -117,14 +221,27 @@ def wanted_entitlements(declared, values):
     return chosen + [key for key in declared.get('entitlements', ()) if key not in CAPABILITIES]
 
 
-def saved_values(declared, path):
-    """The project's `apple.*` values, with declared defaults for the ones never saved."""
+def inherited(declared):
+    """The values a project gets without its own: the general setting over the Manager defaults."""
+    values, origins = defaults(declared), {}
+    for name, value in general().items():
+        values[name], origins[name] = value, 'general'
+    return values, origins
+
+
+def saved_values(declared, path, *, origins=None):
+    """The project's `apple.*` values, inheriting the general setting, then the defaults, for unsaved ones.
+
+    ``origins``, when given, is filled with project, general or default for each name.
+    """
     from .profiles import load_profile
     saved = load_profile(path) if path and Path(path).exists() else {}
-    values = defaults(declared)
-    for name, default in values.items():
+    values, sources = inherited(declared)
+    for name, default in list(values.items()):
         if name in saved and type(saved[name]) is type(default):
-            values[name] = saved[name]
+            values[name], sources[name] = saved[name], 'project'
+    if origins is not None:
+        origins.update({name: sources.get(name, 'default') for name in values})
     return values, {name for name in values if name in saved}
 
 
@@ -155,7 +272,17 @@ def describe(uuid, data):
     if isinstance(expires, datetime.datetime) and expires.tzinfo is None:
         expires = expires.replace(tzinfo=datetime.timezone.utc)
     services = entitlements.get(SERVICES, [])
-    return dict(uuid=data.get('UUID', uuid), name=data.get('Name', ''),
+    devices = data.get('ProvisionedDevices', [])
+    if data.get('ProvisionsAllDevices'):
+        kind = 'enterprise'
+    elif entitlements.get('get-task-allow') is True:
+        kind = 'development'
+    else:
+        kind = 'ad-hoc' if devices else 'app-store'
+    return dict(uuid=data.get('UUID', uuid), name=data.get('Name', ''), kind=kind,
+                team=(data.get('TeamIdentifier') or [''])[0], platforms=list(data.get('Platform', [])),
+                app_groups=list(entitlements.get(APP_GROUPS, [])),
+                keychain_groups=list(entitlements.get(KEYCHAIN_GROUPS, [])),
                 app_id=entitlements.get('application-identifier', ''), expires=expires,
                 containers=list(entitlements.get(CONTAINERS, [])),
                 cloudkit='CloudKit' in services or services == '*',
@@ -164,11 +291,11 @@ def describe(uuid, data):
                 flags=sorted(key for key, value in entitlements.items() if value is True))
 
 
-def candidates(declared, team, profiles, now=None):
-    """Unexpired profiles that can sign this app for this team, the ones Xcode prefers first."""
+def candidates(declared, team, profiles, now=None, kind='development'):
+    """Unexpired profiles of ``kind`` that can sign this app for this team, the ones Xcode prefers first."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     exact, wildcard = team + '.' + declared['bundle_id'], team + '.*'
-    rows = [row for row in profiles if row['app_id'] in (exact, wildcard)
+    rows = [row for row in profiles if row['app_id'] in (exact, wildcard) and row.get('kind', 'development') == kind
             and (row['expires'] is None or row['expires'] > now)]
     return sorted(rows, key=lambda row: (row['app_id'] != exact, not has_icloud(row, declared['container']),
                                          -(row['expires'].timestamp() if row['expires'] else 0)))
@@ -187,7 +314,9 @@ def resolve(declared, values, profiles=None, now=None):
     team, chosen = values.get('apple.team', ''), values.get('apple.profile', AUTOMATIC)
     wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
     result = dict(team=team, bundle_id=declared['bundle_id'], profile='', profile_name='',
-                  icloud_container='', entitlements=wanted_entitlements(declared, values), problems=[])
+                  icloud_container='', entitlements=wanted_entitlements(declared, values),
+                  app_groups=list(declared.get('app_groups', ())),
+                  keychain_groups=list(declared.get('keychain_groups', ())), problems=[])
     if not team:
         result['problems'].append('Enter the Apple development team ID.')
         return result
@@ -215,6 +344,10 @@ def resolve(declared, values, profiles=None, now=None):
     if missing:
         result['problems'].append('The profile lacks ' + ', '.join(missing) + '. Let the Manager refresh it, '
                                   'or add the capability to the App ID in Xcode or the Apple Developer site.')
+    groups = [group for group in declared.get('app_groups', ()) if row and group not in row.get('app_groups', [])]
+    if groups:
+        result['problems'].append('The profile lacks the App Groups ' + ', '.join(groups) + '. Let the Manager '
+                                  'refresh it, or add them to the App ID in Xcode or the Apple Developer site.')
     if wants_icloud and row:
         if has_icloud(row, declared['container']):
             result['icloud_container'] = declared['container']
@@ -262,11 +395,12 @@ def rows(descriptor, path, profiles=None):
     for name, label, description in CAPABILITIES.values():
         result[name] = dict(label=label, kind='bool', description=description + ' The Manager has Xcode add it '
                             'to the App ID and the development profile when it is on.')
-    default = defaults(declared)
+    default, default_origins = inherited(declared)
     for name, row in result.items():
+        fallback = ORIGINS[default_origins.get(name, 'default')]
         row.update(value=values[name], section=SECTION,
-                   origin='private project settings' if name in saved else 'Manager default',
-                   reset=dict(value=default[name], origin='Manager default', overridden=name in saved))
+                   origin=ORIGINS['project'] if name in saved else fallback,
+                   reset=dict(value=default[name], origin=fallback, overridden=name in saved))
     resolved = resolve(declared, values, profiles)
     result['apple.status'] = dict(value=status_text(declared, resolved), section=SECTION, read_only=True,
                                   label='Device signing', origin='installed profiles',
@@ -280,7 +414,7 @@ def save(descriptor, path, changes, resets=()):
     names = {*changes, *resets}
     if not names:
         return
-    allowed = defaults(declared) if declared else {}
+    allowed = inherited(declared)[0] if declared else {}
     if names - set(allowed):
         raise ValueError('Unknown or read-only settings field: ' + ', '.join(sorted(names - set(allowed))))
     for name, value in changes.items():
@@ -372,14 +506,21 @@ SEED_PROJECT = """// !$*UTF8*$!
 \t\t5EED00000000000000000006 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (5EED00000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
 \t\t5EED00000000000000000007 = {isa = PBXNativeTarget; buildConfigurationList = 5EED0000000000000000000B; buildPhases = (5EED00000000000000000006); buildRules = (); dependencies = (); name = Seed; productName = Seed; productReference = 5EED00000000000000000003; productType = "com.apple.product-type.application"; };
 \t\t5EED00000000000000000008 = {isa = PBXProject; attributes = {TargetAttributes = {5EED00000000000000000007 = {ProvisioningStyle = Automatic; }; }; }; buildConfigurationList = 5EED0000000000000000000A; compatibilityVersion = "Xcode 14.0"; mainGroup = 5EED00000000000000000004; productRefGroup = 5EED00000000000000000005; projectDirPath = ""; projectRoot = ""; targets = (5EED00000000000000000007); };
-\t\t5EED00000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; }; name = Release; };
-\t\t5EED0000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_ENTITLEMENTS = Seed.entitlements; CODE_SIGN_STYLE = Automatic; CODE_SIGN_IDENTITY = "Apple Development"; DEVELOPMENT_TEAM = %(team)s; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = "%(bundle_id)s"; PRODUCT_NAME = Seed; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+\t\t5EED00000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = %(sdk)s; %(deployment)s; }; name = Release; };
+\t\t5EED0000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_ENTITLEMENTS = Seed.entitlements; CODE_SIGN_STYLE = Automatic; CODE_SIGN_IDENTITY = "Apple Development"; DEVELOPMENT_TEAM = %(team)s; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = "%(bundle_id)s"; PRODUCT_NAME = Seed; SDKROOT = %(sdk)s; TARGETED_DEVICE_FAMILY = "%(family)s"; }; name = Release; };
 \t\t5EED0000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (5EED00000000000000000009); defaultConfigurationName = Release; };
 \t\t5EED0000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (5EED0000000000000000000C); defaultConfigurationName = Release; };
 \t};
 \trootObject = 5EED00000000000000000008;
 }
 """
+# What the seed builds for each platform: SDK, deployment setting, device family and destination.
+SEED_PLATFORMS = {
+    'ios': dict(sdk='iphoneos', deployment='IPHONEOS_DEPLOYMENT_TARGET = 17.0', family='1,2',
+                destination='generic/platform=iOS'),
+    'watchos': dict(sdk='watchos', deployment='WATCHOS_DEPLOYMENT_TARGET = 10.0', family='4',
+                    destination='generic/platform=watchOS'),
+}
 
 
 def authentication_key(team, directory=None):
@@ -406,14 +547,15 @@ def authentication_key(team, directory=None):
     return ['-authenticationKeyPath', str(key), '-authenticationKeyID', key_id, '-authenticationKeyIssuerID', issuer]
 
 
-def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements=()):
+def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements=(), app_groups=(), platform='ios'):
     """Have Xcode register `devices` and (re)make its development profile for `bundle_id`.
 
     Builds a one-file app with automatic signing: Xcode adds the devices to the
     team, enables the iCloud container on the App ID when one is given, and
     installs a fresh "iOS Team Provisioning Profile". Each name in
     `entitlements` is requested too, so Xcode enables that capability on the App
-    ID. Returns '' on success,
+    ID. `app_groups` are requested the same way. For a watchOS target the seed is a watch
+    app, and connected iPhones are not its destinations. Returns '' on success,
     otherwise a sentence for the person.
     """
     if sys.platform != 'darwin':
@@ -423,13 +565,18 @@ def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements
     with tempfile.TemporaryDirectory(prefix='apple-profile-') as directory:
         root = Path(directory)
         (root / 'Seed.xcodeproj').mkdir()
-        (root / 'Seed.xcodeproj' / 'project.pbxproj').write_text(SEED_PROJECT % dict(team=team, bundle_id=bundle_id))
+        seed = SEED_PLATFORMS[platform]
+        (root / 'Seed.xcodeproj' / 'project.pbxproj').write_text(
+            SEED_PROJECT % dict(team=team, bundle_id=bundle_id, **seed))
         (root / 'main.m').write_text('int main(int argc, char *argv[]) { return 0; }\n')
         requested = {key: True for key in entitlements}
         if container:
             requested.update({CONTAINERS: [container], SERVICES: ['CloudKit']})
+        if app_groups:
+            requested[APP_GROUPS] = list(app_groups)
         (root / 'Seed.entitlements').write_bytes(plistlib.dumps(requested))
-        destinations = ['id=' + udid for udid in devices] or ['generic/platform=iOS']
+        destinations = ['id=' + udid for udid in devices] if platform == 'ios' else []
+        destinations = destinations or [seed['destination']]
         for destination in destinations:
             try:
                 result = subprocess.run(
@@ -463,6 +610,8 @@ def needs_refresh(declared, resolved, devices, profiles):
         return 'icloud'
     if any(key not in row.get('flags', []) for key in declared.get('entitlements', ())):
         return 'capabilities'
+    if any(group not in row.get('app_groups', []) for group in declared.get('app_groups', ())):
+        return 'capabilities'
     return ''
 
 
@@ -471,31 +620,74 @@ def build_values(descriptor, path):
     declared = spec(descriptor)
     if not declared:
         return None
-    values, _ = saved_values(declared, path)
+    origins = {}
+    values, _ = saved_values(declared, path, origins=origins)
+    team = values['apple.team']
     resolved = resolve(declared, values)
-    if values['apple.team'] and values['apple.profile'] == AUTOMATIC:
+    legacy = devices = None
+    if team and values['apple.profile'] == AUTOMATIC:
         legacy = legacy_devices()
         devices = connected_devices(legacy)
         wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
-        wanted = tuple(resolved['entitlements'])
-        reason = needs_refresh(dict(declared, icloud=wants_icloud, entitlements=wanted), resolved, devices,
-                               installed_profiles())
-        key = (declared['bundle_id'], values['apple.team'], tuple(sorted(devices)), wants_icloud, wanted)
-        if reason and time.monotonic() - _refreshed.get(key, -REFRESH_RETRY) >= REFRESH_RETRY:
-            _refreshed[key] = time.monotonic()
-            problem = refresh(declared['bundle_id'], values['apple.team'],
-                              declared['container'] if wants_icloud else '', devices,
-                              entitlements=wanted)
-            resolved = resolve(declared, values)
-            if problem and not resolved['problems']:
-                resolved['problems'].append(problem)
+        resolved = _refreshed_resolution(dict(declared, icloud=wants_icloud), values, resolved, devices)
         for udid in unregistered(resolved, legacy, installed_profiles()):
             resolved['problems'].append('Xcode cannot register device ' + udid + ' (iOS 16 or older). Add it once at '
                                         + DEVICES_PAGE + ', then build again so the profile is refreshed.')
     values_out = {key: resolved[key] for key in ('team', 'bundle_id', 'profile', 'icloud_container', 'entitlements',
-                                                 'problems')}
-    values_out['xcodebuild_authentication'] = authentication_key(values['apple.team']) if values['apple.team'] else []
+                                                 'app_groups', 'keychain_groups', 'problems')}
+    targets = []
+    for target in declared['targets']:
+        # A target follows the app's team and always uses automatic signing; its capabilities are declared.
+        target_values = {'apple.team': team, 'apple.profile': AUTOMATIC, 'apple.icloud': target['icloud']}
+        row = resolve(target, target_values)
+        if team and devices is not None:
+            row = _refreshed_resolution(target, target_values, row, devices if target['platform'] == 'ios' else [],
+                                        platform=target['platform'])
+        targets.append(dict({key: row[key] for key in ('bundle_id', 'profile', 'icloud_container', 'entitlements',
+                                                       'app_groups', 'keychain_groups', 'problems')},
+                            name=target['name'], platform=target['platform']))
+        values_out['problems'] = values_out['problems'] + [target['name'] + ': ' + problem
+                                                           for problem in row['problems']]
+    values_out['targets'] = targets
+    values_out['distribution'] = distribution_profiles(declared, team) if team else {}
+    values_out['xcodebuild_authentication'] = authentication_key(team) if team else []
+    # Where the team and profile came from: project, general (host-wide) or default.
+    values_out['origins'] = dict(team=origins['apple.team'], profile=origins['apple.profile'])
     return values_out
+
+
+def _refreshed_resolution(declared, values, resolved, devices, *, platform='ios'):
+    """Let Xcode remake the automatic profile when it misses a device or capability, then resolve again."""
+    wanted = tuple(resolved['entitlements'])
+    reason = needs_refresh(dict(declared, entitlements=wanted), resolved, devices, installed_profiles())
+    key = (declared['bundle_id'], values['apple.team'], tuple(sorted(devices)), declared['icloud'], wanted,
+           tuple(declared.get('app_groups', ())), platform)
+    if reason and time.monotonic() - _refreshed.get(key, -REFRESH_RETRY) >= REFRESH_RETRY:
+        _refreshed[key] = time.monotonic()
+        problem = refresh(declared['bundle_id'], values['apple.team'],
+                          declared['container'] if declared['icloud'] else '', devices,
+                          entitlements=wanted, app_groups=declared.get('app_groups', ()), platform=platform)
+        resolved = resolve(declared, values)
+        if problem and not resolved['problems']:
+            resolved['problems'].append(problem)
+    return resolved
+
+
+def distribution_profiles(declared, team, profiles=None, now=None):
+    """{bundle_id: UUID} of the newest installed App Store profile for the app and each target.
+
+    Only exact app IDs count: a distribution profile for a team wildcard cannot carry iCloud
+    or App Groups. A bundle without one is left out; an export with automatic signing or a
+    refreshed download fills it in.
+    """
+    profiles = installed_profiles() if profiles is None else profiles
+    found = {}
+    for bundle in (declared, *declared.get('targets', ())):
+        rows = [row for row in candidates(bundle, team, profiles, now, kind='app-store')
+                if row['app_id'] == team + '.' + bundle['bundle_id']]
+        if rows:
+            found[bundle['bundle_id']] = rows[0]['uuid']
+    return found
 
 
 def main(argv=None):

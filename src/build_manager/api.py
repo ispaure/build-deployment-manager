@@ -132,6 +132,32 @@ class ManagerAPI:
         """List only adapter-declared generated outputs, including active/pinned holds."""
         return self._project(project).call('storage_inventory', timeout=600)
 
+    def apple_signing_settings(self, *, team=None, style=None):
+        """The general Apple signing team and style, set when given, and what each project uses.
+
+        ``team=''`` clears the general team. Projects' own settings are never changed: each row
+        says whether its team is its own, inherited from the general setting, or missing.
+        """
+        from . import apple_signing
+        values = (apple_signing.save_general(team=team, style=style) if team is not None or style is not None
+                  else apple_signing.general())
+        rows = []
+        for key, row in sorted(self.registry.read()['projects'].items(), key=lambda item: item[1]['name']):
+            try:
+                from .registry import read_project_descriptor
+                declared = apple_signing.spec(read_project_descriptor(row['root'])[0])
+            except (OSError, ValueError, KeyError):
+                continue
+            if not declared:
+                continue
+            origins = {}
+            used, _ = apple_signing.saved_values(declared, self.registry.path.parent / row['name'] / 'profile.json',
+                                                 origins=origins)
+            rows.append(dict(project=row['name'], key=key, team=used['apple.team'], team_origin=origins['apple.team'],
+                             profile=used['apple.profile'], profile_origin=origins['apple.profile']))
+        return dict(general=dict(team=values.get('apple.team', ''), style=values.get('apple.profile', '')),
+                    path=str(apple_signing.general_path()), projects=rows)
+
     def storage_retention(self, project=None, *, apply=False, confirmed=False):
         """Preview what command-storage retention removes now, or apply it with ``confirmed=True``.
 

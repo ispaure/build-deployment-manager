@@ -599,6 +599,7 @@ never by a project or game that uses them.
 | --- | --- | --- |
 | `packaging.zip_app(app, archive, store=False)` | `packaging zip-app APP ARCHIVE [--store]` or `--find-in FOLDER` | Zips an .app with the .app as the top level, without resource forks, extended attributes or quarantine flags, and refuses an archive that would hold AppleDouble `._` sidecars, which break unpacking on a device. |
 | `toolchains.unity.ensure(version, changeset, modules=('ios',))` (API 1.1) | `toolchains.unity ensure VERSION CHANGESET [--module ios ...]`, `list`, `remove VERSION CHANGESET` | Fetches a Unity editor and its platform modules at an exact version and changeset from Unity's public release API into the shared tools folder (`unity/<version>-<changeset>/`), once for every project, and returns the folder. It checks each package's size and checksum and refuses a changeset that doesn't match. Nothing is installed system-wide, and no Unity account is needed. A later module is added beside the editor without fetching it again; a lock keeps two projects from fetching at once. macOS only. |
+| `signing.xcodebuild_arguments`, `export_options`, `resign`, `verify`, `identity` (API 1.2) | `signing xcodebuild-args`, `export-options`, `resign`, `verify`, `identity` | Signs, re-signs and verifies iOS apps and their extensions and watch apps from the Manager's Apple signing values; see [Apple signing helper](#apple-signing-helper). |
 | `build_info.revision(root)`, `build_info.write(output, kind, bundle_id=, **facts)` | `build_info revision`, `build_info write OUTPUT KIND [--bundle-id ID] [--fact K=V]` | Names the revision a build came from: the plan's captured one inside a run, `git describe` only in a real checkout, else `unknown`, never the live checkout around a capture. `write` stamps it in `build-info-KIND.json` with the time and other facts. |
 
 ### Concurrent operations
@@ -682,7 +683,12 @@ the top level of `build-project.json`:
 `icloud` adds an **iCloud saves** switch. The container is
 `iCloud.<bundle_id>`, one per app, unless `icloud_container` names another.
 The section has the team ID, the development profile and a read-only status
-row. **Automatic**, the default profile, picks the installed, unexpired
+row. A project without its own team inherits the general (host-wide) one, set
+with `build-manager settings apple --team TEAM --style automatic` and kept in the
+Manager's `configuration/apple-signing.json`. The rows show an inherited value as
+coming from the **Manager general setting**; resetting a project's own team
+returns it to that. Build values carry `origins` (`team` and `profile`: project,
+general or default). **Automatic**, the default profile, picks the installed, unexpired
 profile that Xcode's automatic signing will use: one made for the exact app ID
 before a team wildcard (`TEAM.*`). This matters for iCloud because a wildcard
 profile has no iCloud container. The status row reports a missing team, a
@@ -713,17 +719,97 @@ names that have no switch are always requested. The Manager's profile refresh
 asks Xcode for every capability that is on, and Xcode adds it to the App ID
 and the profile.
 
-Builds receive the resolved values: `team`, `bundle_id`, `profile` (the UUID,
-or empty when none is usable), `icloud_container` (empty when off or
-unavailable), `entitlements` (the capabilities that are on, which the project
-adds to its signed entitlements) and `problems`. Adapter projects get them as `apple_signing` in
-`plan`, `journey_plan`, `verification` and `retained_delivery_plan` requests.
-Command projects get them as `apple.team`, `apple.profile`, `apple.entitlements`,
-`apple.icloud_container` and `apple.problems` in `BUILD_MANAGER_SETTINGS`. The
-project still signs, enables iCloud in its app, and verifies the signed
-entitlements itself; refuse a device build while `problems` is not empty.
-Check a checkout outside the Manager with
-`python -m build_manager.apple_signing BUNDLE_ID TEAM --icloud`.
+An app with extensions (share, widgets, widget actions) or a watch app
+declares each extra bundle in `targets`. `app_groups` (`group.…` identifiers)
+and `keychain_groups` (without the team prefix) may be declared for the app and
+for each target:
+
+```json
+"apple_signing": {"bundle_id": "com.example.game", "icloud": true,
+                  "app_groups": ["group.com.example.game"],
+                  "targets": [{"name": "widget", "bundle_id": "com.example.game.widget",
+                               "app_groups": ["group.com.example.game"]},
+                              {"name": "watch", "bundle_id": "com.example.game.watchkitapp",
+                               "platform": "watchos"}]}
+```
+
+A target's bundle ID starts with the app's. It follows the app's team and
+always uses Automatic; its capabilities are those it declares. Each target is
+resolved, refreshed and verified on its own. A watchOS target's refresh seed is
+a watch app (SDK `watchos`, device family 4), and connected iPhones are not its
+destinations. A profile without a declared App Group is a problem and starts
+a refresh, which asks Xcode for the group. Development builds never use an App
+Store profile, and distribution never uses a development one.
+
+Builds receive the resolved values:
+- `team`, `bundle_id`.
+- `profile`: the UUID, or empty when none is usable.
+- `icloud_container`: empty when off or unavailable.
+- `entitlements`: the capabilities that are on.
+- `app_groups`, `keychain_groups`.
+- `targets`: one row per target with its `name`, `platform`, `profile` and the
+  same capability fields.
+- `distribution`: `{bundle_id: UUID}` of the newest installed App Store profile
+  for each bundle.
+- `xcodebuild_authentication` and `problems`, which include each target's
+  problems prefixed with its name.
+
+Adapter projects get them as `apple_signing` in `plan`, `journey_plan`,
+`verification` and `retained_delivery_plan` requests. Command projects get them
+as `apple.*` keys in `BUILD_MANAGER_SETTINGS`. Sign, re-sign and verify with
+[`buildkit.signing`](#apple-signing-helper) rather than in project code; refuse
+a device build while `problems` is not empty. Check a checkout outside the
+Manager with `python -m build_manager.apple_signing BUNDLE_ID TEAM --icloud`.
+
+#### Apple signing helper
+
+`build_manager.buildkit.signing` (build helper API 1.2) turns those values into
+what a build needs. It reads `BUILD_MANAGER_SETTINGS`, or takes a bridge
+request's `apple_signing` mapping through `signing.values(mapping)`:
+
+| Task | Command | Python |
+| --- | --- | --- |
+| Sign an `xcodebuild build` or `archive` | `signing xcodebuild-args [--distribution]` prints `{"argv": [...]}` | `xcodebuild_arguments(values, distribution=False)` |
+| Export an archive for TestFlight | `signing export-options OUTPUT.plist [--automatic]` | `export_options(values, automatic=False)` |
+| Re-sign a prebuilt `.app`, ZIP or IPA (CMake, Unity, manual bundles, an unsigned guest build) | `signing resign PACKAGE OUTPUT [--distribution] [--entitlements FILE]` | `resign(package, output, values, distribution=False, extra=None, devices=())` |
+| Verify a signed app and every nested bundle | `signing verify PACKAGE [--distribution]`, exits 1 on problems | `verify(package, values, distribution=False, devices=())` |
+| Pick a keychain identity | `signing identity [--distribution \| --developer-id] [--profile UUID]` | `identity(profile=None, purpose='development')` |
+
+Development arguments use Automatic signing with the team, Apple Development,
+`-allowProvisioningUpdates`, `-allowProvisioningDeviceRegistration` and the
+stored App Store Connect key. Distribution arguments use Manual signing, Apple
+Distribution, and each bundle's installed App Store profile. xcodebuild applies
+command-line settings to every target, so bundle IDs and profiles travel as
+variables that the project's build settings reference:
+
+- `BUILD_MANAGER_BUNDLE_ID` and `BUILD_MANAGER_BUNDLE_ID_<NAME>`, for example
+  `PRODUCT_BUNDLE_IDENTIFIER = $(BUILD_MANAGER_BUNDLE_ID_WIDGET)`.
+- `BUILD_MANAGER_PROFILE` and `BUILD_MANAGER_PROFILE_<NAME>` with
+  `--distribution`, for `PROVISIONING_PROFILE_SPECIFIER`.
+
+`DEVELOPMENT_TEAM` comes from the arguments, so project files hard-code no
+team.
+
+Re-signing embeds each bundle's profile and signs inside out:
+1. Each bundle's own frameworks and dylibs.
+2. Each app extension and watch app, with its own profile and entitlements.
+3. The app.
+
+The entitlements are only those declared, each checked against the profile:
+the exact app ID and team, `get-task-allow` or `beta-reports-active` as the
+profile sets them, capabilities, App Groups, keychain groups, and the iCloud
+container (Development or Production environment). `--entitlements FILE` adds
+keys the profile must also grant, such as `aps-environment`. A bundle that
+`apple_signing` doesn't declare is refused.
+
+Verification checks:
+- The signature.
+- Each bundle's embedded profile: kind, team, app ID and expiry.
+- For development, the connected devices (`BUILD_MANAGER_IOS_DEVICES`).
+- The signed entitlements.
+
+It lists declared iOS targets missing from the app. `apple_resign`, the
+command that signs a guest build here, now delegates to this helper.
 
 ## Shared guest execution
 

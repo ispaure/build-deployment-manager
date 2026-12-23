@@ -81,6 +81,9 @@ def run_modules(tests, *, runner=subprocess.run, python=sys.executable, jobs=1, 
             from .scheduler import configure
             configure(directory=resources, admission={'heavy': [], 'min_free_gb': 0})
             environment['BUILD_MANAGER_RESOURCES'] = resources
+        if not environment.get('BUILD_MANAGER_APPLE_SIGNING'):
+            # Fixtures never inherit this host's general Apple signing team.
+            environment['BUILD_MANAGER_APPLE_SIGNING'] = str(Path(resources) / 'apple-signing.json')
         return _run(modules, tests, environment, runner, python, jobs)
 
 

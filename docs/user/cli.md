@@ -171,6 +171,7 @@ because a step that stopped mid-way may have had effects nobody recorded.
 | Read adapter-owned storage | `storage --project PROJECT` |
 | Remove exact reviewed outputs | `storage --project PROJECT --delete 'GROUP=NAME' --confirm` |
 | Retire a superseded run and release its holds | `storage --project PROJECT --retire-workflow NAME_OR_PATH --confirm` |
+| View or set the general Apple signing team that projects without their own inherit | `settings apple [--team TEAM \| --clear-team] [--style automatic]` |
 | Settle and retire a run whose controller is gone | `storage --project PROJECT --retire-workflow NAME_OR_PATH --interrupted --confirm` |
 | Preview what retention removes now, or apply it | `storage --project PROJECT --retention`, then `--retention --apply --confirm` |
 | Write fresh runs to checkout-local `tmp/build-manager/runs/` | `set-results-layout PROJECT tmp` |

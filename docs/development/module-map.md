@@ -136,7 +136,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system, plus the checkout's own launch script for this system; never on test infrastructure. |
 | `apple_devices` | CoreDevice commands. |
 | `legacy_ios` | iPhones and iPads on iOS 16 and older, which CoreDevice cannot reach: listing, installing and copying into an app's Documents over USB through the external pymobiledevice3 tool. |
-| `apple_signing` | Apple development signing settings, profile resolution and Xcode-driven profile refresh. |
+| `apple_signing` | Apple signing settings for the app and its extension and watch targets, profile resolution (development and App Store) and Xcode-driven profile refresh. |
 | `apple_resign` | Signs an unsigned iOS app on the host with the project's resolved development profile and certificate, for apps built elsewhere. |
 | `mac_guest` | The macOS build machine: owns, creates and recreates a Parallels macOS guest with an older Xcode (receipt, restore image, Xcode archive), reaches it by SSH, builds there unsigned and, with `build-ios`, signs and checks iOS apps on the host. |
 | `apple_simulators` | Simulator lifecycle. |

@@ -121,7 +121,8 @@ class RefreshTests(unittest.TestCase):
             path = Path(directory) / 'profile.json'
             apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001'})
             values = apple_signing.build_values(DESCRIPTOR, path)
-            refresh.assert_called_once_with(APP, 'TEAM000001', CONTAINER, [self.PHONE, ipad], entitlements=())
+            refresh.assert_called_once_with(APP, 'TEAM000001', CONTAINER, [self.PHONE, ipad], entitlements=(),
+                                            app_groups=(), platform='ios')
             self.assertEqual(len(values['problems']), 1)
             self.assertIn(ipad, values['problems'][0])
             self.assertIn(apple_signing.DEVICES_PAGE, values['problems'][0])
@@ -149,7 +150,8 @@ class RefreshTests(unittest.TestCase):
             path = Path(directory) / 'profile.json'
             apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001'})
             first = apple_signing.build_values(DESCRIPTOR, path)
-            refresh.assert_called_once_with(APP, 'TEAM000001', CONTAINER, [self.PHONE], entitlements=())
+            refresh.assert_called_once_with(APP, 'TEAM000001', CONTAINER, [self.PHONE], entitlements=(),
+                                            app_groups=(), platform='ios')
             self.assertEqual(first['problems'], ['Sign in to Xcode.'])
             apple_signing.build_values(DESCRIPTOR, path)
             refresh.assert_called_once()
@@ -230,6 +232,158 @@ class RefreshTests(unittest.TestCase):
             apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001', 'apple.profile': APP_CLOUD['uuid']})
             apple_signing.build_values(DESCRIPTOR, path)
             refresh.assert_not_called()
+
+
+GROUP = 'group.' + APP
+WIDGET = APP + '.widget'
+WATCH = APP + '.watchkitapp'
+TARGETS = dict(apple_signing=dict(bundle_id=APP, app_groups=[GROUP], targets=[
+    dict(name='widget', bundle_id=WIDGET, app_groups=[GROUP]),
+    dict(name='watch', bundle_id=WATCH, platform='watchos')]))
+
+
+class TargetTests(unittest.TestCase):
+    PHONE = '00008130-001C30122612001C'
+
+    def setUp(self):
+        apple_signing._refreshed.clear()
+        legacy = mock.patch.object(apple_signing, 'legacy_devices', return_value=[])
+        legacy.start()
+        self.addCleanup(legacy.stop)
+
+    def test_targets_and_groups_are_validated(self):
+        declared = apple_signing.spec(TARGETS)
+        self.assertEqual([row['name'] for row in declared['targets']], ['widget', 'watch'])
+        self.assertEqual(declared['targets'][1]['platform'], 'watchos')
+        self.assertEqual(declared['app_groups'], (GROUP,))
+        for bad in (dict(targets=[dict(name='widget')]),
+                    dict(targets=[dict(name='widget', bundle_id='io.other.widget')]),
+                    dict(targets=[dict(name='w', bundle_id=WIDGET), dict(name='w', bundle_id=WATCH)]),
+                    dict(targets=[dict(name='w', bundle_id=WIDGET, platform='tvos')]),
+                    dict(app_groups=['io.example.shared']),
+                    dict(keychain_groups=['TEAM bad'])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, **bad)))
+
+    def test_profile_kinds_and_groups_are_read(self):
+        base = dict(UUID='x', Entitlements={'application-identifier': 'TEAM000001.' + APP,
+                                            apple_signing.APP_GROUPS: [GROUP]}, TeamIdentifier=['TEAM000001'])
+        development = apple_signing.describe('x', dict(base, ProvisionedDevices=['A'],
+            Entitlements=dict(base['Entitlements'], **{'get-task-allow': True})))
+        self.assertEqual((development['kind'], development['app_groups'], development['team']),
+                         ('development', [GROUP], 'TEAM000001'))
+        self.assertEqual(apple_signing.describe('x', base)['kind'], 'app-store')
+        self.assertEqual(apple_signing.describe('x', dict(base, ProvisionedDevices=['A']))['kind'], 'ad-hoc')
+        self.assertEqual(apple_signing.describe('x', dict(base, ProvisionsAllDevices=True))['kind'], 'enterprise')
+
+    def test_a_distribution_profile_never_signs_a_development_build(self):
+        store = dict(APP_CLOUD, uuid='55555555-5555-5555-5555-555555555555', kind='app-store')
+        self.assertEqual(resolve({}, [store])['profile'], '')
+        declared = apple_signing.spec(DESCRIPTOR)
+        self.assertEqual(apple_signing.distribution_profiles(declared, 'TEAM000001', [store, APP_CLOUD]),
+                         {APP: store['uuid']})
+
+    def test_a_profile_without_the_app_group_is_a_problem_and_needs_a_refresh(self):
+        declared = apple_signing.spec(TARGETS)
+        values = {'apple.team': 'TEAM000001'}
+        bare = dict(APP_CLOUD, udids=[])
+        result = apple_signing.resolve(declared, values, [bare])
+        self.assertIn(GROUP, ' '.join(result['problems']))
+        self.assertEqual(apple_signing.needs_refresh(declared, result, [], [bare]), 'capabilities')
+        grouped = dict(bare, app_groups=[GROUP])
+        self.assertEqual(apple_signing.resolve(declared, values, [grouped])['problems'], [])
+
+    def test_each_target_is_resolved_and_refreshed_for_its_platform(self):
+        app = dict(APP_CLOUD, udids=[self.PHONE.replace('-', '')], app_groups=[GROUP])
+        widget = profile('66666666-6666-6666-6666-666666666666', 'TEAM000001.' + WIDGET)
+        widget.update(udids=[], app_groups=[])
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[app, widget]), \
+                mock.patch.object(apple_signing, 'connected_devices', return_value=[self.PHONE]), \
+                mock.patch.object(apple_signing, 'refresh', return_value='') as refresh:
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(TARGETS, path, {'apple.team': 'TEAM000001'})
+            values = apple_signing.build_values(TARGETS, path)
+        calls = {call.args[0]: call.kwargs for call in refresh.call_args_list}
+        self.assertEqual(set(calls), {WIDGET, WATCH})
+        self.assertEqual((calls[WIDGET]['platform'], calls[WIDGET]['app_groups']), ('ios', (GROUP,)))
+        self.assertEqual(calls[WATCH]['platform'], 'watchos')
+        self.assertEqual([call.args[3] for call in refresh.call_args_list if call.args[0] == WATCH], [[]])
+        rows = {row['name']: row for row in values['targets']}
+        self.assertEqual(rows['widget']['profile'], widget['uuid'])
+        self.assertEqual(rows['watch']['profile'], '')
+        self.assertTrue(any(problem.startswith('watch: ') for problem in values['problems']))
+        self.assertTrue(any(problem.startswith('widget: ') and GROUP in problem for problem in values['problems']))
+        self.assertEqual(values['app_groups'], [GROUP])
+
+    def test_the_watch_seed_builds_a_watch_app(self):
+        seed = apple_signing.SEED_PROJECT % dict(team='TEAM000001', bundle_id=WATCH,
+                                                 **apple_signing.SEED_PLATFORMS['watchos'])
+        self.assertIn('SDKROOT = watchos', seed)
+        self.assertIn('TARGETED_DEVICE_FAMILY = "4"', seed)
+        self.assertIn('WATCHOS_DEPLOYMENT_TARGET', seed)
+        self.assertNotIn('iphoneos', seed)
+
+
+class GeneralSettingTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        general = mock.patch.dict('os.environ', {apple_signing.GENERAL_ENVIRONMENT: str(self.root / 'general.json')})
+        general.start()
+        self.addCleanup(general.stop)
+        apple_signing._refreshed.clear()
+        for name in ('legacy_devices', 'connected_devices'):
+            patcher = mock.patch.object(apple_signing, name, return_value=[])
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_project_without_its_own_team_inherits_the_general_one(self):
+        project = self.root / 'project/profile.json'
+        with mock.patch.object(apple_signing, 'installed_profiles', return_value=[APP_CLOUD]), \
+                mock.patch.object(apple_signing, 'refresh', return_value=''):
+            self.assertEqual(apple_signing.build_values(DESCRIPTOR, project)['origins']['team'], 'default')
+            apple_signing.save_general(team='TEAM000001', style='automatic')
+            values = apple_signing.build_values(DESCRIPTOR, project)
+            self.assertEqual((values['team'], values['profile'], values['problems']),
+                             ('TEAM000001', APP_CLOUD['uuid'], []))
+            self.assertEqual(values['origins'], dict(team='general', profile='general'))
+            rows = apple_signing.rows(DESCRIPTOR, project, [APP_CLOUD])
+            self.assertEqual((rows['apple.team']['value'], rows['apple.team']['origin']),
+                             ('TEAM000001', 'Manager general setting'))
+            apple_signing.save(DESCRIPTOR, project, {'apple.team': 'OTHERTEAM1'})
+            self.assertEqual(apple_signing.build_values(DESCRIPTOR, project)['origins']['team'], 'project')
+            rows = apple_signing.rows(DESCRIPTOR, project, [])
+            self.assertEqual(rows['apple.team']['reset'], dict(value='TEAM000001', origin='Manager general setting',
+                                                               overridden=True))
+            # Saving the inherited team again stops overriding it.
+            apple_signing.save(DESCRIPTOR, project, {'apple.team': 'TEAM000001'})
+            self.assertEqual(apple_signing.build_values(DESCRIPTOR, project)['origins']['team'], 'general')
+
+    def test_the_general_setting_is_validated_and_can_be_cleared(self):
+        for bad in (dict(team='short'), dict(style='11111111-1111-1111-1111-111111111111')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                apple_signing.save_general(**bad)
+        self.assertEqual(apple_signing.save_general(team='TEAM000001'), {'apple.team': 'TEAM000001'})
+        self.assertEqual(apple_signing.save_general(team=''), {})
+
+    def test_the_settings_command_shows_and_sets_the_general_team(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from build_manager.cli import main
+        registry = self.root / 'registry'
+
+        def run(*argv):
+            stream = StringIO()
+            with redirect_stdout(stream):
+                self.assertEqual(main(['--registry', str(registry), 'settings', 'apple', *argv]), 0)
+            return json.loads(stream.getvalue().splitlines()[-1])
+        self.assertEqual(run()['general'], dict(team='', style=''))
+        shown = run('--team', 'TEAM000001', '--style', 'automatic')
+        self.assertEqual(shown['general'], dict(team='TEAM000001', style='automatic'))
+        self.assertEqual(apple_signing.general()['apple.team'], 'TEAM000001')
+        self.assertEqual(run('--clear-team')['general']['team'], '')
 
 
 if __name__ == '__main__':

@@ -294,6 +294,13 @@ def parser_for_cli():
     storage.add_argument('--retention', action='store_true',
                          help='Preview what command-storage retention would remove now and why; with --apply --confirm, apply it')
     storage.add_argument('--apply', action='store_true', help='With --retention: remove what the preview lists')
+    general = sub.add_parser('settings', help='View or set general (host-wide) settings that projects inherit')
+    general_sections = general.add_subparsers(dest='section', required=True)
+    apple = general_sections.add_parser('apple', help='The general Apple signing team and profile style')
+    team = apple.add_mutually_exclusive_group()
+    team.add_argument('--team', help='The 10-character Apple team ID projects without their own inherit')
+    team.add_argument('--clear-team', action='store_true', help='Stop providing a general team')
+    apple.add_argument('--style', choices=['automatic'], help='The general profile style')
     retry = sub.add_parser('retry-device', help='Prepare a separate retry of a failed device connection or uncertain install')
     retry.add_argument('run', type=Path)
     retry.add_argument('--step', required=True)
@@ -478,6 +485,9 @@ def execute(args, api):
                 raise ArgumentError('Storage deletion requires GROUP=NAME from the inventory.')
             selections.setdefault(group, []).append(name)
         return api.delete_storage(selections, project=args.project, confirmed=args.confirm)
+    if command == 'settings':
+        team = '' if args.clear_team else args.team
+        return api.apple_signing_settings(team=team, style=args.style)
     if command == 'history':
         return api.history(args.project, args.limit)
     if command == 'save-preset':
