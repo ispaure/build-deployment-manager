@@ -142,11 +142,8 @@ def resign(package, output, *, devices=()):
         entitlements_file.write_bytes(plistlib.dumps(granted))
         sign(app, sha1, entitlements_file)
         subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True)
-        output = Path(output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.unlink(missing_ok=True)
-        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--norsrc', '--noextattr', '--noqtn', '--keepParent',
-                        str(app), str(output)], check=True)
+        from .buildkit.packaging import zip_app
+        zip_app(app, output)
     print(f'Signed {bundle} with {name} and profile {uuid} into {output}.', flush=True)
     return dict(bundle_id=bundle, team=team, profile=uuid, identity=name, nested=len(nested))
 

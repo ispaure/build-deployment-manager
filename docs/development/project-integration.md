@@ -515,6 +515,10 @@ clear message:
 Helpers stay project-neutral: they're named and documented by what they do,
 never by a project or game that uses them.
 
+| Helper | Command | What it does |
+| --- | --- | --- |
+| `packaging.zip_app(app, archive, store=False)` | `packaging zip-app APP ARCHIVE [--store]` or `--find-in FOLDER` | Zips an .app with the .app as the top level, without resource forks, extended attributes or quarantine flags, and refuses an archive that would hold AppleDouble `._` sidecars, which break unpacking on a device. |
+
 ### Concurrent operations
 
 Each run of a command project prepares its own workspace, so runs of one project
