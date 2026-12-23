@@ -437,12 +437,21 @@ first of these that gives a class wins.
    | `upload-*`, `firebase-*`, `sign-*`, `package-*`, `verify-*` | `io` |
    | `*simulator*`, `*-sim-*`, `ui-*` | `simulator` |
    | `install-*`, `ready-*`, `*device*` | `device` |
+   | `test`, `tests`, `test-*`, `tests-*`, `*-test`, `*-tests`, `unit-*`, `validate`, `validate-*`, `validation`, `*-validation`, `lint`, `lint-*`, `*-lint` | `test` |
+
+   Earlier rows win, so `ui-tests` queues for a simulator and `test-device`
+   for a device.
 
 4. The step's command: `xcodebuild`, `ninja`, `make`, `cargo`, Gradle,
-   `cmake --build` or `swift build` is `compile`, `simctl` is `simulator`, and
-   `devicectl`, `ios-deploy` or `adb install` is `device`.
+   `cmake --build` or `swift build` is `compile`; `pytest`, `tox`, `nox`,
+   `swift test` or `python -m pytest`, `unittest` or `build_manager.contracts`
+   is `test`; `simctl` is `simulator`; and `devicectl`, `ios-deploy` or
+   `adb install` is `device`.
+5. A step whose own `effect` is `test`, such as each suite of a
+   [test manifest](test-manifests.md), is `test`. A step that only inherits its
+   plan's effect isn't.
 
-Anything else, such as most test and validation steps, does not queue.
+Anything else does not queue.
 Waiting steps take freed slots in rank order: a project can declare
 `"priority": "low"` or `"high"` (default `normal`) in `build-project.json`,
 and a `build-manager slot` job a step starts waits at that step's priority. See
@@ -459,16 +468,26 @@ A project limit only lowers its own share: it never raises a class's capacity,
 and a `build-manager slot` job a step starts counts against the same limit. A
 step held back by it says so, for example `MyProject allows 1 at once`.
 `check-project` lists each prepared plan's steps under `work_classes`, with the
-class and its source (`adapter`, `project`, `default`, `command` or `none`), so
+class and its source (`adapter`, `project`, `default`, `command`, `effect` or `none`), so
 a project adds `work_classes` only where the defaults are wrong.
 
-The classes are `compile`, `metal-check`, `simulator`, `device` and `io`, or
-`none` to never queue. A step's command sees its class in
+The classes are `compile`, `metal-check`, `test`, `simulator`, `device` and
+`io`, or `none` to never queue. A step's command sees its class in
 `BUILD_MANAGER_SLOT_CLASS`, and every class it and its ancestors hold in
 `BUILD_MANAGER_SLOT_HELD`. A request inside it for any held class, from a step
 or a nested `build-manager slot`, reuses that slot, so nesting never deadlocks. How many of each run at once is the machine's
 [`resources/scheduler.json`](../user/configuration-files.md#limit-heavy-work-across-projects).
 Waiting for a slot does not spend the step's timeout.
+
+Every step gets `BUILD_MANAGER_JOBS`, how many parallel jobs it may start: the
+core count, or fewer while the host is busy. A step that starts while busy also
+has its tools capped there: `CMAKE_BUILD_PARALLEL_LEVEL`, `CARGO_BUILD_JOBS`,
+`PYTEST_XDIST_AUTO_NUM_WORKERS` (for `pytest -n auto`), a `-j` in `MAKEFLAGS`
+and `-Dorg.gradle.workers.max` in `GRADLE_OPTS`. A step whose command is
+`xcodebuild` building or testing gets `-jobs` unless it passes its own. A
+lower value the step sets itself is kept. Scripts that start their own
+parallel tools, such as an `xcodebuild` inside a shell script, read
+`BUILD_MANAGER_JOBS`. The step's result records the cap as `jobs_capped`.
 
 ### Shared build helpers
 

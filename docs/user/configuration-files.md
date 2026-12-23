@@ -71,8 +71,8 @@ so the review shows the current reservations.
 `resources/scheduler.json` sets how many jobs of each work class run at once
 on this computer, across every project and `build-manager slot` job. List only
 the classes you change; the others keep defaults sized from the core count:
-one `compile` job (two on 16 or more cores), two `metal-check`, two
-`simulator`, two `device`, and `io` at a quarter of the cores (2–8).
+one `compile` job (two on 16 or more cores), two `metal-check`, `test` and
+`io` at a quarter of the cores (2–8), two `simulator` and two `device`.
 
 ```json
 { "capacities": { "compile": 1, "metal-check": 2 } }
@@ -80,18 +80,21 @@ one `compile` job (two on 16 or more cores), two `metal-check`, two
 
 A change applies to the next job that queues; jobs holding slots keep them.
 
-Admission to the heavy classes, `compile` and `metal-check` by default,
+Admission to the heavy classes, `compile`, `metal-check` and `test` by default,
 also follows the load. Once the one-minute load reaches 1.25 per core, or
 macOS reports memory pressure, a heavy class admits only one job, until the
 load falls back to 0.75 per core. At 0.35 per core or less, it admits one more
 than its capacity. The two busy thresholds keep admission from flapping. Running
-jobs are never stopped; only new ones wait. Change any of these under
-`admission`:
+jobs are never stopped; only new ones wait. A step or slot job that starts
+while busy also caps its own parallel tools at `busy_jobs`, by default a
+quarter of the cores (at least two); see
+[work classes](../development/project-integration.md#work-classes). Change any
+of these under `admission`:
 
 ```json
-{ "admission": { "heavy": ["compile", "metal-check"], "busy_load_per_core": 1.25,
+{ "admission": { "heavy": ["compile", "metal-check", "test"], "busy_load_per_core": 1.25,
                  "calm_load_per_core": 0.75, "quiet_load_per_core": 0.35,
-                 "quiet_extra": 1, "memory_pressure": true } }
+                 "quiet_extra": 1, "memory_pressure": true, "busy_jobs": 0 } }
 ```
 
 Waiting jobs say why, for example `2 running, 1 allowed now`. Every process

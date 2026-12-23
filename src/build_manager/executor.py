@@ -345,7 +345,7 @@ class Executor:
                 save_json(output / launch_record, dict(schema=1, phase=phase.id,
                     operation_id=rows[phase.id]['operation_id'], state=state))
                 launch_state = state
-            work_class, queued = '', 0.0
+            work_class, queued, jobs_cap = '', 0.0, 0
             try:
                 record_launch('not_started')
                 from dataclasses import replace
@@ -386,6 +386,9 @@ class Executor:
                         validate=lambda: admitted_environment(phase, plan, resources.directory)):
                     queued = time.monotonic() - queued_at
                     phase = replace(phase, environment=admitted_environment(phase, plan, resources.directory))
+                    from .scheduler import parallelism
+                    # While the host is busy, the step's own parallel tools start fewer jobs.
+                    phase, jobs_cap = parallelism(phase, resources.directory)
                     from .evidence_cache import EvidenceCache
                     from .infrastructure_recovery import execute as recover_infrastructure
                     def run_attempt(command, directory):
@@ -439,6 +442,9 @@ class Executor:
             row.update(launch_state=launch_state, launch_record=launch_record)
             if work_class:
                 row['work_class'] = work_class
+            if jobs_cap:
+                # The host was busy at launch, so the step's parallel tools were capped at this many jobs.
+                row['jobs_capped'] = jobs_cap
             if queued >= 0.1:
                 # Seconds it waited for its work class or resource slots before launching.
                 row['queued_seconds'] = round(queued, 1)

@@ -32,6 +32,14 @@ elapsed time and every failed module.
 .venv/bin/python -m build_manager.contracts test_cli test_executor
 .venv/bin/python -m build_manager.contracts --jobs 8
 ```
+
+On a computer that also runs builds, start the full suite in a `test` slot so it
+waits its turn while the host is busy. The runner removes the slot's variables
+from its test interpreters, so fixtures still queue on their own:
+
+```sh
+.venv/bin/build-manager slot --class test -- .venv/bin/python -m build_manager.contracts
+```
  It
 puts the checkout's `src/` and `vendor/` on the child import path and propagates failed
 or abnormal child exits. GUI fixtures use offscreen Qt by default. Explicit

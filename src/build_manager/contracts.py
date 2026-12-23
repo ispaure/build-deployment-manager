@@ -23,6 +23,9 @@ def _child_environment(tests):
     environment = dict(os.environ)
     # Tests never shut down this host's simulators; the reaper's tests call it with fakes.
     environment['BUILD_MANAGER_REAPER'] = 'off'
+    # A suite run inside a slot: its fixtures queue for their own slots, not the suite's.
+    for name in ('BUILD_MANAGER_SLOT_CLASS', 'BUILD_MANAGER_SLOT_HELD'):
+        environment.pop(name, None)
     environment['PYTHONPATH'] = os.pathsep.join(filter(None, (str(tests.parent / 'src'), str(tests.parent / 'vendor'),
                                                               os.environ.get('PYTHONPATH', ''))))
     # Windows offscreen Qt uses FreeType rather than the native font database.

@@ -19,8 +19,9 @@ from .profiles import load_profile, save_profile
 from .resources import ELASTIC, HostResourceSlots
 
 # compile: builds that use every core; metal-check: GPU-bound checks with one busy thread;
-# simulator and device: jobs on one simulator or device (leases still pick which); io: light work.
-CLASSES = ('compile', 'metal-check', 'simulator', 'device', 'io')
+# test: test and validation suites, which use several cores; simulator and device: jobs on one
+# simulator or device (leases still pick which); io: light work.
+CLASSES = ('compile', 'metal-check', 'test', 'simulator', 'device', 'io')
 SETTINGS = 'scheduler.json'
 SLOT_ENVIRONMENT = 'BUILD_MANAGER_SLOT_CLASS'
 # Every class this process or an ancestor holds, comma-separated: a nested request for one of
@@ -40,6 +41,9 @@ def holding(name, environment=None):
 
 # What a step's command says about its class when neither the step nor the project names one.
 COMPILERS = frozenset({'xcodebuild', 'ninja', 'make', 'gmake', 'cargo', 'gradle', 'gradlew', 'msbuild', 'swift'})
+# Test runners: a command, or a Python module run with -m.
+TEST_COMMANDS = frozenset({'pytest', 'py.test', 'tox', 'nox'})
+TEST_MODULES = frozenset({'pytest', 'unittest', 'build_manager.contracts'})
 
 
 def inferred_class(argv):
@@ -54,14 +58,19 @@ def inferred_class(argv):
         return 'device'
     if name == 'cmake' and second == '--build' or name in COMPILERS - {'swift'} or name == 'swift' and second == 'build':
         return 'compile'
+    if name in TEST_COMMANDS or name == 'swift' and second == 'test':
+        return 'test'
+    if name.startswith('python') and '-m' in argv[1:-1] and argv[argv.index('-m', 1) + 1] in TEST_MODULES:
+        return 'test'
     return ''
 
 
 def phase_class(phase):
-    """The class ``phase`` queues in: its own, else one its command implies; '' for none."""
+    """The class ``phase`` queues in: its own, else one its command implies, else test for a step
+    that declares itself a test (effect test); '' for none."""
     if phase.work_class == 'none':
         return ''
-    return phase.work_class or inferred_class(phase.argv)
+    return phase.work_class or inferred_class(phase.argv) or ('test' if phase.effect == 'test' else '')
 
 
 def validate_patterns(value):
@@ -72,13 +81,16 @@ def validate_patterns(value):
     return value
 
 
-# The Manager's step ID conventions, for steps that are scripts: first match wins. Test and
-# validation steps match none of them, so they do not queue unless something declares a class.
+# The Manager's step ID conventions, for steps that are scripts: first match wins, so a UI test
+# (ui-*) queues for a simulator and a device test for a device before the test patterns apply.
 DEFAULT_PATTERNS = (
     ('build-*', 'compile'), ('*-build', 'compile'), ('compile-*', 'compile'),
     ('upload-*', 'io'), ('firebase-*', 'io'), ('sign-*', 'io'), ('package-*', 'io'), ('verify-*', 'io'),
     ('*simulator*', 'simulator'), ('*-sim-*', 'simulator'), ('ui-*', 'simulator'),
     ('install-*', 'device'), ('ready-*', 'device'), ('*device*', 'device'),
+    ('test', 'test'), ('tests', 'test'), ('test-*', 'test'), ('tests-*', 'test'), ('*-test', 'test'),
+    ('*-tests', 'test'), ('unit-*', 'test'), ('validate', 'test'), ('validate-*', 'test'),
+    ('validation', 'test'), ('*-validation', 'test'), ('lint', 'test'), ('lint-*', 'test'), ('*-lint', 'test'),
 )
 
 
@@ -118,6 +130,8 @@ def explain(plan):
             source = sources[phase.id]
         elif phase.work_class:
             source = 'adapter'
+        elif work_class and not inferred_class(phase.argv):
+            source = 'effect'
         else:
             source = 'command' if work_class else 'none'
         rows.append(dict(step=phase.id, work_class=work_class or 'none', source=source))
@@ -126,8 +140,8 @@ def explain(plan):
 
 def default_capacities(cores=None):
     cores = cores or os.cpu_count() or 2
-    return {'compile': 2 if cores >= 16 else 1, 'metal-check': 2, 'simulator': 2, 'device': 2,
-            'io': max(2, min(8, cores // 4))}
+    return {'compile': 2 if cores >= 16 else 1, 'metal-check': 2, 'test': max(2, min(8, cores // 4)),
+            'simulator': 2, 'device': 2, 'io': max(2, min(8, cores // 4))}
 
 
 def settings_path(directory=None):
@@ -137,8 +151,10 @@ def settings_path(directory=None):
 # Load-aware admission for the heavy classes. Busy starts at busy_load_per_core and ends only once
 # the load falls to calm_load_per_core, so admission does not flap; while busy, a heavy class
 # admits one job. At or under quiet_load_per_core it admits quiet_extra more than its capacity.
-DEFAULT_ADMISSION = dict(heavy=['compile', 'metal-check'], busy_load_per_core=1.25, calm_load_per_core=0.75,
-                         quiet_load_per_core=0.35, quiet_extra=1, memory_pressure=True)
+# A step that starts while busy also caps its own parallel tools at busy_jobs (0: a quarter of the
+# cores, at least two); see parallelism.
+DEFAULT_ADMISSION = dict(heavy=['compile', 'metal-check', 'test'], busy_load_per_core=1.25, calm_load_per_core=0.75,
+                         quiet_load_per_core=0.35, quiet_extra=1, memory_pressure=True, busy_jobs=0)
 STATE = 'scheduler-state.json'
 SAMPLE_SECONDS = 5.0
 
@@ -163,9 +179,10 @@ def validate(values):
             or any(type(value) not in (int, float) or not 0 < value <= 64 for value in loads)
             or not loads[0] <= loads[1] < loads[2]
             or type(merged['quiet_extra']) is not int or not 0 <= merged['quiet_extra'] <= 16
-            or type(merged['memory_pressure']) is not bool):
+            or type(merged['memory_pressure']) is not bool
+            or type(merged['busy_jobs']) is not int or not 0 <= merged['busy_jobs'] <= 64):
         raise ValueError('Scheduler admission needs heavy classes, loads per core with quiet <= calm < busy, '
-                         'quiet_extra 0–16 and memory_pressure true or false.')
+                         'quiet_extra 0–16, memory_pressure true or false and busy_jobs 0–64.')
     return values
 
 
@@ -291,6 +308,86 @@ def limits(directory=None, **sampling):
     return allowed
 
 
+JOBS_ENVIRONMENT = 'BUILD_MANAGER_JOBS'
+# How many parallel jobs each tool may start, read from the environment. Numbers only go down.
+JOB_VARIABLES = ('CMAKE_BUILD_PARALLEL_LEVEL', 'CARGO_BUILD_JOBS', 'PYTEST_XDIST_AUTO_NUM_WORKERS')
+XCODEBUILD_ACTIONS = frozenset({'build', 'archive', 'test', 'build-for-testing', 'test-without-building',
+                                'analyze', 'installsrc', 'install'})
+
+
+def busy_jobs(directory=None, cores=None):
+    """How many parallel jobs one step may start while the host is busy."""
+    from . import host_load
+    configured = machine_settings(directory)['admission']['busy_jobs']
+    return configured or max(2, (cores or host_load.cores()) // 4)
+
+
+def _lower(value, cap):
+    try:
+        return str(min(int(value), cap))
+    except (TypeError, ValueError):
+        return str(cap)
+
+
+STATE_LIFETIME = 60.0
+
+
+def current_mode(directory=None, clock=None):
+    """The host's busy, normal or quiet mode from the shared reading; sampled again only when it is
+    over a minute old. Parallel steps read it without contending for the configuration lock."""
+    import time
+    from .locking import WorkspaceBusy, workspace_lock
+    now = (clock or time.time)()
+    slots = HostResourceSlots(directory)
+    saved = {}
+    try:
+        saved = load_profile(slots.directory / STATE) or {}
+        if saved.get('mode') in ('busy', 'normal', 'quiet') and 0 <= now - saved.get('sampled', 0) <= STATE_LIFETIME:
+            return saved['mode']
+        if not slots.directory.is_dir():
+            # Nothing has used this resource folder yet; a step with no slots never creates it.
+            return 'normal'
+        with workspace_lock(slots.directory / 'configuration.lock', timeout=10):
+            return host_state(directory)['mode']
+    except (OSError, ValueError, WorkspaceBusy):
+        return saved.get('mode') or 'normal'
+
+
+def parallelism(phase, directory=None, *, mode=None):
+    """``(phase, jobs)``: the step with its in-step parallelism capped while the host is busy.
+
+    Every step gets ``BUILD_MANAGER_JOBS``: the cores, or the busy cap. While busy, the common
+    tools' own settings are lowered to the cap too (CMake, Cargo, pytest-xdist's ``-n auto``,
+    Make's ``-j``, Gradle's workers), and a direct ``xcodebuild`` build or test gets ``-jobs``
+    unless it names its own. A value the step already set is kept when it is lower. ``jobs`` is
+    the cap applied, or 0 when the host is not busy.
+    """
+    from dataclasses import replace
+    from . import host_load
+    if mode is None:
+        mode = current_mode(directory)
+    environment = dict(phase.environment)
+    if mode != 'busy':
+        environment.setdefault(JOBS_ENVIRONMENT, str(host_load.cores()))
+        return replace(phase, environment=environment), 0
+    cap = busy_jobs(directory)
+    inherited = {**os.environ, **environment}
+    environment[JOBS_ENVIRONMENT] = _lower(inherited.get(JOBS_ENVIRONMENT, cap), cap)
+    for name in JOB_VARIABLES:
+        environment[name] = _lower(inherited.get(name, cap), cap)
+    make = inherited.get('MAKEFLAGS', '')
+    if not any(flag.startswith(('-j', '--jobs')) for flag in make.split()):
+        environment['MAKEFLAGS'] = f'{make} -j{cap}'.strip()
+    gradle = inherited.get('GRADLE_OPTS', '')
+    if 'org.gradle.workers.max' not in gradle:
+        environment['GRADLE_OPTS'] = f'{gradle} -Dorg.gradle.workers.max={cap}'.strip()
+    argv = tuple(phase.argv)
+    if (argv and Path(argv[0]).name == 'xcodebuild' and '-jobs' not in argv
+            and any(argument in XCODEBUILD_ACTIONS for argument in argv[1:])):
+        argv = (argv[0], '-jobs', str(cap), *argv[1:])
+    return replace(phase, argv=argv, environment=environment), cap
+
+
 def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None, stdout=None,
          message=lambda text: print(text, file=sys.stderr, flush=True), project='', priority=None):
     """Run ``command`` while holding one slot of class ``name``; return its result.
@@ -334,7 +431,11 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
                     pass
                 code = 0
             else:
-                code = subprocess.run(command, env=dict(os.environ, **holding(name)), check=False).returncode
+                from .models import Phase
+                # The same in-step caps as a run's steps while the host is busy.
+                capped, _ = parallelism(Phase(name, tuple(command), os.getcwd()), directory)
+                code = subprocess.run(list(capped.argv), env={**os.environ, **capped.environment, **holding(name)},
+                                      check=False).returncode
     except RuntimeError as error:
         if 'timed out' not in str(error):
             raise

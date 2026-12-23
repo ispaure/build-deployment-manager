@@ -257,15 +257,20 @@ timeouts and the never-reap list.
 `--priority low|normal|high` sets the job's place in line, and `--project`
 names whose fair share it counts against. Both default to the running step's.
 
-Heavy work outside a run, such as a hand-started check or a lane script, can
-queue with every run and project for a host-wide slot of its work class:
+Heavy work outside a run, such as a hand-started check, a lane script or a
+test suite run by hand or by an agent, queues with every run and project for a
+host-wide slot of its work class. Run ad-hoc test suites this way, so they wait
+their turn when the host is busy instead of slowing every run:
 
 ```sh
+build-manager slot --class test -- .venv/bin/python -m pytest -n auto
 build-manager slot --class metal-check -- ./run-check.sh Retail
 build-manager slot --class compile --wait 600 -- cmake --build build
 ```
 
-The classes are `compile`, `metal-check`, `simulator`, `device` and `io`. The
+The classes are `compile`, `metal-check`, `test`, `simulator`, `device` and
+`io`. A job that starts while the host is busy gets the same parallelism caps
+as a run's steps, such as `BUILD_MANAGER_JOBS`. The
 command runs once a slot is free, with `BUILD_MANAGER_SLOT_CLASS` set to its
 class, and the slot command exits with the command's code. Stdout is left to
 the command, so `slot -- CMD | parser` works; the slot's own JSON record goes to

@@ -315,7 +315,7 @@ def summarize_run_report(report, run_directory):
     phases = []
     for row in report['phases']:
         phase = {key: row[key] for key in ('id', 'status', 'required', 'seconds', 'exit_code', 'log',
-                                           'process_cleanup', 'work_class', 'queued_seconds', 'starved')
+                                           'process_cleanup', 'work_class', 'queued_seconds', 'jobs_capped', 'starved')
                  if key in row}
         if row.get('host_load'):
             phase['peak_load'] = row['host_load']['peak']

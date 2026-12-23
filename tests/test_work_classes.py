@@ -16,7 +16,9 @@ from unittest import mock
 from build_manager import scheduler
 
 HOST_STATE = scheduler.host_state
+# The holder sees the same steady host as the tests, whatever this machine's load is.
 HOLD = ('import sys;sys.path[:0]={path!r};from build_manager import scheduler;'
+        'scheduler.host_state=lambda *a,**k:dict(mode="normal",load_per_core=0.5,pressure=1);'
         'scheduler.slot({name!r},hold=True,directory={directory!r})')
 
 
@@ -204,8 +206,9 @@ class WorkClassTests(unittest.TestCase):
                  'firebase-distribute': 'io', 'sign-duo-development': 'io', 'package-ipa': 'io',
                  'verify-symbols-simulator': 'io', 'verify-retail': 'io', 'boot-simulator': 'simulator',
                  'run-sim-smoke': 'simulator', 'ui-tests': 'simulator', 'install-ios-device-3': 'device',
-                 'ready-ipad': 'device', 'probe-device': 'device', 'test': '', 'test-unit': '',
-                 'check-host-services': '', 'link-services-host': ''}
+                 'ready-ipad': 'device', 'probe-device': 'device', 'test': 'test', 'test-unit': 'test',
+                 'host-tests': 'test', 'validate-assets': 'test', 'release-validation': 'test', 'lint': 'test',
+                 'test-device': 'device', 'check-host-services': '', 'link-services-host': ''}
         for step, expected in cases.items():
             self.assertEqual(scheduler.default_class(step), expected, step)
         from build_manager import Phase, Plan
@@ -219,7 +222,10 @@ class WorkClassTests(unittest.TestCase):
         cases = {('xcodebuild', '-scheme', 'App'): 'compile', ('/usr/bin/xcrun', 'simctl', 'boot', 'x'): 'simulator',
                  ('xcrun', 'devicectl', 'device', 'install'): 'device', ('cmake', '--build', 'build'): 'compile',
                  ('cmake', '-S', '.'): '', ('adb', 'install', 'a.apk'): 'device', ('adb', 'logcat'): '',
-                 ('swift', 'build'): 'compile', ('python3', 'tool.py'): '', ('ninja',): 'compile'}
+                 ('swift', 'build'): 'compile', ('python3', 'tool.py'): '', ('ninja',): 'compile',
+                 ('pytest', '-q'): 'test', ('.venv/bin/python', '-m', 'unittest', 'discover'): 'test',
+                 ('python3', '-m', 'build_manager.contracts'): 'test', ('python3', '-m'): '',
+                 ('swift', 'test'): 'test'}
         for argv, expected in cases.items():
             self.assertEqual(scheduler.inferred_class(argv), expected, argv)
         phase = Phase('build', ('xcodebuild',), '/tmp')
@@ -229,6 +235,45 @@ class WorkClassTests(unittest.TestCase):
         self.assertEqual(scheduler.phase_class(replace(phase, work_class='metal-check')), 'metal-check')
         with self.assertRaisesRegex(ValueError, 'work class'):
             replace(phase, work_class='gpu')
+        # A step that declares itself a test queues as one; a plan's default effect does not.
+        script = Phase('suite', ('python3', 'run_suite.py'), '/tmp')
+        self.assertEqual(scheduler.phase_class(replace(script, effect='test')), 'test')
+        self.assertEqual(scheduler.phase_class(script), '')
+
+    def test_a_busy_host_caps_the_parallel_tools_a_step_starts(self):
+        from build_manager import Phase
+        self.enterContext(mock.patch.object(scheduler.host_load if hasattr(scheduler, 'host_load') else
+                                            __import__('build_manager.host_load').host_load, 'cores', lambda: 16))
+        build = Phase('build', ('xcodebuild', '-scheme', 'App', 'build'), '/tmp',
+                      environment={'CMAKE_BUILD_PARALLEL_LEVEL': '2', 'MAKEFLAGS': '-k'})
+        calm, jobs = scheduler.parallelism(build, self.directory, mode='normal')
+        self.assertEqual((jobs, calm.argv, calm.environment[scheduler.JOBS_ENVIRONMENT]), (0, build.argv, '16'))
+        self.assertNotIn('GRADLE_OPTS', calm.environment)
+        capped, jobs = scheduler.parallelism(build, self.directory, mode='busy')
+        self.assertEqual(jobs, 4)
+        self.assertEqual(capped.argv, ('xcodebuild', '-jobs', '4', '-scheme', 'App', 'build'))
+        values = capped.environment
+        self.assertEqual((values['BUILD_MANAGER_JOBS'], values['CMAKE_BUILD_PARALLEL_LEVEL'], values['CARGO_BUILD_JOBS'],
+                          values['PYTEST_XDIST_AUTO_NUM_WORKERS'], values['MAKEFLAGS']), ('4', '2', '4', '4', '-k -j4'))
+        self.assertIn('-Dorg.gradle.workers.max=4', values['GRADLE_OPTS'])
+        # A step's own -jobs, a query that builds nothing and a saved cap are respected.
+        own = Phase('build', ('xcodebuild', '-jobs', '2', 'build'), '/tmp')
+        self.assertEqual(scheduler.parallelism(own, self.directory, mode='busy')[0].argv, own.argv)
+        listing = Phase('list', ('xcodebuild', '-list'), '/tmp')
+        self.assertEqual(scheduler.parallelism(listing, self.directory, mode='busy')[0].argv, listing.argv)
+        scheduler.configure(directory=self.directory, admission={'busy_jobs': 6})
+        self.assertEqual(scheduler.parallelism(listing, self.directory, mode='busy')[1], 6)
+        with self.assertRaisesRegex(ValueError, 'busy_jobs'):
+            scheduler.configure(directory=self.directory, admission={'busy_jobs': -1})
+
+    def test_steps_read_the_shared_host_reading_without_waiting_on_each_other(self):
+        from build_manager.profiles import save_profile
+        self.directory.mkdir(parents=True)
+        save_profile(self.directory / scheduler.STATE, dict(mode='busy', load_per_core=2.0, pressure=1, sampled=1000.0),
+                     allowed={'mode', 'load_per_core', 'pressure', 'sampled'})
+        self.assertEqual(scheduler.current_mode(self.directory, clock=lambda: 1030.0), 'busy')
+        # A stale reading is sampled again (host_state is the steady fixture here); no folder reads normal.
+        self.assertEqual(scheduler.current_mode(self.directory, clock=lambda: 2000.0), 'normal')
 
     def test_project_patterns_class_unclassed_steps_and_plans_omit_an_empty_class(self):
         from build_manager import Phase, Plan
