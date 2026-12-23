@@ -60,9 +60,10 @@ wildcards match whole paths. `commands.project_inputs` lists tracked files
 steps read from the live checkout through `{project}`, and `layout.upstream` an
 upstream codebase kept as it is; neither is captured. `check-project` warns
 about tracked files outside all of these. `build-project.json` and Git's own
-`.git*` files are always excluded, so tests in a run can't read `.gitignore`
-or `.gitattributes`. `check-project` also compares the checkout with the
-[project layout](project-layout.md).
+`.git*` files count as excluded without being listed. A capture holds them only
+when `commands.source` lists them, never `.git` itself, and no step should need
+them, so tests in a run shouldn't depend on them. `check-project` also compares
+the checkout with the [project layout](project-layout.md).
 Optional step fields are `cwd` (relative to captured source), `dependencies`,
 `environment`, `timeout`, `artifacts` and `artifact_types`. Artifact paths are
 relative to the generated artifacts directory; `junit` reports provide test cases.

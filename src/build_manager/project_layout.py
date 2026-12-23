@@ -33,6 +33,7 @@ SECRETS = ('*.p8', '*.p12', '*.pfx', '*.mobileprovision', '*.provisionprofile', 
 # commands.source; and under tmp/, where captures live, git check-ignore calls every path ignored.
 CHECKOUT_ONLY = re.compile(r"""(?:/\s*|join\([^)\n]*,\s*|open\(\s*)['"]\.git(?:ignore|attributes|modules)?['"/]"""
                            r'|check-ignore')
+GIT_FILES = ('.gitignore', '.gitattributes', '.gitmodules')
 TEST_FILE = re.compile(r'(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$)')
 SCRIPT_SUFFIXES = ('.py', '.sh', '.command', '.zsh', '.bash', '.rb', '.js', '.mjs', '.ps1')
 PLACEHOLDERS = ('{source}/', '{project}/')
@@ -222,6 +223,11 @@ def check(root, descriptor):
             reads.append(path)
     if reads:
         report('checkout_only_reads', 'Tests read .git, .gitignore or .gitattributes, or call git check-ignore. '
-               'A capture holds only commands.source, and under tmp/ every path reads as ignored, so these '
-               'pass in a checkout and fail or pass vacuously in a run', reads)
+               'A capture holds only commands.source, never .git, and under tmp/ every path reads as ignored, '
+               'so these depend on how the run was captured, not on the project', reads)
+    listed = [name for name in (descriptor.get('commands') or {}).get('source', [])
+              if PurePosixPath(name.strip('/')).name in GIT_FILES]
+    if listed:
+        report('git_files_in_source', 'commands.source lists Git\'s own files, which no step should need; '
+               'remove them', listed)
     return findings

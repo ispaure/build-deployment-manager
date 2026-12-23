@@ -81,6 +81,8 @@ class ProjectLayoutTests(unittest.TestCase):
         self.assertEqual(codes['shared_library_location'], ['Python/commonUtils'])
         self.assertEqual(codes['python_outside_src'], ['Python/', 'tool_pkg/'])
         self.assertEqual(codes['checkout_only_reads'], ['tests/test_repo.py'])
+        descriptor['commands']['source'] += ['.gitignore', 'docs/.gitattributes']
+        self.assertEqual(self.codes(descriptor)['git_files_in_source'], ['.gitignore', 'docs/.gitattributes'])
 
     def test_upstream_folders_and_root_files_are_left_alone(self):
         descriptor = self.standard()

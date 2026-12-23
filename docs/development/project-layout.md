@@ -68,6 +68,7 @@ folder as they skip `vendor/`.
 | commonUtils outside `vendor/commonUtils` | Move the submodule or copy, or name its place in `layout.commonutils`. |
 | Python packages at the root or in `Python/` | Move them to `src/<package>`, or to `manager/` for build steps, unless the package ships at the root (`layout.package_root`). |
 | Tests that read `.git`, `.gitignore` or `.gitattributes`, or call `git check-ignore` | See [captured runs](#tests-in-captured-runs). |
+| `commands.source` lists `.gitignore`, `.gitattributes` or `.gitmodules` | Remove them: no step should need them. |
 
 The check reads Git's file lists and the root folder only. It never opens a
 project file except tracked test sources, which it scans for the reads above.
@@ -77,9 +78,11 @@ project file except tracked test sources, which it scans for the reads above.
 A run tests a capture of `commands.source` under the project's
 `tmp/build-manager/`, not the checkout. Two things follow:
 
-- Files outside `commands.source` aren't there. That includes `.gitignore`,
-  `.gitattributes` and `.git`, which a capture never holds. A test that reads
-  them passes in the checkout and fails in every run.
+- Files outside `commands.source` aren't there. A capture never holds `.git`,
+  and holds `.gitignore`, `.gitattributes` or `.gitmodules` only when
+  `commands.source` lists them. No step should need them, so a test that
+  reads them depends on a listing it shouldn't need: drop them from the source
+  list and keep such repository checks out of the run's suites.
 - Inside `tmp/`, which the project ignores, `git check-ignore` reports every
   path as ignored, so a test of ignore rules passes without checking anything.
 
