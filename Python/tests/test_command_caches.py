@@ -118,6 +118,14 @@ class CommandCacheTests(unittest.TestCase):
         self.assertFalse(self.caches()['tmp/build/Library']['protected'])
         self.assertTrue((self.root / 'tmp/build/Library/imported/data').is_file())
 
+    def test_maintenance_names_the_missing_command_storage(self):
+        from build_manager.api import ManagerAPI
+        plan = ProjectBridge(self.registry, self.key).make_plan('Check', 'host', 'Local')
+        result = ManagerAPI(self.registry.directory).storage_maintenance(plan, output=self.root / 'tmp/run')
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertIn('declares no command_storage', result['message'])
+        self.assertIn('"generated": {"Build"', result['message'])
+
     def test_declarations_cannot_reach_source_results_or_git(self):
         for paths, message in ((['Assets/Cache'], 'overlaps'), (['tmp/*'], 'overlaps'),
                                (['.git/lfs'], 'overlaps'), (['tmp/*/Library'], 'last component'),

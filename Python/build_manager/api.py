@@ -180,6 +180,7 @@ class ManagerAPI:
                 return bridge.call('run_storage_maintenance', timeout=600, run=run)
             if bridge.supports_action('storage_maintenance'):
                 return bridge.call('storage_maintenance', timeout=600)
+            return dict(status='unavailable', message=maintenance_hint(bridge.descriptor))
         return dict(status='unavailable')
 
     def delete_storage(self, selections, *, project=None, confirmed=False):
@@ -348,6 +349,18 @@ def read_status(output, *, full=False):
     if maintenance is not None:
         report = dict(report, storage_maintenance=maintenance)
     return report if full else summarize_run_report(report, output)
+
+
+def maintenance_hint(descriptor):
+    """What a project declares to get storage maintenance after its runs."""
+    if 'commands' in descriptor:
+        return ('This command project declares no command_storage, so nothing removes its prepared '
+                'workspaces after runs. Declare the folders each operation generates in build-project.json, '
+                'for example "command_storage": {"generated": {"Build": ["source/build"]}, "keep": 3, '
+                '"age_days": 1}. Caches built inside the checkout go in command_caches; see '
+                'docs/development/project-integration.md#command-scratch-retention.')
+    return ('This adapter declares neither run_storage_maintenance nor storage_maintenance in '
+            'adapter_actions, so the Manager runs no storage maintenance after its runs.')
 
 
 def read_storage_maintenance(output):
