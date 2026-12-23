@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 
+from build_manager import buildkit
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = '''import manager_helpers, sys
 kit = manager_helpers.load()
@@ -49,7 +51,7 @@ class BuildkitTests(unittest.TestCase):
         found = self.run_script()
         self.assertEqual(found.returncode, 0, found.stderr)
         version, home, on_path, common, dependencies = found.stdout.split()
-        self.assertEqual((version, Path(home), on_path), ('1.0', ROOT, 'False'))
+        self.assertEqual((version, Path(home), on_path), (buildkit.API_VERSION, ROOT, 'False'))
         # Commands the script starts, such as $BUILD_MANAGER_CLI, never inherit the import's choice.
         self.assertEqual(dependencies, 'unset')
         # A project with no commonUtils of its own gets the Manager's pinned one.
@@ -74,7 +76,7 @@ class BuildkitTests(unittest.TestCase):
         (legacy / 'Python' / 'build_manager').symlink_to(ROOT / 'src' / 'build_manager')
         found = self.run_script()
         self.assertEqual(found.returncode, 0, found.stderr)
-        self.assertEqual(found.stdout.split()[:3], ['1.0', str(ROOT), 'False'])
+        self.assertEqual(found.stdout.split()[:3], [buildkit.API_VERSION, str(ROOT), 'False'])
 
     def test_inside_a_run_the_named_manager_wins_and_a_missing_one_says_where_it_looked(self):
         missing = self.run_script()
