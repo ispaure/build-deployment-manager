@@ -164,6 +164,7 @@ exactly as before, and adapters that build their own Test plans keep working.
 | `before` | Build operations that get the route's phases as gates. |
 | `journeys` | Adapter projects with a journey capability: also gate journey plans. Default `false`. |
 | `max_workers` | Workers for the route's own Test plans, 1–16. Default 1. Gates keep the build plan's setting. |
+| `skipped_tests` | `allow` (default) or `fail`. With `fail`, a skipped JUnit case fails its suite step, so a delivery gate cannot pass with checks unrun, for example when a tool such as Node is missing. Either way, step cards and the run summary count skipped cases and list their reasons. |
 
 `@manager` is the Manager's own interpreter. Phases on it get the running
 Manager's `Python/` source root as `PYTHONPATH`, so contract suites test the

@@ -546,6 +546,13 @@ class Executor:
                 row.setdefault('tests', []).extend(cases)
                 if any(case['status'] in {'failed', 'error'} for case in cases):
                     row.update(status='failed', error='JUnit report contains failing tests.')
+                elif getattr(phase, 'skipped_tests', 'allow') == 'fail' and row['status'] == 'passed':
+                    skipped = [case for case in cases if case['status'] == 'skipped']
+                    if skipped:
+                        reasons = sorted({case['message'].splitlines()[0][:200] for case in skipped if case['message']})
+                        row.update(status='failed', error=redact(
+                            f'{len(skipped)} test(s) skipped, and this step does not allow skips'
+                            + (': ' + '; '.join(reasons[:5]) if reasons else '.')))
 
     def run_phase(self, phase, output, secret_environment, *, event=None, launch=None):
         emit = self.event if event is None else event

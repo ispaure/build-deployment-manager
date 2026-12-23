@@ -47,6 +47,8 @@ class Phase:
     approval_required: bool = True
     reuse_probe: tuple[str, ...] = ()
     infrastructure_recovery: dict = field(default_factory=dict)
+    # 'fail': a skipped JUnit case fails this step, so a delivery gate never passes with checks unrun.
+    skipped_tests: str = 'allow'
 
     def __post_init__(self):
         from .infrastructure_recovery import validate_policy
@@ -75,6 +77,8 @@ class Phase:
             raise ValueError('Order prerequisites must be a list of step IDs.')
         if any(not isinstance(value, str) or len(value) > 2000 for value in (self.label, self.description)):
             raise ValueError('Step labels and descriptions must be bounded text.')
+        if self.skipped_tests not in ('allow', 'fail'):
+            raise ValueError('Skipped tests must be allow or fail.')
         if self.section not in ('', 'source', 'platforms', 'delivery'):
             raise ValueError('Step section must be source, platforms or delivery.')
         from .providers import require_provider
@@ -163,6 +167,8 @@ class Plan:
                     phase.pop(key)
             if not phase['waits_for']:
                 phase.pop('waits_for')
+            if phase['skipped_tests'] == 'allow':
+                phase.pop('skipped_tests')
         # Preserve pre-journey plan hashes so retained legacy runs still resume.
         if not self.journey:
             data.pop('journey')

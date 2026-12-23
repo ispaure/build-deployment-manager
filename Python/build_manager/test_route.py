@@ -26,7 +26,7 @@ from .models import Plan
 KEY = 'test_route'
 MANAGER = '@manager'
 FIELDS = {'group', 'runner', 'report_args', 'interpreters', 'environment', 'inventory',
-          'source', 'platforms', 'operation', 'before', 'journeys', 'max_workers'}
+          'source', 'platforms', 'operation', 'before', 'journeys', 'max_workers', 'skipped_tests'}
 INVENTORY_LIMIT = 16 * 1024 * 1024
 MANAGER_SOURCE = Path(__file__).resolve().parents[1]
 
@@ -128,12 +128,16 @@ def validate(descriptor, capabilities, *, command_operations=None):
     max_workers = route.get('max_workers', 1)
     if type(max_workers) is not int or not 1 <= max_workers <= 16:
         raise ValueError('test_route.max_workers must be 1–16.')
+    skipped = route.get('skipped_tests', 'allow')
+    if skipped not in ('allow', 'fail'):
+        raise ValueError('test_route.skipped_tests must be allow or fail.')
     journeys = route.get('journeys', False)
     if type(journeys) is not bool or journeys and (command_operations is not None or not descriptor.get('journey')):
         raise ValueError('test_route.journeys needs a declared journey capability and must be true or false.')
     return dict(group=route['group'], runner=runner, report_args=report, interpreters=normalized,
                 environment=dict(environment), inventory=inventory, source=source, platforms=list(platforms),
-                operation=operation, before=list(before), journeys=journeys, max_workers=max_workers)
+                operation=operation, before=list(before), journeys=journeys, max_workers=max_workers,
+                skipped_tests=skipped)
 
 
 def route_of(descriptor):
@@ -285,7 +289,8 @@ def phases(descriptor, root, source, reports, *, suite=None, cancelled=lambda: F
         artifacts = {junit: 'junit', **({timing: 'json'} if '{json}' in route['report_args'] else {})}
         result.append(replace(phase, argv=(*phase.argv, *extra), artifacts=tuple(artifacts),
                               artifact_types=artifacts, test_files=_files_for(inventory, directories[name], mode),
-                              label=labels.get(name, name) + (' (smoke)' if smoke else '')))
+                              label=labels.get(name, name) + (' (smoke)' if smoke else ''),
+                              skipped_tests=route.get('skipped_tests', 'allow')))
     return tuple(result)
 
 

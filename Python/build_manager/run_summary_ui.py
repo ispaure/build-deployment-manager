@@ -114,8 +114,12 @@ class RunSummaryView(QWidget):
         self.progress.setAccessibleDescription(self.summary.text())
         cases = [case for fact in facts.values() for case in fact.get('tests', ())]
         problems = sum(case['status'] in {'failed', 'error'} for case in cases)
-        self.overall_tests.setText(f'{len(cases)} reported test cases · {problems} problems' if cases
+        skipped = sum(case['status'] == 'skipped' for case in cases)
+        self.overall_tests.setText(f'{len(cases)} reported test cases · {problems} problems'
+            + (f' · {skipped} skipped' if skipped else '') if cases
             else 'No individual case reports available yet. Step outcomes remain available.')
+        from .workflow_cards_ui import skip_reasons
+        self.overall_tests.setToolTip(skip_reasons(cases))
         interim = sum(len(fact.get('live_tests', ())) for fact in facts.values())
         if interim:
             self.overall_tests.setText(f'{interim} interim test results · suites still running' +

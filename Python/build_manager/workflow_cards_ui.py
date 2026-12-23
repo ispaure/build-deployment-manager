@@ -537,8 +537,10 @@ class FlowCanvas(QWidget):
             status_label.setVisible(status not in {'proposed', 'planned'})
             tests = fact.get('tests') or fact.get('live_tests', [])
             problems = sum(case['status'] in {'failed', 'error'} for case in tests)
+            skipped = sum(case['status'] == 'skipped' for case in tests)
             counts_label.setText((f'{len(tests)} reported tests · suite running' if fact.get('tests_provisional') else
-                f'{len(tests)} tests · {problems} problems') if tests else '')
+                f'{len(tests)} tests · {problems} problems' + (f' · {skipped} skipped' if skipped else '')) if tests else '')
+            counts_label.setToolTip(skip_reasons(tests))
             counts_label.setVisible(bool(tests))
             if fact.get('current_test'):
                 current = fact['current_test']
@@ -723,3 +725,12 @@ def dependency_path(start, end, *, long_edge=False, gutter=0):
     path.lineTo(end)
     return path, arrow_polygon(end - QPointF(1, 0), end)
 
+
+def skip_reasons(tests):
+    """Why tests skipped, one line per reason, so a missing tool is visible on the card."""
+    reasons = {}
+    for case in tests:
+        if case['status'] == 'skipped':
+            reason = (case.get('message') or 'No reason given').splitlines()[0][:200]
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return '\n'.join(f'Skipped ×{count}: {reason}' for reason, count in sorted(reasons.items()))
