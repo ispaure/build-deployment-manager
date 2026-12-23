@@ -26,7 +26,7 @@ from .models import Plan
 KEY = 'test_route'
 MANAGER = '@manager'
 FIELDS = {'group', 'runner', 'report_args', 'interpreters', 'environment', 'inventory',
-          'source', 'platforms', 'operation', 'before', 'journeys', 'max_workers', 'skipped_tests'}
+          'source', 'platforms', 'operation', 'before', 'journeys', 'max_workers', 'skipped_tests', 'expected_skips'}
 INVENTORY_LIMIT = 16 * 1024 * 1024
 MANAGER_SOURCE = Path(__file__).resolve().parents[1]
 
@@ -131,13 +131,19 @@ def validate(descriptor, capabilities, *, command_operations=None):
     skipped = route.get('skipped_tests', 'allow')
     if skipped not in ('allow', 'fail'):
         raise ValueError('test_route.skipped_tests must be allow or fail.')
+    expected = route.get('expected_skips', [])
+    from .models import validate_expected_skips
+    try:
+        validate_expected_skips(expected, skipped)
+    except ValueError as error:
+        raise ValueError('test_route.expected_skips: ' + str(error)) from None
     journeys = route.get('journeys', False)
     if type(journeys) is not bool or journeys and (command_operations is not None or not descriptor.get('journey')):
         raise ValueError('test_route.journeys needs a declared journey capability and must be true or false.')
     return dict(group=route['group'], runner=runner, report_args=report, interpreters=normalized,
                 environment=dict(environment), inventory=inventory, source=source, platforms=list(platforms),
                 operation=operation, before=list(before), journeys=journeys, max_workers=max_workers,
-                skipped_tests=skipped)
+                skipped_tests=skipped, expected_skips=list(expected))
 
 
 def route_of(descriptor):
@@ -290,7 +296,8 @@ def phases(descriptor, root, source, reports, *, suite=None, cancelled=lambda: F
         result.append(replace(phase, argv=(*phase.argv, *extra), artifacts=tuple(artifacts),
                               artifact_types=artifacts, test_files=_files_for(inventory, directories[name], mode),
                               label=labels.get(name, name) + (' (smoke)' if smoke else ''),
-                              skipped_tests=route.get('skipped_tests', 'allow')))
+                              skipped_tests=route.get('skipped_tests', 'allow'),
+                              expected_skips=tuple(route.get('expected_skips', ()))))
     return tuple(result)
 
 

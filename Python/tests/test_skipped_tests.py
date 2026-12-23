@@ -16,13 +16,14 @@ JUNIT = ('<testsuite name="games"><testcase classname="games" name="renders"/>'
 
 
 class SkippedTestsTests(unittest.TestCase):
-    def run_step(self, policy):
+    def run_step(self, policy, expected=()):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             report = root / 'games.xml'
             script = f'from pathlib import Path; Path({str(report)!r}).write_text({JUNIT!r})'
             phase = Phase('games', (sys.executable, '-B', '-c', script), str(root), artifacts=(str(report),),
-                          artifact_types={str(report): 'junit'}, skipped_tests=policy)
+                          artifact_types={str(report): 'junit'}, skipped_tests=policy,
+                          expected_skips=tuple(expected))
             plan = Plan('Fixture', 'Test', {}, (phase,), str(root / 'workspace'))
             return Executor().run(plan, root / 'run')
 
@@ -33,6 +34,27 @@ class SkippedTestsTests(unittest.TestCase):
         self.assertEqual(refused['status'], 'failed')
         self.assertIn('1 test(s) skipped', refused['phases'][0]['error'])
         self.assertIn('Node is not installed', refused['phases'][0]['error'])
+
+    def test_expected_skips_do_not_count_and_any_other_skip_still_fails(self):
+        self.assertEqual(self.run_step('fail', [r'not a git checkout', r'Node is not \w+'])['status'], 'passed')
+        refused = self.run_step('fail', [r'not a git checkout'])
+        self.assertEqual(refused['status'], 'failed')
+        self.assertIn('does not allow these skips: Node is not installed', refused['phases'][0]['error'])
+        with self.assertRaisesRegex(ValueError, 'only when skipped tests fail'):
+            Phase('games', ('python',), '.', expected_skips=('git',))
+        with self.assertRaisesRegex(ValueError, 'not a regular expression'):
+            Phase('games', ('python',), '.', skipped_tests='fail', expected_skips=('(',))
+        phase = Phase('games', ('python',), '.', skipped_tests='fail', expected_skips=('git',))
+        plan = Plan('Fixture', 'Test', {}, (phase,), '.')
+        self.assertEqual(Plan.from_data(plan.data()).phases[0].expected_skips, ('git',))
+        self.assertNotIn('expected_skips', Plan('Fixture', 'Test', {}, (Phase('a', ('python',), '.'),), '.').data()['phases'][0])
+        route = dict(group='all', runner=['python', '{directory}'], report_args=['--junit', '{junit}'],
+                     interpreters={'python': 'python3'}, source=['tests'], skipped_tests='fail',
+                     expected_skips=['requires a git checkout'])
+        capabilities = dict(platforms=['host'], operations=['Test'])
+        self.assertEqual(validate(dict(test_route=route), capabilities)['expected_skips'], ['requires a git checkout'])
+        with self.assertRaisesRegex(ValueError, 'test_route.expected_skips'):
+            validate(dict(test_route=dict(route, skipped_tests='allow')), capabilities)
 
     def test_the_policy_is_declared_by_the_route_and_omitted_from_older_plan_data(self):
         with self.assertRaisesRegex(ValueError, 'allow or fail'):

@@ -555,11 +555,13 @@ class Executor:
                 if any(case['status'] in {'failed', 'error'} for case in cases):
                     row.update(status='failed', error='JUnit report contains failing tests.')
                 elif getattr(phase, 'skipped_tests', 'allow') == 'fail' and row['status'] == 'passed':
-                    skipped = [case for case in cases if case['status'] == 'skipped']
+                    from .models import unexpected_skips
+                    skipped = unexpected_skips(cases, getattr(phase, 'expected_skips', ()))
                     if skipped:
                         reasons = sorted({case['message'].splitlines()[0][:200] for case in skipped if case['message']})
                         row.update(status='failed', error=redact(
-                            f'{len(skipped)} test(s) skipped, and this step does not allow skips'
+                            f'{len(skipped)} test(s) skipped, and this step does not allow '
+                            + ('these skips' if phase.expected_skips else 'skips')
                             + (': ' + '; '.join(reasons[:5]) if reasons else '.')))
 
     def run_phase(self, phase, output, secret_environment, *, event=None, launch=None):

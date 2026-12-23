@@ -12,6 +12,30 @@ from .identifiers import IDENTIFIER
 from .providers import TESTER_UPLOAD_PROVIDERS
 
 
+
+def validate_expected_skips(patterns, skipped_tests='fail'):
+    """Expected skip messages: up to 50 regular expressions, only where skips otherwise fail."""
+    import re
+    if not isinstance(patterns, (tuple, list)) or len(patterns) > 50 or any(
+            not isinstance(value, str) or not value or len(value) > 500 for value in patterns):
+        raise ValueError('Expected skips must be a list of up to 50 regular expressions.')
+    if patterns and skipped_tests != 'fail':
+        raise ValueError('Expected skips apply only when skipped tests fail the step.')
+    for value in patterns:
+        try:
+            re.compile(value)
+        except re.error as error:
+            raise ValueError(f'Expected skip {value!r} is not a regular expression: {error}.') from None
+
+
+def unexpected_skips(cases, patterns):
+    """Skipped cases whose message (or, without one, ID) matches no expected pattern."""
+    import re
+    compiled = [re.compile(value) for value in patterns]
+    return [case for case in cases if case['status'] == 'skipped' and not any(
+        pattern.search(case.get('message') or f"{case.get('classname', '')}.{case.get('name', '')}")
+        for pattern in compiled)]
+
 @dataclass(frozen=True)
 class Phase:
     """One executable step: an argv run in ``cwd`` with a timeout, after its ``dependencies``.
@@ -49,6 +73,9 @@ class Phase:
     infrastructure_recovery: dict = field(default_factory=dict)
     # 'fail': a skipped JUnit case fails this step, so a delivery gate never passes with checks unrun.
     skipped_tests: str = 'allow'
+    # With skipped_tests 'fail': regular expressions for skip messages that are expected here,
+    # such as a test that needs a Git checkout or a private game copy. Any other skip still fails.
+    expected_skips: tuple[str, ...] = ()
 
     def __post_init__(self):
         from .infrastructure_recovery import validate_policy
@@ -79,6 +106,7 @@ class Phase:
             raise ValueError('Step labels and descriptions must be bounded text.')
         if self.skipped_tests not in ('allow', 'fail'):
             raise ValueError('Skipped tests must be allow or fail.')
+        validate_expected_skips(self.expected_skips, self.skipped_tests)
         if self.section not in ('', 'source', 'platforms', 'delivery'):
             raise ValueError('Step section must be source, platforms or delivery.')
         from .providers import require_provider
@@ -169,6 +197,8 @@ class Plan:
                 phase.pop('waits_for')
             if phase['skipped_tests'] == 'allow':
                 phase.pop('skipped_tests')
+            if not phase['expected_skips']:
+                phase.pop('expected_skips')
         # Preserve pre-journey plan hashes so retained legacy runs still resume.
         if not self.journey:
             data.pop('journey')
@@ -210,7 +240,7 @@ class Plan:
                     raise ValueError('Order prerequisites must be a list of step IDs.')
                 if not isinstance(row.get('test_files', ()), (list, tuple)):
                     raise ValueError('Test file inventory must be a list of project-declared names.')
-                phases.append(Phase(**dict(row,test_files=tuple(row.get('test_files', ())),waits_for=tuple(row.get('waits_for', ())),argv=tuple(row['argv']),dependencies=tuple(row.get('dependencies',())))))
+                phases.append(Phase(**dict(row,test_files=tuple(row.get('test_files', ())),expected_skips=tuple(row.get('expected_skips', ())),waits_for=tuple(row.get('waits_for', ())),argv=tuple(row['argv']),dependencies=tuple(row.get('dependencies',())))))
             data['phases']=tuple(phases)
             return cls(**data)
         except (TypeError,KeyError) as error:
