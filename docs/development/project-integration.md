@@ -339,7 +339,7 @@ workspace is due only when:
   days, when the count no longer keeps it;
 - its last activity is older than `age_days`, and never less than one day, since
   a prepared plan may still be waiting in Review plan, unless every saved run
-  that used it has ended (failed or cancelled, none open or held): the count then
+  that used it has ended (failed, cancelled or retired, none held): the count then
   keeps the newest for a resume, and the grace no longer applies;
 - no saved run in the project's run folders that uses it is queued, running,
   awaiting review or of unknown outcome, holds it or cannot be read;

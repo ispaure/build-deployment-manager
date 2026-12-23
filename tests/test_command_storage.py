@@ -297,6 +297,21 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         runs[workspace] = [(run, dict(status='unknown', holds=[]))]
         self.assertIn('still needs', command_storage._run_need(workspace, runs))
 
+    def test_a_workspace_whose_only_run_was_retired_is_due_without_the_grace(self):
+        self.data['command_storage'].update(keep=0, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        bridge = ProjectBridge(self.registry, self.key)
+        workspace = Path(bridge.make_plan('Build', 'host', 'Local').workspace)
+        run = bridge.results_directory / 'stuck'
+        run.mkdir(parents=True)
+        (run / 'plan.json').write_text(json.dumps(dict(workspace=str(workspace))))
+        report = dict(status='unknown', holds=[])
+        with patch('build_manager.command_storage.load_run', return_value=(None, report)):
+            self.assertNotIn(workspace, command_storage._unfinished(bridge, bridge.results_directory)[1])
+            report['retirement'] = dict(at='now')
+            self.assertIn(workspace, command_storage._unfinished(bridge, bridge.results_directory)[1])
+
     def test_packages_in_subfolders_still_let_completed_runs_compact(self):
         step = self.data['commands']['operations']['Build'][0]
         step['artifacts'] = ['development/product.ipa', 'report.json']

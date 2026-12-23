@@ -423,7 +423,7 @@ def _unfinished(project, directory):
     Each operation keeps its newest count, and nothing younger than the policy age
     or the unfinished grace period is due. The count keeps nothing idle for longer than
     UNFINISHED_STALE_DAYS. The grace is for a plan that may still start: a workspace whose
-    runs all ended (failed or cancelled, none open or held) is due as soon as the count
+    runs all ended (failed, cancelled or retired, none held) is due as soon as the count
     no longer keeps it.
     """
     found, groups = {}, defaultdict(list)
@@ -449,7 +449,8 @@ def _unfinished(project, directory):
     due = set()
     runs = _runs_using(project, found)
     ended = {path for path, rows in runs.items()
-             if rows and all(report is not None and report['status'] not in _OPEN_STATUSES and not report.get('holds')
+             if rows and all(report is not None and not report.get('holds')
+                             and (report['status'] not in _OPEN_STATUSES or report.get('retirement'))
                              for _, report in rows)}
     for entries in groups.values():
         older = beyond_keep(entries, keep=policy.get('keep', 3), last_used=_last_activity_ns)
