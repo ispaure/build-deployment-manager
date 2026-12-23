@@ -296,6 +296,8 @@ same slots, so a lane job and a run's build wait for each other.
 
 ## Scaffold and check a project
 
+`init PATH --name NAME --project-id ID` lays out a new project the standard way
+and writes only missing files; see [Adding a project](../development/adding-a-project.md).
 Use [Command projects](../development/project-integration.md#command-projects)
 for `init-project`, descriptor syntax and the required public source inventory.
 `check-project --project PROJECT` checks the registered adapter, including its

@@ -1,6 +1,7 @@
 # Project layout
 
-Every project the Manager builds uses the same top-level folders, so steps,
+Every project the Manager builds uses the same top-level folders
+([`build-manager init`](adding-a-project.md) creates them), so steps,
 captures, cleanup and checks find things in the same places. `check-project`
 compares a checkout with this layout and warns where it differs; with
 `--strict` the warnings fail.

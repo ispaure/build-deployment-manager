@@ -145,6 +145,14 @@ def parser_for_cli():
     parser = Parser(description=__doc__)
     parser.add_argument('--registry', type=Path, help='Explicit private config directory (before command)')
     sub = parser.add_subparsers(dest='command', required=True)
+    layout = sub.add_parser('init', help='Lay out a project the standard way, writing only missing files')
+    layout.add_argument('path', type=Path)
+    layout.add_argument('--name', required=True)
+    layout.add_argument('--project-id', required=True)
+    layout.add_argument('--kind', choices=('python', 'command'), default='python')
+    layout.add_argument('--package', help='The Python package under src/; derived from --name by default')
+    layout.add_argument('--command', nargs=argparse.REMAINDER, dest='argv',
+                        help='For --kind command: the Check operation\'s command (last option)')
     init = sub.add_parser('init-project', help='Create a command descriptor without overwriting existing files')
     init.add_argument('path', type=Path)
     init.add_argument('--name', required=True)
@@ -399,6 +407,9 @@ def execute(args, api):
         if args.update and not args.confirm:
             raise ArgumentError('Project tooling --update requires --confirm.')
         return api.update_tooling(args.project, confirmed=args.confirm) if args.update else api.tooling_status(args.project)
+    if command == 'init':
+        from .project_init import init as initialize
+        return initialize(args.path, args.name, args.project_id, args.kind, args.package, args.argv)
     if command == 'init-project':
         from .onboarding import scaffold
         return scaffold(args.path, args.name, args.project_id, args.argv)
