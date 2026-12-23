@@ -169,7 +169,7 @@ below) or **Clean up this run…** in History.
 | Restore the descriptor result location | `set-results-layout PROJECT descriptor` |
 | Edit the tracked app version through a supporting adapter | `set-version VERSION --project PROJECT` |
 | Check optional project tooling or explicitly repair it | [Setup command and authorization](setup.md#check-or-repair-project-tooling) |
-| Check the shared Node, Rust, Android SDK and JDK every phase uses, and whether inherited build tools such as ccache and cmake start; install the pinned Node and Rust when missing | `tooling --shared`, then `tooling --shared --update --confirm` |
+| Check the shared Node, Rust, Android SDK and JDK every phase uses, and whether inherited build tools such as ccache and cmake start; install the pinned Node and Rust when missing (a project that declares them in `host_tools` gets them installed by its next run) | `tooling --shared`, then `tooling --shared --update --confirm` |
 | Make a plain `build-manager` on PATH run this Manager | `tooling --install-cli --confirm [--bin FOLDER]` |
 
 The version command edits project-owned metadata through a supporting adapter. Review the resulting source change before packaging.

@@ -362,6 +362,8 @@ class ProjectBridge:
             identity['test_gates'] = gates
         if moved := moved_submodules(self.root, plan.source):
             identity['moved_submodules'] = moved
+        if self.descriptor.get('host_tools'):
+            identity['host_tools'] = list(self.descriptor['host_tools'])
         plan = replace(plan, adapter=identity)
         if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
             from .command_storage import record_preparation
@@ -422,6 +424,8 @@ class ProjectBridge:
             validate_plan(plan, intent)
         if moved := moved_submodules(self.root, plan.source):
             identity['moved_submodules'] = moved
+        if self.descriptor.get('host_tools'):
+            identity['host_tools'] = list(self.descriptor['host_tools'])
         plan = replace(plan, adapter=identity)
         if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
             from .command_storage import record_preparation

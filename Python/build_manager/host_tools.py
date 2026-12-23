@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 from tempfile import TemporaryDirectory
+from urllib.error import URLError
 from urllib.request import urlopen
 
 from . import firebase_tools
@@ -132,6 +133,63 @@ class Rust(ManagedTool):
 
 
 MANAGED = (Node(), Rust())
+NAMES = tuple(tool.name for tool in MANAGED)
+# Another run may be installing the same pin; wait for it rather than download twice.
+INSTALL_WAIT_SECONDS = 1800
+
+
+def validate_declared(value):
+    """Check a descriptor's host_tools: distinct names of tools the Manager pins and installs."""
+    if (not isinstance(value, list) or any(not isinstance(name, str) for name in value)
+            or len(set(value)) != len(value) or not set(value) <= set(NAMES)):
+        raise ValueError('host_tools must list distinct Manager-installed tools: ' + ', '.join(NAMES) + '.')
+    return value
+
+
+def ensure(names, report=lambda message: None):
+    """Install each named tool that is missing at the Manager's current pin; return those installed.
+
+    Nothing is downloaded when every tool is ready. A pin bump in the Manager names a new
+    folder, so the next run that declares the tool installs it. Downloads are verified
+    against the pinned checksums; an offline host or a failed checksum raises RuntimeError
+    and nothing unverified is used. Concurrent runs wait for one another's install.
+    """
+    from .locking import workspace_lock, WorkspaceBusy
+    tools = {tool.name: tool for tool in MANAGED}
+    validate_declared(list(names))
+    installed = []
+    for name in names:
+        tool = tools[name]
+        if tool.ready():
+            continue
+        directory = firebase_tools.tools_directory()
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            with workspace_lock(directory / f'.install-{name}.lock', timeout=INSTALL_WAIT_SECONDS):
+                if tool.ready():
+                    continue
+                report(f'Installing the pinned {name} {tool.version} into {directory}; '
+                       'this run declares it in host_tools.')
+                try:
+                    tool.install()
+                except URLError as error:
+                    raise RuntimeError(
+                        f'Cannot download the pinned {name} {tool.version}: {getattr(error, "reason", error)}. '
+                        'The Manager uses only verified pinned copies; run again once this Mac is online.') from error
+                except RuntimeError as error:
+                    if 'checksum' not in str(error):
+                        raise
+                    raise RuntimeError(str(error) + ' The download was discarded and nothing unverified is used.') from error
+                except subprocess.CalledProcessError as error:
+                    raise RuntimeError(f'Installing the pinned {name} {tool.version} failed (exit '
+                                       f'{error.returncode}); nothing unverified is used.') from error
+                if not tool.ready():
+                    raise RuntimeError(f'The pinned {name} {tool.version} installed incompletely; '
+                                       'run again to reinstall it.')
+                installed.append(name)
+        except WorkspaceBusy as error:
+            raise RuntimeError(f'Another run is still installing the pinned {name} {tool.version}.') from error
+    return installed
 
 
 def node():

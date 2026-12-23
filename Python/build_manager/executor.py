@@ -289,6 +289,8 @@ class Executor:
         plan = Plan.from_data(plan.data())
         # Phases inherit the project name so Manager helpers can label what they create.
         self.project = plan.project
+        # Managed tools the project declares; each step installs any missing at its pin first.
+        self.host_tools = tuple(plan.adapter.get('host_tools') or ())
         if not resume and not retry_failed:
             raise ValueError('Retaining failed phases requires resuming an existing run.')
         requires_confirmation = plan.effect in EXTERNAL or plan.settings.get('authorize_deliveries_at_start') is True
@@ -588,8 +590,25 @@ class Executor:
                            current_test=None, tests_provisional=True)
         emit(opening)
         started = time.monotonic()
-        environment = phase_environment(phase)
         from . import host_tools
+        setup = []
+        if getattr(self, 'host_tools', ()):
+            try:
+                installed = host_tools.ensure(self.host_tools, setup.append)
+            except (OSError, ValueError, RuntimeError) as error:
+                message = Redactor()(str(error))
+                try:
+                    (output / row['log']).write_text('\n'.join((*setup, message)) + '\n', encoding='utf-8')
+                except OSError:
+                    pass
+                row.update(status='failed', error=message, seconds=time.monotonic() - started,
+                           finished_at=timestamp(), current_test=None, summary=message)
+                return row
+            if installed:
+                row['host_tools_installed'] = installed
+                emit(dict(type='phase', id=phase.id, status='running', log=opening['log'],
+                          host_tools_installed=installed))
+        environment = phase_environment(phase)
         tools = host_tools.used(environment)
         if tools:
             # Which Node the step ran: the Manager's pin, or a fallback found on PATH.
@@ -708,6 +727,8 @@ class Executor:
             # Preserve the child's CRLF rather than translating it a second
             # time on Windows (which would produce CRCRLF/blank log lines).
             with (output / row['log']).open('w', encoding='utf-8', newline='') as stream:
+                for line in setup:
+                    stream.write(line + '\n')
                 while not finished or process.poll() is None:
                     if not stopped and self.cancelled.is_set() and not phase.always:
                         row['status'] = 'cancelled'

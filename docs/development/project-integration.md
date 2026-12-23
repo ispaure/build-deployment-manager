@@ -398,6 +398,13 @@ object to `build-project.json`:
   'Project caches=NAME' --confirm` list and remove the other entries. This
   works with or without `command_storage`.
 
+### Pinned host tools
+
+A project whose steps run the Manager's pinned Node or Rust lists them in
+`build-project.json` as `"host_tools": ["rust"]`. Each run installs a missing or
+newly pinned one before its steps, verified against its pinned checksum; see
+[adapters](adapters.md) for what each tool provides.
+
 ### Concurrent operations
 
 Each run of a command project prepares its own workspace, so runs of one project

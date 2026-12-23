@@ -91,6 +91,9 @@ def read_project_descriptor(root):
     if legacy:
         for value in legacy:
             evidence_root(root, value)
+    if 'host_tools' in data:
+        from .host_tools import validate_declared
+        validate_declared(data['host_tools'])
     from .apple_signing import spec as apple_signing
     apple_signing(data)
     if 'commands' in data:

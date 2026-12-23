@@ -570,10 +570,26 @@ never changes what a gate runs:
 `/usr/libexec/java_home` or Android Studio's bundled JDK. A step's own
 `environment` still wins. Each step's result records which Node it ran
 (`host_tools.node`: path, version and whether it is the Manager's), and its card
-names it. Nothing downloads during a run. `build-manager tooling --shared` reports
-these tools, and `--shared --update --confirm` installs the pinned ones that are
-missing; the SDK and JDK are only found, never installed. To pin another tool,
-add a `ManagedTool` to `host_tools.MANAGED`.
+names it. `build-manager tooling --shared` reports these tools, and
+`--shared --update --confirm` installs the pinned ones that are missing; the SDK
+and JDK are only found, never installed. To pin another tool, add a
+`ManagedTool` to `host_tools.MANAGED`.
+
+A project whose steps need a pinned tool declares it in `build-project.json`:
+
+```json
+{ "host_tools": ["rust"] }
+```
+
+The names are `host_tools.NAMES` (`node`, `rust`). Plans record them in
+`plan.adapter.host_tools`. Before each step, the Manager installs any that is
+missing at its current pin, so a pin bump in the Manager is installed by the
+next run that needs it; nothing downloads when every declared tool is ready.
+An install is written at the top of that step's log and recorded in its
+`host_tools_installed`. Concurrent runs wait for one another's install. A
+download failure, such as an offline host, or a failed checksum fails the step
+with the reason; nothing unverified is used. Undeclared tools are never
+downloaded during a run.
 
 Phases also inherit the host's build tools from PATH, such as Homebrew's
 `ccache`, `cmake`, `ninja` and `pkg-config` (`host_tools.BUILD_TOOLS`). A
