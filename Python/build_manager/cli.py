@@ -156,8 +156,12 @@ def parser_for_cli():
                            help='Check settings only; the status is then not_checked')
     check.add_argument('--strict', action='store_true',
                        help='Exit 1 unless the status is passed: warnings and not_checked fail too')
+    sub.add_parser('where', help='Show which Manager source and interpreter this build-manager command runs')
     tooling = sub.add_parser('tooling', help='Check project tooling before adapter imports; explicitly repair its declared dependencies')
     tooling.add_argument('--project')
+    tooling.add_argument('--install-cli', action='store_true',
+                         help='Write a build-manager wrapper that runs this Manager; needs --confirm')
+    tooling.add_argument('--bin', type=Path, help='Folder for --install-cli; default ~/.local/bin')
     tooling.add_argument('--shared', action='store_true',
                          help="Check the Manager's shared host tools (pinned Node and Rust, Android SDK, JDK, "
                               "and whether inherited build tools such as ccache start) instead of a project's")
@@ -332,6 +336,16 @@ def parser_for_cli():
 def execute(args, api):
     registry = api.registry
     command = args.command
+    if command == 'where':
+        from .cli_install import where
+        return where()
+    if command == 'tooling' and args.install_cli:
+        if args.project or args.shared or args.update:
+            raise ArgumentError('Use --install-cli on its own, with --confirm and an optional --bin.')
+        from .cli_install import install
+        return install(args.bin, confirmed=args.confirm)
+    if command == 'tooling' and args.bin is not None:
+        raise ArgumentError('Use --bin only with --install-cli.')
     if command == 'tooling' and args.shared:
         if args.project:
             raise ArgumentError('Use --shared or --project, not both.')

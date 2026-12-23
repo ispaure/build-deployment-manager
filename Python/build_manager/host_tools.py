@@ -340,8 +340,13 @@ def status():
             f"{name} ({inherited[name]['message']}); fix: {inherited[name]['repair']}" for name in broken) + '.'
         if 'ccache' in broken:
             message += ' Runs bypass ccache until it is fixed.'
+    # Runs never use the command on PATH (steps get BUILD_MANAGER_CLI), so it does not change readiness.
+    from .cli_install import status as path_cli
+    command = path_cli()
+    if not command['ready']:
+        message += ' ' + command['message']
     return dict(status='missing' if missing else 'broken' if broken else 'ready', ready=not missing and not broken,
-                tools=rows, build_tools=inherited, message=message)
+                tools=rows, build_tools=inherited, path_cli=command, message=message)
 
 
 def repair(*, confirmed=False):

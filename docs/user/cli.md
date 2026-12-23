@@ -6,6 +6,16 @@ Without activation, use `.venv/bin/build-manager` on macOS/Linux or
 uses the same interface with that interpreter. Use `build-manager --help` or
 `build-manager COMMAND --help` for the complete syntax.
 
+To run a plain `build-manager` from any shell, write a wrapper that runs this
+environment with `.venv/bin/build-manager tooling --install-cli --confirm`. It
+goes into `~/.local/bin` unless you give `--bin FOLDER`, and replaces only a
+wrapper the Manager wrote. The result says whether PATH finds it, or which
+earlier entry wins instead. `build-manager where` prints the Manager source and
+interpreter a command runs, and `tooling --shared` reports under `path_cli`
+when the `build-manager` on PATH runs another or a broken install, such as an
+editable `pip install` of a deleted folder. Remove that install with
+`pip uninstall -y build-deployment-manager` using its own interpreter.
+
 ## Discover the checkout and its work
 
 ```sh
@@ -158,6 +168,7 @@ below) or **Clean up this run…** in History.
 | Edit the tracked app version through a supporting adapter | `set-version VERSION --project PROJECT` |
 | Check optional project tooling or explicitly repair it | [Setup command and authorization](setup.md#check-or-repair-project-tooling) |
 | Check the shared Node, Rust, Android SDK and JDK every phase uses, and whether inherited build tools such as ccache and cmake start; install the pinned Node and Rust when missing | `tooling --shared`, then `tooling --shared --update --confirm` |
+| Make a plain `build-manager` on PATH run this Manager | `tooling --install-cli --confirm [--bin FOLDER]` |
 
 The version command edits project-owned metadata through a supporting adapter. Review the resulting source change before packaging.
 
