@@ -141,20 +141,8 @@ class ManagerAPI:
         from . import apple_signing
         values = (apple_signing.save_general(team=team, style=style) if team is not None or style is not None
                   else apple_signing.general())
-        rows = []
-        for key, row in sorted(self.registry.read()['projects'].items(), key=lambda item: item[1]['name']):
-            try:
-                from .registry import read_project_descriptor
-                declared = apple_signing.spec(read_project_descriptor(row['root'])[0])
-            except (OSError, ValueError, KeyError):
-                continue
-            if not declared:
-                continue
-            origins = {}
-            used, _ = apple_signing.saved_values(declared, self.registry.path.parent / row['name'] / 'profile.json',
-                                                 origins=origins)
-            rows.append(dict(project=row['name'], key=key, team=used['apple.team'], team_origin=origins['apple.team'],
-                             profile=used['apple.profile'], profile_origin=origins['apple.profile']))
+        rows = [{key: value for key, value in row.items() if key != 'profile_path'}
+                for row in apple_signing.project_rows(self.registry, values)]
         return dict(general=dict(team=values.get('apple.team', ''), style=values.get('apple.profile', '')),
                     path=str(apple_signing.general_path()), projects=rows)
 

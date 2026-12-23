@@ -108,6 +108,15 @@ Integrations**.
 
 ## Apple signing
 
+Set the Apple team once in **Manager settings… → Apple signing**: the team ID and
+the development profile style (Automatic). Every project without its own team
+uses it. The page lists each signed project, its team and profile, and whether
+each comes from the **Project setting** or the **Manager general setting**.
+Select a project and choose **Reset project to general** to drop its own values.
+Its **Project settings → Builds & signing → Apple signing** rows show the same
+origin, and Reset there also returns to the general setting. Without the GUI,
+run `build-manager settings apple --team TEAM --style automatic`.
+
 For a manual signing reference under **Builds & signing → Apple signing**, use
 the App Store Connect provisioning profile for that target’s bundle ID and team.
 Download the profile from **Certificates, Identifiers & Profiles → Profiles** and

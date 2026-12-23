@@ -34,7 +34,7 @@ def apply_preferences(app, path):
 
 
 class ApplicationSettingsDialog(QDialog):
-    PAGES = ('General', 'Accounts', 'Test machines', 'Devices')
+    PAGES = ('General', 'Accounts', 'Test machines', 'Devices', 'Apple signing')
 
     def __init__(self, project=None, parent=None, *, directory=None, worker_directory=None, page='General'):
         super().__init__(parent)

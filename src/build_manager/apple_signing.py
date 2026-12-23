@@ -205,6 +205,33 @@ def save_general(*, team=None, style=None, path=None):
     return values
 
 
+def project_rows(registry, general_values=None):
+    """Each registered project that declares apple_signing: its team and profile style, and their origins."""
+    from .registry import read_project_descriptor
+    rows = []
+    for key, row in sorted(registry.read()['projects'].items(), key=lambda item: item[1]['name'].casefold()):
+        try:
+            declared = spec(read_project_descriptor(row['root'])[0])
+        except (OSError, ValueError, KeyError):
+            continue
+        if not declared:
+            continue
+        origins, path = {}, registry.path.parent / row['name'] / 'profile.json'
+        used, _ = saved_values(declared, path, origins=origins, general_values=general_values)
+        rows.append(dict(project=row['name'], key=key, profile_path=str(path), team=used['apple.team'],
+                         team_origin=origins['apple.team'], profile=used['apple.profile'],
+                         profile_origin=origins['apple.profile']))
+    return rows
+
+
+def reset_project(registry, key, names=('apple.team', 'apple.profile')):
+    """Drop a project's own team or profile so it inherits the general setting again."""
+    from .registry import read_project_descriptor
+    row = registry.read()['projects'][key]
+    descriptor = read_project_descriptor(row['root'])[0]
+    save(descriptor, registry.path.parent / row['name'] / 'profile.json', {}, resets=tuple(names))
+
+
 def defaults(declared):
     values = {'apple.team': '', 'apple.profile': AUTOMATIC}
     if declared['icloud']:
@@ -221,22 +248,22 @@ def wanted_entitlements(declared, values):
     return chosen + [key for key in declared.get('entitlements', ()) if key not in CAPABILITIES]
 
 
-def inherited(declared):
+def inherited(declared, general_values=None):
     """The values a project gets without its own: the general setting over the Manager defaults."""
     values, origins = defaults(declared), {}
-    for name, value in general().items():
+    for name, value in (general() if general_values is None else general_values).items():
         values[name], origins[name] = value, 'general'
     return values, origins
 
 
-def saved_values(declared, path, *, origins=None):
+def saved_values(declared, path, *, origins=None, general_values=None):
     """The project's `apple.*` values, inheriting the general setting, then the defaults, for unsaved ones.
 
     ``origins``, when given, is filled with project, general or default for each name.
     """
     from .profiles import load_profile
     saved = load_profile(path) if path and Path(path).exists() else {}
-    values, sources = inherited(declared)
+    values, sources = inherited(declared, general_values)
     for name, default in list(values.items()):
         if name in saved and type(saved[name]) is type(default):
             values[name], sources[name] = saved[name], 'project'

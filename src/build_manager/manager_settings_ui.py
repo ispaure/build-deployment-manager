@@ -536,6 +536,88 @@ class DevicesPage(_Page):
                                                        if name != key}))
 
 
+class AppleSigningPage(_Page):
+    """The general Apple signing team and profile style that projects without their own inherit."""
+    intro = ('Apple signing here applies to every project that has no team of its own. A project\'s '
+             'Project settings › Apple signing rows show an inherited value as coming from the Manager '
+             'general setting; Reset there, or below, returns a project to it.')
+    headers = ('Project', 'Team ID', 'Team from', 'Development profile', 'Profile from')
+    ORIGINS = dict(project='Project setting', general='Manager general setting', default='Not set')
+    STYLES = (('Automatic', 'automatic'),)
+
+    def __init__(self, store, parent=None, *, registry=None, general_path=None):
+        from . import apple_signing
+        self.general_path = general_path or apple_signing.general_path()
+        if registry is None:
+            from .registry import Registry
+            registry = Registry(store.directory)
+        self.registry = registry
+        super().__init__(store, parent)
+        form = QFormLayout()
+        self.team = QLineEdit()
+        self.team.setPlaceholderText('10 letters and digits, for example ABCDE12345')
+        self.team.setAccessibleName('General Apple team ID')
+        self.style = QComboBox()
+        self.style.setAccessibleName('General profile style')
+        for label, value in self.STYLES:
+            self.style.addItem(label, value)
+        form.addRow('Team ID', self.team)
+        form.addRow('Development profile', self.style)
+        self.layout().insertLayout(1, form)
+        self.save_button = self.button('Save', lambda: self.guarded(self.save))
+        self.reset_button = self.button('Reset project to general', lambda: self.guarded(self.reset))
+        self.buttons.addStretch()
+        self.table.itemSelectionChanged.connect(self.selection_changed)
+        self.load()
+        self.refresh()
+
+    def load(self):
+        from . import apple_signing
+        saved = apple_signing.general(self.general_path)
+        self.team.setText(saved.get('apple.team', ''))
+        self.style.setCurrentIndex(max(0, self.style.findData(saved.get('apple.profile', 'automatic'))))
+
+    def save(self):
+        from . import apple_signing
+        apple_signing.save_general(team=self.team.text().strip().upper(), style=self.style.currentData(),
+                                   path=self.general_path)
+        self.status.setText('Saved. Projects without their own team now use it.')
+
+    def rows(self):
+        from . import apple_signing
+        try:
+            return apple_signing.project_rows(self.registry, apple_signing.general(self.general_path))
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
+            return []
+
+    def refresh(self):
+        def profile(value):
+            return 'Automatic' if value == 'automatic' else value
+        self.project_rows = {row['key']: row for row in self.rows()}
+        _fill(self.table, [(key, (row['project'], row['team'] or '—', self.ORIGINS[row['team_origin']],
+                                  profile(row['profile']), self.ORIGINS[row['profile_origin']]))
+                           for key, row in self.project_rows.items()])
+        self.selection_changed()
+
+    def selection_changed(self):
+        row = self.project_rows.get(_selected(self.table))
+        self.reset_button.setEnabled(bool(row) and 'project' in (row['team_origin'], row['profile_origin']))
+
+    def reset(self):
+        key = _selected(self.table)
+        row = self.project_rows.get(key)
+        if not row:
+            return
+        if QMessageBox.question(self, 'Reset Apple signing?',
+                f'Remove “{row["project"]}”\'s own team and profile so it uses the general setting?'
+                ) != QMessageBox.StandardButton.Yes:
+            return
+        from . import apple_signing
+        apple_signing.reset_project(self.registry, key)
+
+
 def shared_pages(directory=None):
     store = SettingsStore(directory)
-    return (('Accounts', AccountsPage(store)), ('Test machines', MachinesPage(store)), ('Devices', DevicesPage(store)))
+    return (('Accounts', AccountsPage(store)), ('Test machines', MachinesPage(store)), ('Devices', DevicesPage(store)),
+            ('Apple signing', AppleSigningPage(store)))
