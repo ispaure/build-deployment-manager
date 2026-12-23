@@ -541,5 +541,16 @@ class TestRouteTests(unittest.TestCase):
         self.assertTrue(maintenance['removed'], maintenance)
 
 
+class SuiteFileTests(unittest.TestCase):
+    def test_a_suite_at_the_checkout_root_lists_every_inventoried_file(self):
+        from build_manager.test_route import _files_for
+        paths = ('tests/test_a.py', 'probes/test_b.py')
+        for directory in ('.', './', ''):
+            self.assertEqual(_files_for(paths, directory, 'source'), paths)
+        self.assertEqual(_files_for(paths, 'tests', 'source'), ('test_a.py',))
+        self.assertEqual(_files_for(paths, './tests/', 'checkout'), ('tests/test_a.py',))
+        self.assertEqual(_files_for(None, '.', 'source'), ())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -239,9 +239,15 @@ def _inventory(route, source, interpreters, environment, cancelled):
 
 
 def _files_for(paths, directory, mode):
+    """The inventoried test files under a suite's directory; "." is the whole checkout."""
     if paths is None:
         return ()
-    prefix = directory.rstrip('/') + '/'
+    directory = directory.strip('/')
+    while directory.startswith('./'):
+        directory = directory[2:]
+    if directory in ('', '.'):
+        return tuple(paths)
+    prefix = directory + '/'
     return tuple(path if mode == 'checkout' else path[len(prefix):] for path in paths if path.startswith(prefix))
 
 
