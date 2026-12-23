@@ -187,6 +187,18 @@ preset store. `start` is prepare plus ordinary supervised execution.
 runtime identities. `run_plan(..., resume=True, engine_review=identity)` accepts
 only that exact reviewed pair. The executor records a transition and retained
 phase IDs in `engine_history` after locked recovery verifies prior artifacts.
+
+Every project's runs and the GUI use the same Manager checkout, so edits there
+while a run waits change its engine identity. A checkout's identity lists each
+uncommitted path with its digest (`changes`, up to 500 paths). When only paths
+that no run imports or executes differ (`identity.used_by_runs` false:
+`docs/`, `Python/tests/`, `tmp/`, `.github/`, `.claude/`, Markdown and reST),
+the resume continues without review and records the transition with
+`unused_changes` and no review identity. A different commit, API version or
+edit to any other path still needs the reviewed pair. Identities without
+`changes` compare strictly. Make Manager changes in a separate worktree and
+fast-forward the shared checkout once the suite passes; a fast-forward is a new
+commit, which waiting runs review.
 Retained phase records remain unchanged. Recovery invalidates successful
 nonexternal consumers and cleanup transitively over `dependencies` and
 `waits_for` when a prerequisite will run again. An unscoped whole-workflow cleanup

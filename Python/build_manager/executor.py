@@ -185,7 +185,7 @@ def launch_phase_process(phase, environment, launch=None):
 
 def open_run_report(plan, output, *, engine, resume, engine_review, preset=None):
     """The run report to continue (resume) or a fresh one, plus any reviewed engine migration."""
-    from .identity import engine_review_identity
+    from .identity import engine_change, engine_review_identity
     if resume:
         from .history import read_report
         from .run_retirement import require_resumable
@@ -205,7 +205,12 @@ def open_run_report(plan, output, *, engine, resume, engine_review, preset=None)
     if not resume:
         plan.save(output/'plan.json')
     migration = None
-    if resume and report.get('engine') is not None and report['engine'] != engine:
+    change = engine_change(report.get('engine'), engine) if resume else None
+    if change is not None and not change['review'] and engine_review is None:
+        # Only documentation, tests or scratch changed in the Manager checkout: nothing the run executes.
+        migration = dict(previous=report['engine'], current=engine, identity=None, reviewed_at=timestamp(),
+                         unused_changes=change['unused'])
+    elif change is not None and change['review']:
         digest = engine_review_identity(report['engine'], engine)
         if engine_review != digest:
             raise ValueError('Manager/dependency identity changed; inspect review and supply its engine review identity, or start a new run.')

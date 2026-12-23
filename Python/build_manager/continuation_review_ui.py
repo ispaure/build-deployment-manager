@@ -51,12 +51,8 @@ class VerifyContinuationTask(QRunnable):
             steps = tuple(row['id'] for row in report['phases'] if row['status'] == 'awaiting_review')
             approvals = tuple(approve(plan, step, report, cancelled=self.cancelled.is_set) for step in steps)
             check_cancelled(self.cancelled.is_set)
-            from .identity import capture_engine_source_identity, engine_review_identity
-            current = capture_engine_source_identity()
-            change = None
-            if report.get('engine') is not None and report['engine'] != current:
-                change = dict(previous=report['engine'], current=current,
-                              identity=engine_review_identity(report['engine'], current))
+            from .identity import capture_engine_source_identity, engine_review
+            change = engine_review(report.get('engine'), capture_engine_source_identity())
             value = VerifiedContinuation(self.path, plan, report, steps, approvals, change)
             self.results.put((self.revision, value, None))
         except Exception as error:

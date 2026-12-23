@@ -382,12 +382,8 @@ def _review_run(output, cancelled):
             needed.update(transitive_dependency_ids(plan, phase.id))
     artifacts = [dict(step=row['id'], artifacts=row.get('artifacts', []))
                  for row in report['phases'] if row['id'] in needed]
-    from .identity import capture_engine_source_identity, engine_review_identity
-    engine = capture_engine_source_identity()
-    change = None
-    if report.get('engine') is not None and report['engine'] != engine:
-        change = dict(previous=report['engine'], current=engine,
-                      identity=engine_review_identity(report['engine'], engine))
+    from .identity import capture_engine_source_identity, engine_review
+    change = engine_review(report.get('engine'), capture_engine_source_identity())
     return dict(**plan_info(plan), status=report['status'], approvals=steps,
                 prerequisites=artifacts, engine_change=change,
                 unresolved_steps=[row['id'] for row in report['phases'] if row['status']=='unknown'])

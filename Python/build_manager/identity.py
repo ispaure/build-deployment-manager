@@ -9,6 +9,29 @@ import subprocess
 API_VERSION = 1
 
 
+MAX_CHANGES = 500
+# Paths a run never imports or executes: documentation, the Manager's own tests and scratch.
+UNUSED_PREFIXES = ('docs/', 'tests/', 'Python/tests/', 'tmp/', '.github/', '.claude/')
+UNUSED_SUFFIXES = ('.md', '.rst')
+
+
+def _file_digest(path):
+    if path.is_symlink():
+        return 'link:' + str(path.readlink())
+    if not path.is_file():
+        return 'absent' if not path.exists() else 'directory'
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def used_by_runs(path):
+    """Whether an uncommitted path could change what a run executes; anything unrecognised could."""
+    return not (path.startswith(UNUSED_PREFIXES) or path.endswith(UNUSED_SUFFIXES))
+
+
 def checkout_identity(root):
     root = Path(root)
     def git(*args):
@@ -27,7 +50,14 @@ def checkout_identity(root):
                 with path.open('rb') as stream:  # Chunked: untracked files can be large.
                     for chunk in iter(lambda: stream.read(1 << 20), b''):
                         digest.update(chunk)
-        return dict(commit=commit, dirty=bool(status), fingerprint=digest.hexdigest())
+        names = {raw for raw in git('diff', '--name-only', '-z', 'HEAD').split(b'\0') if raw}
+        names.update(raw for raw in git('ls-files', '-o', '--exclude-standard', '-z').split(b'\0') if raw)
+        identity = dict(commit=commit, dirty=bool(status), fingerprint=digest.hexdigest())
+        if names and len(names) <= MAX_CHANGES:
+            # Per-file digests let a resume tell edits to docs or tests from edits to code it runs.
+            identity['changes'] = {raw.decode('utf-8', errors='surrogateescape'): _file_digest(root / raw.decode(
+                'utf-8', errors='surrogateescape')) for raw in sorted(names)}
+        return identity
     except (OSError, subprocess.SubprocessError):
         return dict(commit=None, dirty=None, fingerprint=None, installed=True)
 
@@ -74,6 +104,44 @@ def capture_engine_source_identity():
     root = Path(__file__).resolve().parents[2]
     return dict(api=API_VERSION, manager=checkout_identity(root),
                 commonUtils=checkout_identity(Path(commonUtils.__file__).resolve().parent))
+
+
+def engine_change(previous, current):
+    """How the engine differs since a run started: None (same), unused edits only, or a change to review.
+
+    The commit, the API version and every uncommitted edit to code a run executes need a review.
+    Edits only to documentation, tests or scratch (``used_by_runs`` false) are recorded but let a
+    run continue: an identity without per-file ``changes`` (older runs, or too many edits)
+    compares strictly.
+    """
+    if previous is None or previous == current:
+        return None
+    unused = []
+    if previous.get('api') != current.get('api'):
+        return dict(review=True)
+    for name in ('manager', 'commonUtils'):
+        before, after = previous.get(name) or {}, current.get(name) or {}
+        if before == after:
+            continue
+        if before.get('commit') != after.get('commit') or 'changes' not in before and before.get('dirty') \
+                or 'changes' not in after and after.get('dirty'):
+            return dict(review=True)
+        old, new = before.get('changes', {}), after.get('changes', {})
+        changed = sorted(path for path in set(old) | set(new) if old.get(path) != new.get(path))
+        if not changed or any(used_by_runs(path) for path in changed):
+            return dict(review=True)
+        unused.extend(f'{name}: {path}' for path in changed)
+    if set(previous) - {'api', 'manager', 'commonUtils'} or set(current) - {'api', 'manager', 'commonUtils'}:
+        return dict(review=True)
+    return dict(review=False, unused=unused)
+
+
+def engine_review(previous, current):
+    """The engine change a resume must review, or None when it can continue as is."""
+    change = engine_change(previous, current)
+    if change is None or not change['review']:
+        return None
+    return dict(previous=previous, current=current, identity=engine_review_identity(previous, current))
 
 
 def engine_review_identity(previous, current):
