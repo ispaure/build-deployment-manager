@@ -97,6 +97,12 @@ def read_project_descriptor(root):
     if 'work_classes' in data:
         from .scheduler import validate_patterns
         validate_patterns(data['work_classes'])
+    if 'recipes_api' in data:
+        from .recipes_api import recipes
+        build_recipes = recipes()
+        if not build_recipes.compatible(data['recipes_api']):
+            raise ValueError(f'This project needs Manager build helpers {data["recipes_api"]}; this Manager has '
+                             f'{build_recipes.API_VERSION}. Update the Manager checkout or the project.')
     from .apple_signing import spec as apple_signing
     apple_signing(data)
     if 'commands' in data:

@@ -445,6 +445,62 @@ or a nested `build-manager slot`, reuses that slot, so nesting never deadlocks. 
 [`resources/scheduler.json`](../user/configuration-files.md#limit-heavy-work-across-projects).
 Waiting for a slot does not spend the step's timeout.
 
+### Shared build helpers
+
+Project build scripts can import reusable helpers from the Manager's
+`Python/build_recipes` package. It uses only the standard library and imports
+neither `build_manager` nor `commonUtils`, so a project's interpreter and
+dependencies stay its own. Building a project needs a Manager checkout beside
+it at `../build-deployment-manager`.
+
+Copy this bootstrap into the project, for example as
+`scripts/manager_helpers.py`, and call `load()` before using a helper:
+
+```python
+"""Find the Manager's build helpers: the running Manager's, else the checkout beside this project."""
+import os
+from pathlib import Path
+import sys
+
+MINIMUM = '1.0'  # The helper API this project was written against.
+
+
+def load():
+    home = os.environ.get('BUILD_MANAGER_HOME', '').strip()
+    if not home:
+        checkout = next((folder for folder in Path(__file__).resolve().parents
+                         if (folder / 'build-project.json').is_file()), None)
+        if checkout is None:
+            raise SystemExit('Run this from inside the project checkout, or set BUILD_MANAGER_HOME.')
+        home = checkout.parent / 'build-deployment-manager'
+    source = Path(home) / 'Python'
+    if not (source / 'build_recipes' / '__init__.py').is_file():
+        raise SystemExit(f'The Manager build helpers are missing at {source}. Clone '
+                         'build-deployment-manager beside this checkout, or set BUILD_MANAGER_HOME.')
+    if str(source) not in sys.path:
+        sys.path.append(str(source))  # Last, so the project's own packages still win.
+    import build_recipes
+    build_recipes.require(MINIMUM)
+    return build_recipes
+```
+
+Inside a run, every step gets `BUILD_MANAGER_HOME`, the running Manager's
+checkout. That matters for captured workspaces: their source sits under
+`tmp/build-manager/runs/prepared-*/source`, so the folder beside it isn't the
+Manager. Outside a run, the bootstrap finds the checkout beside the project's.
+
+`build_recipes.API_VERSION` is `MAJOR.MINOR`. A minor release only adds
+helpers, and a major one may change or remove them. A project states the
+version it was written against in two places, and each fails early with a
+clear message:
+
+- `MINIMUM` in the bootstrap, checked when a script loads the helpers.
+- `"recipes_api": "1.0"` in `build-project.json`, checked whenever the Manager
+  reads the descriptor: at registration, `check-project` and every plan.
+
+Helpers stay project-neutral: they're named and documented by what they do,
+never by a project or game that uses them.
+
 ### Concurrent operations
 
 Each run of a command project prepares its own workspace, so runs of one project
