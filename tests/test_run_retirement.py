@@ -76,6 +76,27 @@ class RunRetirementTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             retire_run(self.runs, '../workspace', confirmed=True)
 
+    def test_a_running_run_whose_controller_is_gone_settles_as_interrupted(self):
+        from build_manager.cancellation import LOCK
+        from build_manager.locking import operation_lock_path
+        self.report.update(status='running', holds=[])
+        self.report['phases'] = [dict(id='upload', status='running')]
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'retire it as interrupted'):
+            retire_run(self.runs, 'old', confirmed=True)
+        for lock in (self.output / LOCK, operation_lock_path(self.workspace)):
+            lock.touch()
+            with workspace_lock(lock), self.assertRaisesRegex(ValueError, 'still holds this run'):
+                retire_run(self.runs, 'old', confirmed=True, interrupted=True)
+        self.assertEqual(load_run(self.output / 'result.json')[1]['status'], 'running')
+        result = retire_run(self.runs, 'old', confirmed=True, interrupted=True)
+        self.assertTrue(result['retired'])
+        _, report = load_run(self.output / 'result.json')
+        self.assertEqual(report['status'], 'unknown')
+        self.assertEqual(report['phases'][0]['status'], 'interrupted')
+        self.assertEqual(report['interruption']['recorded_status'], 'running')
+        self.assertTrue(report['retirement'])
+
     def test_interrupted_retirement_can_finish_without_enabling_continuation(self):
         with patch('build_manager.run_retirement.release_workflow_hold', side_effect=OSError('fixture disk error')):
             with self.assertRaises(OSError):

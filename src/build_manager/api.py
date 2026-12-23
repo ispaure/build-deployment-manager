@@ -158,10 +158,13 @@ class ManagerAPI:
         return request_cancellation(output, expected_identity=expected_identity,
             confirmed=confirmed, expected_attempt=expected_attempt)
 
-    def retire_run(self, run_name, *, project=None, confirmed=False):
-        """Retire one retained run and release its holds; requires ``confirmed=True``."""
+    def retire_run(self, run_name, *, project=None, confirmed=False, interrupted=False):
+        """Retire one retained run and release its holds; requires ``confirmed=True``.
+
+        ``interrupted`` also settles a run still recorded as running whose controller is gone.
+        """
         from .run_retirement import retire_project_run
-        return retire_project_run(self._project(project), run_name, confirmed=confirmed)
+        return retire_project_run(self._project(project), run_name, confirmed=confirmed, interrupted=interrupted)
 
     def storage_maintenance(self, plan, *, output=None):
         """Invoke the declared policy of a trusted registration whose current adapter made this plan."""

@@ -158,6 +158,12 @@ A run paused for approval or already finished has nothing to cancel: to close
 one you will not continue, retire it with `storage --retire-workflow` (see
 below) or **Clean up this run…** in History.
 
+A run whose controller died, for example when the disk filled, can stay recorded
+as running with nothing left to cancel. Retire it with `--interrupted`. This
+checks that no process holds the run's supervisor, cancel or workspace locks. It
+then records its unfinished phases as `interrupted` and the run as `unknown`,
+because a step that stopped mid-way may have had effects nobody recorded.
+
 ## Maintain a checkout and its results
 
 | Task | Command |
@@ -165,6 +171,8 @@ below) or **Clean up this run…** in History.
 | Read adapter-owned storage | `storage --project PROJECT` |
 | Remove exact reviewed outputs | `storage --project PROJECT --delete 'GROUP=NAME' --confirm` |
 | Retire a superseded run and release its holds | `storage --project PROJECT --retire-workflow NAME_OR_PATH --confirm` |
+| Settle and retire a run whose controller is gone | `storage --project PROJECT --retire-workflow NAME_OR_PATH --interrupted --confirm` |
+| Preview what retention removes now, or apply it | `storage --project PROJECT --retention`, then `--retention --apply --confirm` |
 | Write fresh runs to checkout-local `tmp/build-manager/runs/` | `set-results-layout PROJECT tmp` |
 | Restore the descriptor result location | `set-results-layout PROJECT descriptor` |
 | Edit the tracked app version through a supporting adapter | `set-version VERSION --project PROJECT` |

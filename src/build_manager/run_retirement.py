@@ -15,6 +15,32 @@ class RetiredRunError(ValueError):
     pass
 
 
+def _settle_interrupted(run_directory, plan, report):
+    """Record a run whose controller died as interrupted, once nothing can still act for it."""
+    from contextlib import ExitStack
+    from .cancellation import LOCK
+    from .locking import WorkspaceBusy, operation_lock_path
+    locks = [run_directory / LOCK, operation_lock_path(Path(plan.workspace))]
+    with ExitStack() as held:
+        for lock in locks:
+            if linked(lock):
+                raise ValueError('Retirement refuses linked run locks.')
+            if lock.is_file():
+                try:
+                    held.enter_context(workspace_lock(lock))
+                except WorkspaceBusy:
+                    raise ValueError('A process still holds this run; stop it before retiring the run.') from None
+        at = datetime.now(timezone.utc).isoformat()
+        for row in report.get('phases', []):
+            if isinstance(row, dict) and row.get('status') in {'queued', 'running'}:
+                row['status'] = 'interrupted'
+        report = dict(report, status='unknown', interruption=dict(
+            at=at, recorded_status=report['status'],
+            reason='Its controller was gone and no process held the run; settled at retirement.'))
+        save_json(run_directory / 'result.json', report)
+    return report
+
+
 def require_resumable(report):
     if report.get('retirement'):
         raise RetiredRunError('This workflow was retired; inspect its evidence or prepare a new run.')
@@ -25,7 +51,7 @@ def list_held_or_retired_runs(runs_directory):
     return [row for row in rows if row.get('holds') or row.get('retired')]
 
 
-def retire_project_run(project, selection, *, confirmed=False):
+def retire_project_run(project, selection, *, confirmed=False, interrupted=False):
     from .test_storage import check_storage_registration, run_directories
     if not confirmed:
         raise ValueError('Review the workflow and confirm retirement first.')
@@ -48,14 +74,20 @@ def retire_project_run(project, selection, *, confirmed=False):
         if len(matches) != 1:
             raise ValueError('Run name is missing or ambiguous; choose an exact path from project history.')
         path = matches[0]
-    return retire_run(path.parent, path.name, confirmed=True)
+    return retire_run(path.parent, path.name, confirmed=True, interrupted=interrupted)
 
 
-def retire_run(runs_directory, run_name, *, confirmed=False):
+def retire_run(runs_directory, run_name, *, confirmed=False, interrupted=False):
     """Retain logs, receipts and unknown outcomes; prohibit further continuation.
 
     The retirement record precedes hold release so a crash can be retried safely.
     Only this run's owner key is removed, leaving other workflow holds intact.
+
+    A run still recorded as queued or running is refused, unless ``interrupted`` settles one
+    whose controller is gone: retirement already holds its supervisor lock, and its cancel
+    control and workspace operation locks must be free too, so no process can still be
+    acting for it. Its unfinished phases become ``interrupted`` and the run ``unknown``,
+    because a step that stopped mid-way may have had effects nobody recorded.
     """
     if not confirmed:
         raise ValueError('Review the workflow and confirm retirement first.')
@@ -73,7 +105,10 @@ def retire_run(runs_directory, run_name, *, confirmed=False):
             raise ValueError('Run ownership changed; refresh history before retiring it.')
         plan, report = load_run(run_directory / 'result.json')
         if report['status'] in {'queued', 'running'}:
-            raise ValueError('Stop or recover the recorded active workflow before retiring it.')
+            if not interrupted:
+                raise ValueError('Stop or recover the recorded active workflow before retiring it. If its controller '
+                                 'is gone, with no process left, retire it as interrupted.')
+            report = _settle_interrupted(run_directory, plan, report)
         allowed = {str(run_directory), str(Path(plan.workspace))}
         allowed.update(str(Path(value).parent) for phase in plan.phases for value in phase.artifacts)
         allowed.update(str(Path(value).with_suffix('')) for value in plan.resource_locks)

@@ -495,6 +495,8 @@ def _run_need(workspace, runs):
     for run, report in runs.get(workspace, ()):
         if report is None:
             return f'Saved run {run.name} uses this workspace but cannot be read.'
+        if report.get('retirement') and not report.get('holds'):
+            continue  # Retired: it can never continue, and its record and copied artifacts stay.
         if report['status'] in _OPEN_STATUSES or report.get('holds'):
             return f'Saved run {run.name} still needs this workspace.'
     return ''

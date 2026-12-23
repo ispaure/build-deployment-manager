@@ -287,6 +287,16 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertEqual(sweep.call_count, 1)
         self.assertEqual(list(self.bridge.results_directory.glob('prepared-*')), [])
 
+    def test_a_retired_run_without_holds_no_longer_keeps_its_workspace(self):
+        workspace = Path(self.temp.name).resolve() / 'prepared-retired'
+        run = Path(self.temp.name).resolve() / 'run'
+        runs = {workspace: [(run, dict(status='unknown', holds=[], retirement=dict(at='now')))]}
+        self.assertEqual(command_storage._run_need(workspace, runs), '')
+        runs[workspace][0][1]['holds'] = [str(workspace)]
+        self.assertIn('still needs', command_storage._run_need(workspace, runs))
+        runs[workspace] = [(run, dict(status='unknown', holds=[]))]
+        self.assertIn('still needs', command_storage._run_need(workspace, runs))
+
     def test_packages_in_subfolders_still_let_completed_runs_compact(self):
         step = self.data['commands']['operations']['Build'][0]
         step['artifacts'] = ['development/product.ipa', 'report.json']

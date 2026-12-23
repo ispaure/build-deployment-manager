@@ -289,6 +289,8 @@ def parser_for_cli():
                          help='Exact group and direct output name from storage inventory; repeat for each output')
     storage.add_argument('--confirm', action='store_true', help='Confirm reviewed generated-output deletion')
     storage.add_argument('--retire-workflow', metavar='NAME_OR_PATH', help='Retire a saved workflow by unique name or exact history path; retain its evidence')
+    storage.add_argument('--interrupted', action='store_true',
+                         help='With --retire-workflow: settle a run still recorded as running whose controller is gone')
     storage.add_argument('--retention', action='store_true',
                          help='Preview what command-storage retention would remove now and why; with --apply --confirm, apply it')
     storage.add_argument('--apply', action='store_true', help='With --retention: remove what the preview lists')
@@ -454,6 +456,8 @@ def execute(args, api):
     if command == 'storage':
         if args.apply and not args.retention:
             raise ArgumentError('--apply goes with --retention.')
+        if args.interrupted and not args.retire_workflow:
+            raise ArgumentError('--interrupted goes with --retire-workflow.')
         if args.retention:
             if args.delete or args.retire_workflow:
                 raise ArgumentError('Preview retention separately from deleting outputs or retiring workflows.')
@@ -461,7 +465,8 @@ def execute(args, api):
         if args.retire_workflow:
             if args.delete:
                 raise ArgumentError('Retire workflows separately from deleting outputs.')
-            return api.retire_run(args.retire_workflow, project=args.project, confirmed=args.confirm)
+            return api.retire_run(args.retire_workflow, project=args.project, confirmed=args.confirm,
+                                  interrupted=args.interrupted)
         if not args.delete:
             if args.confirm:
                 raise ArgumentError('Choose exact storage outputs with --delete before confirming.')
