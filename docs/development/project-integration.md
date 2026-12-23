@@ -534,12 +534,16 @@ def load():
                          'build-deployment-manager beside this checkout, or set BUILD_MANAGER_HOME.')
     # A project with its own commonUtils keeps it; otherwise the Manager uses its pinned one.
     own = importlib.util.find_spec('commonUtils') is not None
-    os.environ.setdefault('BUILD_MANAGER_DEPENDENCIES', 'project' if own else 'manager')
+    # Only this import reads the choice; commands this script starts must not inherit it.
+    previous = os.environ.get('BUILD_MANAGER_DEPENDENCIES')
+    os.environ['BUILD_MANAGER_DEPENDENCIES'] = previous or ('project' if own else 'manager')
     sys.path.insert(0, str(source))
     try:
         from build_manager import buildkit
     finally:
         sys.path.remove(str(source))  # The package is loaded; the project's own imports stay its own.
+        if previous is None:
+            os.environ.pop('BUILD_MANAGER_DEPENDENCIES', None)
     buildkit.require(MINIMUM)
     return buildkit
 ```

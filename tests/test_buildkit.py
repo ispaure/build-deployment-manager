@@ -16,9 +16,10 @@ SCRIPT = '''import manager_helpers, sys
 kit = manager_helpers.load()
 import commonUtils
 from pathlib import Path
+import os
 beside = str(Path(__file__).resolve().parents[2])  # The folder holding the project and the Manager it found.
 print(kit.API_VERSION, kit.home(), any(p.startswith(beside) and 'deployment-manager' in p for p in sys.path),
-      commonUtils.__file__)
+      commonUtils.__file__, os.environ.get('BUILD_MANAGER_DEPENDENCIES', 'unset'))
 '''
 
 
@@ -47,8 +48,10 @@ class BuildkitTests(unittest.TestCase):
         (self.temp / 'build-deployment-manager').symlink_to(ROOT)
         found = self.run_script()
         self.assertEqual(found.returncode, 0, found.stderr)
-        version, home, on_path, common = found.stdout.split()
+        version, home, on_path, common, dependencies = found.stdout.split()
         self.assertEqual((version, Path(home), on_path), ('1.0', ROOT, 'False'))
+        # Commands the script starts, such as $BUILD_MANAGER_CLI, never inherit the import's choice.
+        self.assertEqual(dependencies, 'unset')
         # A project with no commonUtils of its own gets the Manager's pinned one.
         self.assertTrue(Path(common).is_relative_to(ROOT / 'vendor' / 'commonUtils'), common)
 
@@ -60,6 +63,10 @@ class BuildkitTests(unittest.TestCase):
         found = self.run_script(PYTHONPATH=str(self.project / 'vendor'))
         self.assertEqual(found.returncode, 0, found.stderr)
         self.assertEqual(Path(found.stdout.split()[3]), own / '__init__.py')
+        self.assertEqual(found.stdout.split()[4], 'unset')
+        # A choice the caller made stays.
+        chosen = self.run_script(PYTHONPATH=str(self.project / 'vendor'), BUILD_MANAGER_DEPENDENCIES='project')
+        self.assertEqual(chosen.stdout.split()[4], 'project', chosen.stderr)
 
     def test_a_manager_checkout_in_the_older_python_folder_layout_still_loads(self):
         legacy = self.temp / 'build-deployment-manager'

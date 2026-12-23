@@ -270,7 +270,7 @@ def host_state(directory=None, *, load=None, pressure=memory_pressure, clock=Non
     return dict(mode=mode, load_per_core=per_core, pressure=level)
 
 
-def ticket(directory=None, *, project='', priority=None, work_limits=None):
+def ticket(directory=None, *, project='', priority=None, work_limits=None, label=''):
     """A place in the host-wide line for the work classes (see work_queue).
 
     ``work_limits`` are the project's own lower limits per class; a slot job a step starts
@@ -290,7 +290,7 @@ def ticket(directory=None, *, project='', priority=None, work_limits=None):
                   project=project or os.environ.get(PROJECT_ENVIRONMENT, ''),
                   priority=priority or os.environ.get(PRIORITY_ENVIRONMENT) or 'normal',
                   applies=lambda name: name.startswith(ELASTIC),
-                  limits={resource(name): value for name, value in work_limits.items()})
+                  limits={resource(name): value for name, value in work_limits.items()}, label=label)
 
 
 def limits(directory=None, **sampling):
@@ -422,7 +422,8 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
             message(f'Waiting for a {name} slot: {detail}.')
     try:
         with slots.acquire(requirements, capacities, cancelled=Event(), timeout=wait, event=queued,
-                           limits=limits(directory), ticket=ticket(directory, project=project, priority=priority)):
+                           limits=limits(directory), ticket=ticket(directory, project=project, priority=priority,
+                                                                    label=' '.join(command)[:120] or 'held slot')):
             if hold:
                 output = stdout or sys.stdout
                 output.write(json.dumps(dict(work_class=name, capacity=capacity, held=True)) + '\n')

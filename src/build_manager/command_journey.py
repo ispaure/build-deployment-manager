@@ -257,15 +257,29 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
             destinations[name] = evidence
         identity['run_overrides'] = overrides
         from .command_project import cache_slot
-        result = Plan(descriptor['name'], 'Build and deliver', identity, tuple(phases), str(workspace), backend='Local',
-                      effect='upload' if any(p.effect == 'upload' for p in phases) else 'deploy', max_workers=4,
-                      **cache_slot(descriptor, list(built)))
+        from types import SimpleNamespace
+        route_project = SimpleNamespace(descriptor=descriptor, root=root)
         checks = {}
-        if testing:
-            from types import SimpleNamespace
+        if not phases:
+            # No destination left (all excluded): the project's tests alone, as validation.
+            if not testing:
+                raise ValueError('Choose a destination or the project tests.')
+            from .test_route import gate_phases
+            planned = set()
+            gated, gates, _ = gate_phases(route_project, workspace, cancelled)
+            if not gated:
+                raise ValueError('The test route declares no suites to validate.')
+            result = Plan(descriptor['name'], 'Validate', identity, gated, str(workspace), backend='Local',
+                          effect='test', max_workers=4)
+        else:
+            result = Plan(descriptor['name'], 'Build and deliver', identity, tuple(phases), str(workspace), backend='Local',
+                          effect='upload' if any(p.effect == 'upload' for p in phases) else 'deploy', max_workers=4,
+                          **cache_slot(descriptor, list(built)))
+        if testing and phases:
             from .test_route import with_gates
             planned = {phase.id for phase in result.phases}
-            result, gates = with_gates(SimpleNamespace(descriptor=descriptor, root=root), result, cancelled)
+            result, gates = with_gates(route_project, result, cancelled)
+        if testing:
             # The route's worker limit still applies beside the deliveries' own parallelism.
             lane = 'test-route:' + project_id
             result = replace(result, source=dict(result.source, test_gates=gates),

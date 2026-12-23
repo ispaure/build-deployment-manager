@@ -119,6 +119,17 @@ class CommandJourneyTests(unittest.TestCase):
         self.assertIn('firebase-cli', phases['upload-firebase'].dependencies)
         self.assertEqual(plan.capacities, {'test-route:org.example.route-commands': 1})
 
+    def test_validation_without_destinations_runs_the_project_tests_alone(self):
+        # A delivery preset with every destination excluded becomes this plan.
+        self.descriptor()
+        plan = self.bridge().make_journey('validate', ['host'], [])
+        validate_plan(plan)
+        self.assertEqual((plan.operation, plan.effect, plan.journey['destinations']), ('Validate', 'test', {}))
+        self.assertEqual(plan.journey['platforms']['host'], ['labels.smoke', 'labels', 'manager-checks'])
+        self.assertFalse(any(phase.effect in ('build', 'deploy', 'upload') for phase in plan.phases))
+        with self.assertRaisesRegex(ValueError, 'Choose|platform|destination'):
+            self.bridge().make_journey('validate', [], [])
+
     def test_testflight_project_setting_names_both_recipients_in_the_plan(self):
         data = self.descriptor()
         data['settings'] = dict(SETTINGS, **{'testflight.internal_group': 'Internal QA'})

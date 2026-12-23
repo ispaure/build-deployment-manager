@@ -234,7 +234,12 @@ build-manager queue
 
 This shows the host's load state (`quiet`, `normal` or `busy`) and, for each
 work class, its capacity, how many jobs it admits now, which projects hold its
-slots and who's waiting, with their priorities and wait times. It also lists
+slots and who's waiting. Each waiting job shows its project, step (or slot
+command), priority, how long it has waited and why: `2 running, 2 allowed now`
+when the class is full, fewer allowed than its capacity while the host is busy,
+`2 ahead in line`, or `MyProject allows 1 at once` for a project's own limit. A job is in line from its first wait, so its age counts
+for aging from then, and a job only its project's limit holds back never keeps
+another project waiting. It also lists
 booted simulators with why each is kept, or `due:` when the next reaper pass
 will shut it down. Looking changes nothing; `--no-devices` leaves the
 simulators out. A slot held by a run on a Manager from before the waiting line

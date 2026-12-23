@@ -362,15 +362,15 @@ def test_plan(project, operation, target, backend, values, cancelled=lambda: Fal
         raise
 
 
-def with_gates(project, plan, cancelled=lambda: False):
-    """Put the route group's phases ahead of an adapter or command plan.
+def gate_phases(project, workspace, cancelled=lambda: False):
+    """``(checks, evidence, folder)``: the route group's test phases for a plan in ``workspace``,
+    and the folder made for them under it.
 
-    Every root step (no dependencies, not cleanup) depends on all gate phases.
     Command projects test the same snapshot the build captured, unless the route
     declares its own source; bridge projects get a separate test capture.
     """
     descriptor, route = project.descriptor, route_of(project.descriptor)
-    workspace = Path(plan.workspace)
+    workspace = Path(workspace)
     if not workspace.is_absolute() or not workspace.is_dir():
         raise ValueError('Test gates need the plan\'s local workspace directory.')
     directory = workspace / ('test-route-' + uuid4().hex)
@@ -387,6 +387,23 @@ def with_gates(project, plan, cancelled=lambda: False):
                                 include_ignored=route.get('include_ignored', False)
                                 or (descriptor.get('commands') or {}).get('include_ignored', False))
         checks = phases(descriptor, project.root, snapshot, directory / 'reports', cancelled=cancelled)
+        evidence = dict(group=route['group'], route_sha256=_digest(route),
+                        source='build snapshot' if captured is None else 'separate working-tree capture')
+        if captured is not None:
+            evidence['files_sha256'] = _digest(captured)
+        return tuple(checks), evidence, directory
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+
+
+def with_gates(project, plan, cancelled=lambda: False):
+    """Put the route group's phases ahead of an adapter or command plan.
+
+    Every root step (no dependencies, not cleanup) depends on all gate phases.
+    """
+    checks, evidence, directory = gate_phases(project, plan.workspace, cancelled)
+    try:
         names = {phase.id for phase in checks}
         clashes = sorted(names & {phase.id for phase in plan.phases})
         if clashes:
@@ -402,12 +419,7 @@ def with_gates(project, plan, cancelled=lambda: False):
             changes['journey'] = dict(plan.journey, platforms={
                 target: [*suites, *(step for step in steps if step not in suites)]
                 for target, steps in plan.journey['platforms'].items()})
-        gated_plan = replace(plan, **changes)
-        evidence = dict(group=route['group'], route_sha256=_digest(route),
-                        source='build snapshot' if captured is None else 'separate working-tree capture')
-        if captured is not None:
-            evidence['files_sha256'] = _digest(captured)
-        return gated_plan, evidence
+        return replace(plan, **changes), evidence
     except BaseException:
         shutil.rmtree(directory, ignore_errors=True)
         raise

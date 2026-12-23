@@ -379,7 +379,7 @@ class Executor:
                 # Queueing for shared slots is not running: phase.timeout starts at launch.
                 queued_at = time.monotonic()
                 place = ticket(resources.directory, project=self.project, priority=self.priority,
-                               work_limits=self.work_limits)
+                               work_limits=self.work_limits, label=phase.id)
                 with resources.acquire(requirements, capacities, cancelled=self.cancelled, limits=limits(resources.directory),
                         ticket=place,
                         timeout=None, event=lambda value:self.event(dict(value, phase=phase.id)), cleanup=phase.always,

@@ -56,6 +56,38 @@ class WorkQueueTests(unittest.TestCase):
         rules = dict(aging_minutes=60)
         self.assertEqual(self.ticket(project='new', rules=rules).ahead(NAME, KEY, 1, []), 0)
 
+    def test_a_job_joins_the_line_at_its_first_wait_and_the_queue_says_why(self):
+        clock = [NOW]
+        waiting = work_queue.Ticket(self.directory, project='mine', clock=lambda: clock[0], label='build-device',
+                                    applies=lambda name: True)
+        waiting.file(NAME, '2 running, 1 allowed now')
+        clock[0] += 600
+        waiting.file(NAME, '1 ahead in line')
+        line = list(waiting._line(NAME).glob('*.json'))
+        self.assertEqual(len(line), 1)
+        from build_manager.profiles import load_profile
+        saved = load_profile(line[0])
+        # Its age counts from the first wait, whatever held it back since.
+        self.assertEqual((saved['filed'], saved['reason'], saved['label']), (NOW, '1 ahead in line', 'build-device'))
+        with mock.patch.object(work_queue, 'time', mock.Mock(time=lambda: NOW + 900)):
+            with mock.patch('build_manager.scheduler.CLASSES', ('compile',)):
+                with mock.patch('build_manager.resources.HostResourceSlots', lambda directory: mock.Mock(directory=self.directory)):
+                    rows = work_queue.waiting(self.directory)
+        self.assertEqual([(row['project'], row['reason'], row['step'], row['waited_seconds']) for row in rows],
+                         [('mine', '1 ahead in line', 'build-device', 900)])
+        waiting.close()
+        self.assertEqual(list(waiting._line(NAME).glob('*.json')), [])
+
+    def test_a_job_only_its_own_projects_limit_holds_is_never_ahead_of_others(self):
+        capped = self.ticket(project='capped', priority='high')
+        capped.file(NAME, 'capped allows 1 at once', held_back=True)
+        other = self.ticket(project='other')
+        self.assertEqual(other.ahead(NAME, KEY, 1, []), 0)
+        other.close()
+        # Once its limit no longer holds it, it takes its place by rank again.
+        self.assertEqual(capped.ahead(NAME, KEY, 1, []), 0)
+        self.assertEqual(self.ticket(project='late').ahead(NAME, KEY, 1, []), 1)
+
     def test_a_project_already_holding_slots_yields_to_one_that_holds_none(self):
         self.hold(0, 'busy')
         self.file('busy', minutes_ago=5)

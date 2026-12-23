@@ -26,7 +26,9 @@ PRIORITIES = {'low': -1, 'normal': 0, 'high': 1}
 PRIORITY_ENVIRONMENT = 'BUILD_MANAGER_PRIORITY'
 LIMITS_ENVIRONMENT = 'BUILD_MANAGER_WORK_LIMITS'
 DEFAULTS = dict(aging_minutes=10, fair_share=True)
-TICKET_FIELDS = {'project', 'priority', 'filed', 'pid'}
+# reason: why the job waits now; held_back: only its project's own limit holds it, so it is
+# never ahead of anyone; label: the step or command, for build-manager queue.
+TICKET_FIELDS = {'project', 'priority', 'filed', 'pid', 'reason', 'held_back', 'label'}
 HOLDER_FIELDS = {'project', 'pid'}
 
 
@@ -72,8 +74,9 @@ class Ticket:
     """One job's place in line for the work classes it waits on."""
 
     def __init__(self, directory, *, project='', priority='normal', rules=None, clock=time.time,
-                 applies=lambda name: True, limits=None):
+                 applies=lambda name: True, limits=None, label=''):
         self.directory = Path(directory)
+        self.label = str(label)[:120]
         self.project = project or 'ad-hoc'
         self.priority = priority_name(priority)
         self.rules = {**DEFAULTS, **(rules or {})}
@@ -83,6 +86,8 @@ class Ticket:
         self.limits = dict(limits or {})
         self.id = uuid4().hex
         self.filed = {}       # name -> ticket path
+        self.noted = {}       # name -> the reason last written
+        self.since = {}       # name -> when this job joined that line
         self.holding = []     # holder record paths
 
     def _line(self, name):
@@ -114,21 +119,37 @@ class Ticket:
             return f'{self.project} allows {limit} at once'
         return ''
 
-    def ahead(self, name, key, room, busy):
-        """How many live tickets rank before this one beyond the ``room`` slots free now; 0 admits."""
+    def file(self, name, reason='', *, held_back=False):
+        """Join the line for ``name`` from the first wait, and note why this job waits now.
+
+        The job's age counts from here, whatever held it back first.
+        """
+        if name in self.filed and self.noted.get(name) == (reason, held_back):
+            return
         line = self._line(name)
-        if name not in self.filed:
-            line.mkdir(parents=True, exist_ok=True)
-            path = line / (self.id + '.json')
-            save_profile(path, dict(project=self.project, priority=self.priority, filed=self.clock(),
-                                    pid=os.getpid()), allowed=TICKET_FIELDS)
-            self.filed[name] = path
+        line.mkdir(parents=True, exist_ok=True)
+        path = line / (self.id + '.json')
+        filed = self.since.setdefault(name, self.clock())
+        save_profile(path, dict(project=self.project, priority=self.priority, filed=filed, pid=os.getpid(),
+                                reason=reason, held_back=held_back, label=self.label), allowed=TICKET_FIELDS)
+        self.filed[name] = path
+        self.noted[name] = (reason, held_back)
+
+    def ahead(self, name, key, room, busy):
+        """How many live tickets rank before this one beyond the ``room`` slots free now; 0 admits.
+
+        A ticket only its own project's limit holds back is passed over: it cannot take the slot.
+        """
+        line = self._line(name)
+        self.file(name, self.noted.get(name, ('', False))[0])
         held = self._held(key, busy)
         tickets = []
         for path in line.glob('*.json'):
             ticket = load_profile(path) or {}
             if not ticket.get('pid') or not alive(ticket['pid']):
                 path.unlink(missing_ok=True)  # Its job is gone.
+                continue
+            if ticket.get('held_back') and path.stem != self.id:
                 continue
             tickets.append(dict(ticket, id=path.stem))
         tickets.sort(key=lambda ticket: self.rank(ticket, held))
@@ -138,6 +159,8 @@ class Ticket:
     def admitted(self, name, key, slots):
         """Leave the line for ``name`` and record this job as the holder of ``slots``."""
         path = self.filed.pop(name, None)
+        self.noted.pop(name, None)
+        self.since.pop(name, None)
         if path:
             path.unlink(missing_ok=True)
         for slot in slots:
@@ -150,13 +173,16 @@ class Ticket:
         for path in self.filed.values():
             path.unlink(missing_ok=True)
         self.filed.clear()
+        self.noted.clear()
+        self.since.clear()
         for holder in self.holding:
             holder.unlink(missing_ok=True)
         self.holding.clear()
 
 
 def waiting(directory=None):
-    """Every live ticket, best-ranked first per class: [{class, project, priority, waited_seconds}]."""
+    """Every live ticket, longest-waiting first per class: [{class, project, priority, waited_seconds,
+    reason, step}]; reason says what holds it back now."""
     from .resources import HostResourceSlots
     from .scheduler import CLASSES, resource
     folder = HostResourceSlots(directory).directory
@@ -169,5 +195,6 @@ def waiting(directory=None):
             if ticket.get('pid') and alive(ticket['pid']):
                 rows.append({'class': work_class, 'project': ticket.get('project'),
                              'priority': ticket.get('priority'), 'pid': ticket['pid'],
-                             'waited_seconds': round(now - ticket.get('filed', now))})
+                             'waited_seconds': round(now - ticket.get('filed', now)),
+                             'reason': ticket.get('reason') or '', 'step': ticket.get('label') or ''})
     return sorted(rows, key=lambda row: (row['class'], -row['waited_seconds']))

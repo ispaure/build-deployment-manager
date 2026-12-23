@@ -100,15 +100,19 @@ class HostResourceSlots:
                             capped=ticket.capped(name,key,busy_slots) if lined else ''
                             if capped:
                                 for _,probe in free[:amount]:probe.close()
+                                ticket.file(name,capped,held_back=True)
                                 raise RuntimeError(f'Waiting for resource: {name} ({capped})')
                             room=min(len(free),limit-busy)
                             if room<amount:
                                 for _,probe in free[:amount]:probe.close()
-                                raise RuntimeError(f'Waiting for resource: {name} ({busy} running, '
-                                                   f'{limit} allowed now)')
+                                why=f'{busy} running, {limit} allowed now'
+                                if lined:
+                                    ticket.file(name,why)
+                                raise RuntimeError(f'Waiting for resource: {name} ({why})')
                             ahead=ticket.ahead(name,key,room//amount,busy_slots) if lined else 0
                             if ahead:
                                 for _,probe in free[:amount]:probe.close()
+                                ticket.file(name,f'{ahead} ahead in line')
                                 raise RuntimeError(f'Waiting for resource: {name} ({ahead} ahead in line)')
                             for _,probe in free[:amount]:held.enter_context(probe)
                             if lined:
