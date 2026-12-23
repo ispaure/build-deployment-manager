@@ -50,7 +50,10 @@ needed. Dependencies must remain isolated to the captured project workspace.
 
 The catalog derives `host` / `Local` capabilities and operation names. Do not
 maintain a second capability list. Commands are argument arrays, never shell
-strings. Each step has an ID and explicit `test`, `build` or `inspect` effect.
+strings. Each step has an ID and explicit `test`, `build`, `inspect` or `maintain`
+effect. Use `maintain` for a step that updates the project's own checkout files,
+such as regenerating game files or a cache; review and History show it as
+**Update local files**.
 Optional fields are `cwd` (relative to captured source), `dependencies`,
 `environment`, `timeout`, `artifacts` and `artifact_types`. Artifact paths are
 relative to the generated artifacts directory; `junit` reports provide test cases.
@@ -352,6 +355,44 @@ those `started_identities`, and maintenance accepts the run under any of them.
 For receipts written before that list existed, maintenance accepts the plan
 only if undoing those rewrites gives a plan whose SHA-256 equals the recorded
 identity.
+
+### Command project caches
+
+A cache that operations build inside the checkout itself, outside the prepared
+workspace, such as an engine's import cache under `tmp/build`, is invisible to
+storage review unless the project declares it. Add a top-level `command_caches`
+object to `build-project.json`:
+
+```json
+{
+  "command_caches": {
+    "paths": ["tmp/build/Library", "tmp/build/toolchains/*"],
+    "keep": ["tmp/build/toolchains/current-*"],
+    "operations": ["Build", "Update Game Files", "Clean"]
+  }
+}
+```
+
+- `paths` are checkout-relative. Only the last component may use `*` or `?`,
+  and each match is one entry, removed whole. Paths may not overlap captured
+  source, the results folder or `.git`.
+- `keep` patterns name entries that stay, such as the toolchain in use. An entry
+  that a pattern matches, or that could contain a match, is listed but protected.
+- **Clean up caches…**, **Bulk clean up** and `build-manager storage --delete
+  'Project caches=NAME' --confirm` list and remove the other entries. This
+  works with or without `command_storage`.
+
+### Concurrent operations
+
+Each run of a command project prepares its own workspace, so runs of one project
+are not serialized by default. Runs of different operations can overlap, and
+only resources a step declares make them wait. Operations listed in
+`command_caches.operations` hold the project's cache slot
+(`project-caches:<project_id>`) for the whole run. A second such run waits,
+up to its longest step timeout, until the first ends. Cache removal from
+storage review is refused while the slot is held, so a cleanup never deletes a
+cache that a build is using. List every operation that reads or writes the
+caches, including the project's own Clean operation.
 
 ## Small adapter facade
 

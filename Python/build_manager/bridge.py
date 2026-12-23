@@ -44,8 +44,10 @@ class ProjectBridge:
         projects use declared adapter_actions, else plan, settings, save_settings and verification.
         """
         if 'commands' in self.descriptor:
-            if action in {'storage_inventory', 'delete_storage', 'run_storage_maintenance'}:
+            if action == 'run_storage_maintenance':
                 return 'command_storage' in self.descriptor
+            if action in {'storage_inventory', 'delete_storage'}:
+                return 'command_storage' in self.descriptor or 'command_caches' in self.descriptor
             journey = {'journey_plan'} if 'journey' in self.descriptor else set()
             return action in {'plan', 'settings', 'save_settings', 'run_defaults', 'run_choices', *journey}
         declared = self.descriptor.get('adapter_actions')
@@ -185,16 +187,31 @@ class ProjectBridge:
             if action in {'storage_inventory', 'delete_storage', 'run_storage_maintenance'} and self.supports_action(action):
                 if row.get('results_layout') != self.row.get('results_layout'):
                     raise ValueError('Project results layout changed. Reopen the project.')
-                from . import command_storage
-                directory = checked_writer(self.root, self.results_directory)
+                from . import command_caches, command_storage
+                scratch = 'command_storage' in descriptor
+                directory = checked_writer(self.root, self.results_directory) if scratch else None
                 if action == 'storage_inventory':
-                    rows = command_storage.inventory(self, directory, cancelled)
-                    for prefix, earlier in self.earlier_command_directories():
+                    rows = command_storage.inventory(self, directory, cancelled) if scratch else []
+                    for prefix, earlier in self.earlier_command_directories() if scratch else ():
                         rows += [dict(row, name=prefix + row['name'])
                                  for row in command_storage.inventory(self, earlier, cancelled)]
+                    if 'command_caches' in descriptor:
+                        rows += command_caches.inventory(self, cancelled)
                     return rows
                 if action == 'delete_storage':
-                    return self.delete_command_storage(directory, values.get('selections'), cancelled)
+                    selections = values.get('selections')
+                    if (isinstance(selections, dict) and command_caches.GROUP in selections
+                            and 'command_caches' in descriptor):
+                        selections = dict(selections)
+                        outcome = command_caches.delete(self, selections.pop(command_caches.GROUP), cancelled)
+                        if selections:
+                            more = self.delete_command_storage(directory, selections, cancelled)
+                            outcome = dict(removed=outcome['removed'] + more['removed'],
+                                           skipped=outcome['skipped'] + more['skipped'])
+                        return outcome
+                    if not scratch:
+                        raise ValueError('Select exact Project caches entries from the project inventory.')
+                    return self.delete_command_storage(directory, selections, cancelled)
                 return command_storage.maintain(self, directory, values.get('run'), cancelled)
             from .command_project import call
             return call(self.root, descriptor, action, values, cancelled, output_root=self.results_directory,

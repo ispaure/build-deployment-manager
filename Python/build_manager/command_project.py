@@ -12,6 +12,8 @@ from uuid import uuid4
 from .models import Phase, Plan
 
 MANAGER_SOURCE = Path(__file__).resolve().parents[1]
+# maintain: a step that updates the project's own checkout files (generated game files, caches).
+LOCAL_EFFECTS = {'test', 'build', 'inspect', 'maintain'}
 
 
 def relative(value):
@@ -47,8 +49,9 @@ def normalize(descriptor):
             allowed = {'id', 'argv', 'effect', 'dependencies', 'timeout', 'artifacts', 'artifact_types', 'cwd', 'environment'}
             if not isinstance(row, dict) or set(row) - allowed:
                 raise ValueError('Unsupported command step field.')
-            if not isinstance(row.get('effect'), str) or row.get('effect') not in {'test', 'build', 'inspect'}:
-                raise ValueError('Command projects support explicit test/build/inspect effects; delivery needs an adapter.')
+            if not isinstance(row.get('effect'), str) or row.get('effect') not in LOCAL_EFFECTS:
+                raise ValueError('Command projects support explicit test/build/inspect/maintain effects; '
+                                 'delivery needs an adapter.')
             if not isinstance(row.get('argv'), list):
                 raise ValueError('Commands use argument arrays, never shell strings.')
             environment = row.get('environment', {})
@@ -74,6 +77,9 @@ def normalize(descriptor):
     if 'command_storage' in descriptor:
         from .command_storage import validate_policy
         validate_policy(descriptor['command_storage'], operations)
+    if 'command_caches' in descriptor:
+        from .command_caches import validate as validate_caches
+        validate_caches(descriptor)
     from .credentials import reject_secrets
     reject_secrets(spec)
     from .command_settings import entries
@@ -200,6 +206,25 @@ def command_phases(root, descriptor, operation, snapshot, artifact_directory, en
     return phases
 
 
+def plan_effect(phases):
+    """build when any step builds, maintain when any updates local files, else test."""
+    effects = {phase.effect for phase in phases}
+    return 'build' if 'build' in effects else 'maintain' if 'maintain' in effects else 'test'
+
+
+def cache_slot(descriptor, operations):
+    """Plan resources for a run of operations that write the project's declared caches.
+
+    The whole run holds the project's cache slot, so cache writers take turns and storage
+    review cannot remove the caches under them.
+    """
+    writers = (descriptor.get('command_caches') or {}).get('operations', [])
+    if not set(operations) & set(writers):
+        return {}
+    from .command_caches import resource
+    return dict(resources={resource(descriptor): 1}, capacities={resource(descriptor): 1})
+
+
 def settings_identity(identity, settings):
     if settings:
         identity['settings_sha256'] = hashlib.sha256(next(iter(settings.values())).encode()).hexdigest()
@@ -233,7 +258,8 @@ def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=
         if names:
             identity['undefined_names'] = names[operation]
         return Plan(descriptor['name'], operation, identity,
-            tuple(phases), str(workspace), backend='Local', effect='build' if any(p.effect == 'build' for p in phases) else 'test')
+            tuple(phases), str(workspace), backend='Local', effect=plan_effect(phases),
+            **cache_slot(descriptor, [operation]))
     except BaseException:
         shutil.rmtree(workspace)
         raise

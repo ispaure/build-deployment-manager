@@ -1422,7 +1422,7 @@ class ManagerPanel(QWidget):
         upload_label = ('uploads requiring review' if all(phase.approval_required for phase in plan_view.phases
             if (phase.effect if phase.effect != 'inherit' else plan_view.effect) == 'upload') else 'uploads')
         work = ' · '.join(f'{counts[effect]} {label}' for effect, label in
-            (('test', 'check steps'), ('inspect', 'inspection steps'), ('build', 'build steps'),
+            (('test', 'check steps'), ('inspect', 'inspection steps'), ('build', 'build steps'), ('maintain', 'local maintenance steps'),
              ('upload', upload_label), ('deploy', 'device deliveries'), ('publish', 'publication steps'), ('dispatch','GitHub test launches'))
             if counts.get(effect))
         self.review_summary.setText(f'Project: {plan_view.project}\nSource: {source}\nPlatforms: {platforms}\nRuns on: {plan_view.backend}\n\n'

@@ -256,8 +256,10 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
                 evidence['steps'].append(upload.id)
             destinations[name] = evidence
         identity['run_overrides'] = overrides
+        from .command_project import cache_slot
         result = Plan(descriptor['name'], 'Build and deliver', identity, tuple(phases), str(workspace), backend='Local',
-                      effect='upload' if any(p.effect == 'upload' for p in phases) else 'deploy', max_workers=4)
+                      effect='upload' if any(p.effect == 'upload' for p in phases) else 'deploy', max_workers=4,
+                      **cache_slot(descriptor, list(built)))
         checks = {}
         if testing:
             from types import SimpleNamespace
@@ -267,7 +269,7 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
             # The route's worker limit still applies beside the deliveries' own parallelism.
             lane = 'test-route:' + project_id
             result = replace(result, source=dict(result.source, test_gates=gates),
-                             capacities={lane: descriptor['test_route'].get('max_workers', 1)},
+                             capacities=dict(result.capacities, **{lane: descriptor['test_route'].get('max_workers', 1)}),
                              phases=tuple(phase if phase.id in planned else
                                           replace(phase, resources=dict(phase.resources, **{lane: 1}))
                                           for phase in result.phases))

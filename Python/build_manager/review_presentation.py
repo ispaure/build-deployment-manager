@@ -135,7 +135,7 @@ def phase_effect(phase, plan):
 def phase_category(phase, plan):
     effect = phase_effect(phase, plan)
     section = getattr(phase, 'section', '')
-    if effect == 'build' or (effect in {'test', 'inspect'} and phase.kind in {'build', 'package'}):
+    if effect in {'build', 'maintain'} or (effect in {'test', 'inspect'} and phase.kind in {'build', 'package'}):
         return 'build'
     if effect in {'upload', 'deploy', 'publish'}:
         return 'delivery'

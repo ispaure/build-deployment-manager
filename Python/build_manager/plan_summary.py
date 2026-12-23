@@ -49,7 +49,7 @@ def summary_rows(plan, fields=()):
         deferred.update(more)
     groups = {}
     later = []
-    labels = {'test': 'Run checks', 'inspect': 'Inspect files', 'build': 'Prepare files',
+    labels = {'test': 'Run checks', 'inspect': 'Inspect files', 'build': 'Prepare files', 'maintain': 'Update local files',
               'upload': 'Upload', 'deploy': 'Deliver', 'publish': 'Publish', 'dispatch': 'Launch GitHub checks'}
     destinations = getattr(plan, 'journey', {}).get('destinations', {})
     values = plan.source.get('effective_settings', {}).get('values', {})

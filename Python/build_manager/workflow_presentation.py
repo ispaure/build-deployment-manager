@@ -82,7 +82,7 @@ def effect_label(phase, plan):
         return 'Upload · authorized by Start'
     if effect in {'publish', 'dispatch'} and not getattr(phase, 'approval_required', True):
         return ('Publish' if effect == 'publish' else 'Launch checks') + ' · authorized by Start'
-    return {'test': 'Run checks', 'inspect': 'Inspect files', 'build': 'Build / package',
+    return {'test': 'Run checks', 'inspect': 'Inspect files', 'build': 'Build / package', 'maintain': 'Update local files',
             'upload': 'Upload · approval required', 'deploy': 'Deliver · approval required',
             'publish': 'Publish · approval required', 'dispatch': 'Launch checks · approval required'}[effect]
 
@@ -94,7 +94,7 @@ def stage_label(phase, plan):
         return 'Cleanup'
     if getattr(phase, 'section', '') == 'source':
         return 'Source'
-    return {'inspect': 'Inspection', 'test': 'Checks', 'build': 'Build / package',
+    return {'inspect': 'Inspection', 'test': 'Checks', 'build': 'Build / package', 'maintain': 'Maintenance',
             'upload': 'Delivery / publication', 'deploy': 'Delivery / publication',
             'publish': 'Delivery / publication', 'dispatch': 'Checks'}.get(effect, 'Checks')
 
