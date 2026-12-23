@@ -39,10 +39,11 @@ def wrapper_text():
 def status(path=None):
     """Whether ``build-manager`` on PATH runs this Manager, with the fix when it does not."""
     found = shutil.which('build-manager', path=path)
-    row = dict(path=found or '', source=str(SOURCE), ready=False)
+    row = dict(path=found or '', found=bool(found), source=str(SOURCE), ready=False)
     fix = 'build-manager tooling --install-cli --confirm'
     if not found:
-        return dict(row, message='No build-manager on PATH. Install a wrapper with ' + fix + '.')
+        return dict(row, message='No build-manager on PATH; use the full path to the Manager\'s venv command, '
+                                 'or install a wrapper with ' + fix + '.')
     try:
         ran = subprocess.run([found, 'where'], capture_output=True, text=True, timeout=30,
                              stdin=subprocess.DEVNULL)

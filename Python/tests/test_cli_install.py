@@ -67,6 +67,17 @@ class CliInstallTests(unittest.TestCase):
         self.assertIn('runs another Manager, /elsewhere/Python', row['message'])
         self.assertIn('No build-manager on PATH', cli_install.status(str(self.temp / 'empty'))['message'])
 
+    def test_shared_tooling_flags_a_broken_command_but_not_an_absent_one(self):
+        from build_manager import host_tools
+        broken = self.script('broken', 'echo "No module named build_manager" >&2; exit 1')
+        with mock.patch.dict(os.environ, PATH=str(self.temp / 'empty')):
+            report = host_tools.status()
+        self.assertFalse(report['path_cli']['found'])
+        self.assertNotIn('build-manager', report['message'])
+        with mock.patch.dict(os.environ, PATH=str(broken.parent)):
+            report = host_tools.status()
+        self.assertIn('does not run', report['message'])
+
 
 if __name__ == '__main__':
     unittest.main()

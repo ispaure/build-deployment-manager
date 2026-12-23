@@ -13,7 +13,7 @@ wrapper the Manager wrote. The result says whether PATH finds it, or which
 earlier entry wins instead. `build-manager where` prints the Manager source and
 interpreter a command runs, and `tooling --shared` reports under `path_cli`
 when the `build-manager` on PATH runs another or a broken install, such as an
-editable `pip install` of a deleted folder. Remove that install with
+editable `pip install` of a deleted folder; having none on PATH is not flagged. Remove that install with
 `pip uninstall -y build-deployment-manager` using its own interpreter.
 
 ## Discover the checkout and its work
