@@ -97,6 +97,20 @@ def report_failure(severity, title, message, error=None):
                          filter_text(''.join(traceback.format_exception(error)).rstrip()))
 
 
+def warn_undefined_names(plan):
+    """Name the plan's undefined-name warnings on stderr before work starts."""
+    from .review_presentation import undefined_names_warning
+    try:
+        if not hasattr(plan, 'source'):
+            from .models import Plan
+            plan = Plan.load(Path(plan))
+        names = plan.source.get('undefined_names')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+    if names:
+        cli_logger().log_debug(Severity.WARNING, 'plan', undefined_names_warning(names))
+
+
 @contextmanager
 def cancellation():
     cancelled = Event()
@@ -385,6 +399,7 @@ def execute(args, api):
                 options['suite'] = args.suite
             prepared = api.prepare_plan(args.operation, args.target, args.backend, project=args.project,
                                         pattern=args.pattern, **options)
+            warn_undefined_names(prepared)
             if args.authorize_deliveries:
                 prepared = authorize_deliveries(prepared)
         elif command == 'run' and args.output is None:
@@ -461,6 +476,7 @@ def execute(args, api):
                 prepared = authorize_deliveries(prepared)
         elif command == 'run' and args.output is None:
             args.output = default_run_output(api, args.plan, args.project)
+        warn_undefined_names(prepared if command == 'start' else args.output / 'plan.json' if command == 'resume' else args.plan)
         lock = Lock()
         def event(value):
             with lock:

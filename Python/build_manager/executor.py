@@ -134,9 +134,11 @@ def phase_environment(phase):
     can ask it for services, such as ``simulator lease``, without importing it.
     ``BUILD_MANAGER_VM_HOME`` names the checkout that owns the dedicated test VMs.
     """
+    from .identity import REVISION_ENVIRONMENT
     from .test_workers import ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED
+    # A nested run names only its own plan's revision.
     environment = {key: value for key, value in os.environ.items()
-                   if key not in {ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED}}
+                   if key not in {ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED, *REVISION_ENVIRONMENT.values()}}
     cli = manager_cli()
     if cli:
         environment[MANAGER_CLI_ENVIRONMENT] = cli
@@ -314,7 +316,10 @@ class Executor:
             try:
                 record_launch('not_started')
                 from dataclasses import replace
+                from .identity import revision_environment
                 from .workflows import transitive_dependency_ids
+                # Captures have no .git: name the plan's revision for build stamps.
+                phase = replace(phase, environment={**revision_environment(plan.source), **phase.environment})
                 if phase.effect in EXTERNAL:
                     artifacts=[artifact for name in transitive_dependency_ids(plan,phase.id) for artifact in rows[name].get('artifacts',[])]
                     phase=replace(phase,environment=dict(phase.environment,

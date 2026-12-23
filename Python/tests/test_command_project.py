@@ -48,6 +48,40 @@ class CommandProjectTests(unittest.TestCase):
         self.assertEqual(bridge.settings_view(), {})
         self.assertEqual(probe_adapter(self.registry)['stage'], 'adapter_loaded')
 
+    def test_operations_name_the_commit_their_source_was_captured_from(self):
+        path = self.create()
+        (self.root / 'input.txt').write_text('tracked')
+        data = json.loads(path.read_text())
+        data['commands']['source'] = ['input.txt']
+        row = data['commands']['operations']['Check'][0]
+        row['argv'] = [sys.executable, '-c', "import json, os; from pathlib import Path; "
+                       "Path(r'{output}/revision.json').write_text(json.dumps({k: v for k, v in os.environ.items() "
+                       "if k.startswith('BUILD_MANAGER_SOURCE_')}))"]
+        row['artifacts'] = ['revision.json']
+        path.write_text(json.dumps(data))
+        git = lambda *args: subprocess.run(['git', '-C', str(self.root), *args], check=True,
+                                           capture_output=True, text=True).stdout.strip()
+        git('init', '-q')
+        git('add', '.')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'first')
+        git('tag', 'v1.0')
+        commit = git('rev-parse', 'HEAD')
+        bridge = self.bridge()
+        clean = bridge.make_plan('Check', 'host', 'Local')
+        self.assertEqual((clean.source['commit'], clean.source['dirty'], clean.source['describe']),
+                         (commit, False, 'v1.0'))
+        (self.root / 'input.txt').write_text('edited')
+        edited = bridge.make_plan('Check', 'host', 'Local')
+        # A build started later, after the checkout moved on, still names its capture.
+        (self.root / 'input.txt').write_text('tracked')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'second', '--allow-empty')
+        for plan, describe, dirty in ((clean, 'v1.0', '0'), (edited, 'v1.0-dirty', '1')):
+            result = Executor().run(plan, self.root / ('run-' + describe))
+            self.assertEqual(result['status'], 'passed', result)
+            self.assertEqual(json.loads(Path(plan.phases[0].artifacts[0]).read_text()), {
+                'BUILD_MANAGER_SOURCE_COMMIT': commit, 'BUILD_MANAGER_SOURCE_DIRTY': dirty,
+                'BUILD_MANAGER_SOURCE_DESCRIBE': describe})
+
     def test_steps_can_name_the_manager_interpreter_and_source(self):
         path = self.create()
         data = json.loads(path.read_text())
@@ -177,6 +211,53 @@ class CommandProjectTests(unittest.TestCase):
         data = json.loads(path.read_text()); data['commands']['operations']['Check'][0]['argv'] = ['definitely-no-such-command-bdm']
         path.write_text(json.dumps(data))
         self.assertFalse(readiness(self.root)['ready'])
+
+    def test_an_optional_operation_missing_its_executable_leaves_the_project_ready(self):
+        path = self.create()
+        data = json.loads(path.read_text())
+        check = data['commands']['operations']['Check'][0]
+        gone = str(self.root / 'tmp/runtime/bin/python')
+        data['commands']['operations'].update({
+            name: [dict(check, id=name.lower().replace(' ', '-'), argv=[gone, '-c', 'pass'])]
+            for name in ('Research One', 'Research Two')})
+        path.write_text(json.dumps(data))
+        ready = readiness(self.root)
+        self.assertEqual((ready['stage'], ready['ready']), ('partially_configured', True))
+        self.assertEqual(ready['missing'], [gone])
+        self.assertEqual(ready['message'].count(gone), 1)
+        self.assertEqual(ready['unavailable'], ['Research One', 'Research Two'])
+        self.assertEqual(ready['operations']['Check'], dict(ready=True, missing=[]))
+        self.bridge()
+        result = probe_adapter(self.registry)
+        self.assertEqual((result['status'], result['unavailable']), ('passed', ['Research One', 'Research Two']))
+        # Every operation unavailable, or one the journey builds with, is not ready.
+        check['argv'] = [gone]
+        path.write_text(json.dumps(data))
+        self.assertEqual((readiness(self.root)['stage'], readiness(self.root)['ready']), ('prerequisites_missing', False))
+        check['argv'] = [sys.executable, '-c', 'pass']
+        data['journey'] = dict(destinations=dict(phone=dict(provider='ios-device', build='Research One', artifact='a.zip')))
+        ready = readiness(self.root, data)
+        self.assertFalse(ready['ready'])
+        self.assertIn('The journey needs Research One', ready['message'])
+
+    def test_the_operation_picker_flags_operations_that_cannot_run(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QComboBox
+        from build_manager.configuration_ui import mark_unavailable_operations
+        QApplication.instance() or QApplication([])
+        path = self.create()
+        data = json.loads(path.read_text())
+        data['commands']['operations']['Research'] = [dict(data['commands']['operations']['Check'][0], id='research',
+                                                           argv=['definitely-no-such-command-bdm'])]
+        path.write_text(json.dumps(data))
+        bridge = self.bridge()
+        combo = QComboBox()
+        combo.addItems(['Check', 'Research'])
+        mark_unavailable_operations(combo, bridge)
+        self.assertIsNone(combo.itemData(0, Qt.ItemDataRole.ToolTipRole))
+        self.assertIn('missing definitely-no-such-command-bdm', combo.itemData(1, Qt.ItemDataRole.ToolTipRole))
 
     def test_gui_and_preset_request_options_are_accepted_without_silent_narrowing(self):
         from build_manager.preparation import WorkflowSelection, preparation_request

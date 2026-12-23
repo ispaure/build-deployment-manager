@@ -27,6 +27,25 @@ def scaffold(root, name, project_id, argv):
     return dict(path=str(path), status='created', next='Declare public source paths and review the command, then add this project.')
 
 
+def operation_readiness(root, descriptor):
+    """Per command operation: whether each step's executable exists, and those missing.
+
+    Executables inside the captured source or output are checked when preparing.
+    """
+    root = Path(root).resolve()
+    result = {}
+    for name, rows in descriptor['commands']['operations'].items():
+        missing = []
+        for row in rows:
+            exe = row['argv'][0].replace('{project}', str(root))
+            if '{source}' in exe or '{output}' in exe:
+                continue
+            if not shutil.which(exe) and exe not in missing:
+                missing.append(exe)
+        result[name] = dict(ready=not missing, missing=missing)
+    return result
+
+
 def readiness(root, descriptor=None):
     """Static facts only. An existing interpreter is not an adapter import check."""
     root = Path(root).resolve()
@@ -38,17 +57,24 @@ def readiness(root, descriptor=None):
             inventory(root, descriptor['commands']['source'])
         except (OSError, ValueError) as error:
             return dict(stage='prerequisites_missing', ready=False, missing=[], message=str(error))
-        missing = []
-        for rows in descriptor['commands']['operations'].values():
-            for row in rows:
-                exe = row['argv'][0].replace('{project}', str(root))
-                if '{source}' in exe or '{output}' in exe:
-                    continue  # Captured executable validated when preparing the operation.
-                if not shutil.which(exe):
-                    missing.append(exe)
-        return dict(stage='configured' if not missing else 'prerequisites_missing',
-                    ready=not missing, missing=sorted(set(missing)),
-                    message='Commands configured; SDKs and operation readiness are checked when preparing/running work.' if not missing else 'Command executables missing: ' + ', '.join(missing))
+        operations = operation_readiness(root, descriptor)
+        unavailable = sorted(name for name, row in operations.items() if not row['ready'])
+        missing = sorted({exe for row in operations.values() for exe in row['missing']})
+        # The integrated journey's builds must work; any other operation is optional.
+        required = sorted({row['build'] for row in descriptor.get('journey', {}).get('destinations', {}).values()
+                           if isinstance(row, dict) and isinstance(row.get('build'), str)})
+        blocked = [name for name in required if name in unavailable]
+        ready = not blocked and len(unavailable) < len(operations)
+        if not missing:
+            stage, message = 'configured', 'Commands configured; SDKs and operation readiness are checked when preparing/running work.'
+        else:
+            stage = 'partially_configured' if ready else 'prerequisites_missing'
+            message = 'Command executables missing: ' + ', '.join(missing) + '. ' + (
+                'Only ' + ', '.join(unavailable) + ' need them; every other operation can run.' if ready else
+                'The journey needs ' + ', '.join(blocked) + ', which cannot run.' if blocked else
+                'No operation can run.')
+        return dict(stage=stage, ready=ready, missing=missing, operations=operations,
+                    unavailable=unavailable, message=message)
     interpreter = descriptor['interpreter']
     python = root / (interpreter[sys.platform] if isinstance(interpreter, dict) else interpreter)
     paths = [python] + ([root / descriptor['bridge']] if descriptor.get('bridge') else [])
@@ -100,9 +126,20 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=False):
                             checks.append(dict(choice, status='failed', error=str(error)))
         if not checks:
             checks.append(dict(status='failed', error='No operation/backend combinations are available on this host.'))
+    message = 'Settings protocol loaded. Only explicitly prepared combinations have been checked; native readiness is not certified.'
+    optional = {key: result[key] for key in ('operations', 'unavailable', 'missing') if result.get('unavailable')}
+    if optional:
+        message += ' ' + result['message']
+    if 'commands' in bridge.descriptor:
+        from .step_names import check_operations
+        names = check_operations(bridge.root, bridge.descriptor)
+        if names:
+            # A warning: the check passes, since a name may come from somewhere this cannot see.
+            optional['undefined_names'] = names
+            message += (' Warning: step scripts read undefined names, which fail when reached: '
+                        + '; '.join(f'{operation}: ' + ', '.join(rows) for operation, rows in names.items()))
     return dict(stage='adapter_loaded', status='failed' if any(c['status'] == 'failed' for c in checks) else 'passed',
-                settings_fields=len(rows), plans=checks, workloads_executed=False,
-                message='Settings protocol loaded. Only explicitly prepared combinations have been checked; native readiness is not certified.')
+                settings_fields=len(rows), plans=checks, workloads_executed=False, **optional, message=message)
 
 
 def check_adapter(registry, project=None, *, prepare=False):

@@ -32,6 +32,43 @@ def checkout_identity(root):
         return dict(commit=None, dirty=None, fingerprint=None, installed=True)
 
 
+def source_revision(root, names=()):
+    """The Git commit a capture came from, whether its paths differ from it, and a describe.
+
+    Captured sources carry no .git, and Git run inside one finds the live checkout around
+    it, so operations read these values instead (see revision_environment). Returns {}
+    outside a Git checkout.
+    """
+    def git(*args):
+        return subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True,
+                              timeout=30, check=True).stdout.strip()
+    try:
+        if git('rev-parse', '--show-toplevel') != str(Path(root).resolve()):
+            return {}
+        commit = git('rev-parse', 'HEAD')
+        dirty = bool(git('status', '--porcelain', '-z', '--', *(names or ['.'])))
+        describe = git('describe', '--tags', '--always', '--abbrev=12', commit)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return dict(commit=commit, dirty=dirty, describe=describe + ('-dirty' if dirty else ''))
+
+
+REVISION_ENVIRONMENT = dict(commit='BUILD_MANAGER_SOURCE_COMMIT', dirty='BUILD_MANAGER_SOURCE_DIRTY',
+                            describe='BUILD_MANAGER_SOURCE_DESCRIBE', release_tag='BUILD_MANAGER_RELEASE_TAG')
+
+
+def revision_environment(source):
+    """Operation variables naming the plan's captured revision; absent values are omitted."""
+    result = {}
+    for key, name in REVISION_ENVIRONMENT.items():
+        value = source.get(key)
+        if isinstance(value, bool):
+            result[name] = '1' if value else '0'
+        elif isinstance(value, str) and value:
+            result[name] = value
+    return result
+
+
 def capture_engine_source_identity():
     import commonUtils
     root = Path(__file__).resolve().parents[2]

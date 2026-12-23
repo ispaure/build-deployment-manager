@@ -131,6 +131,9 @@ use `build-manager cancel RUN --expect-identity PLAN_SHA256 --confirm` for an
 admitted run. Add `--expect-attempt NONCE` to bind the request to the inspected
 attempt. The response acknowledges the request. Poll `status` until cleanup
 finishes. If the run is still waiting for admission, interrupt its controller.
+A run paused for approval or already finished has nothing to cancel: to close
+one you will not continue, retire it with `storage --retire-workflow` (see
+below) or **Clean up this run…** in History.
 
 ## Maintain a checkout and its results
 
@@ -206,6 +209,18 @@ for `init-project`, descriptor syntax and the required public source inventory.
 settings or tooling preflight. Adding `--prepare` asks it to prepare every
 advertised combination. Preparation can create snapshots or prune eligible
 outputs. Workload execution and native acceptance are separate steps.
+For a command project it also checks each operation's executables. An operation
+whose executable is missing is listed in `unavailable`, with its executables in
+`missing` and each operation's state in `operations`, while the project stays
+ready. The project fails the check only when no operation can run, or when an
+operation its journey builds with cannot. The app flags those operations in the
+operation picker and on the project's setup card.
+It also reads the Python files each command step runs, and the project modules
+they import, for names nothing defines, such as a misspelled variable in a
+device-only branch. These come back in `undefined_names` as a warning, and the
+check still passes. A plan records the same warning in its `source`, shown in
+Review and on stderr before `plan`, `run` or `start` begins. Modules that star
+import, write `globals()` or define a module `__getattr__` are skipped.
 
 ## JSON and exit codes
 

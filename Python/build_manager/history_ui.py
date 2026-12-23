@@ -12,6 +12,7 @@ from .ui_components import search_shortcut
 
 
 SORT_KEY = Qt.ItemDataRole.UserRole + 3
+RETIRED = Qt.ItemDataRole.UserRole + 4
 
 
 class RunItem(QTreeWidgetItem):
@@ -83,8 +84,11 @@ class RunHistoryView(QWidget):
             except ValueError:
                 pass
             state = row['status']
+            # A retired run is closed: it no longer waits for anyone, whatever it stopped at.
+            outcome = (('Retired' if state == 'awaiting_review' else 'Retired · ' + labels.get(state, state))
+                       if row.get('retired') else labels.get(state, state))
             item = RunItem([started or PurePath(row['path']).parent.name, row.get('operation', ''),
-                ('Retired · ' if row.get('retired') else '') + labels.get(state, state), format_elapsed_time(row.get('seconds')),
+                outcome, format_elapsed_time(row.get('seconds')),
                 'View retained evidence' if row.get('retired') else actions.get(state, 'Inspect record'),
                 row.get('preset') or '—'])
             item.setData(0, Qt.ItemDataRole.UserRole + 2, row.get('preset') or '')
@@ -94,6 +98,7 @@ class RunHistoryView(QWidget):
             seconds = row.get('seconds')
             item.setData(3, SORT_KEY, float(seconds) if isinstance(seconds, (int, float)) else -1.0)
             item.setData(0, Qt.ItemDataRole.UserRole + 1, state)
+            item.setData(0, RETIRED, bool(row.get('retired')))
             item.setToolTip(0, row['path'])
             item.setToolTip(1, row.get('operation', ''))
             item.setToolTip(2, labels.get(state, state))
@@ -127,7 +132,8 @@ class RunHistoryView(QWidget):
             state = item.data(0, Qt.ItemDataRole.UserRole + 1)
             passed = state == 'passed'
             text = ' '.join(item.text(column) for column in range(item.columnCount())) + ' ' + item.toolTip(0)
-            attention = state in {'awaiting_review', 'unknown', 'failed', 'error', 'cancelled', 'interrupted', 'timeout', 'unreadable'}
+            attention = (not item.data(0, RETIRED) and
+                         state in {'awaiting_review', 'unknown', 'failed', 'error', 'cancelled', 'interrupted', 'timeout', 'unreadable'})
             matches_status = choice == 'all' or (passed if choice == 'completed' else attention)
             preset = self.preset_filter.currentData()
             matches_preset = preset is None or item.data(0, Qt.ItemDataRole.UserRole + 2) == preset

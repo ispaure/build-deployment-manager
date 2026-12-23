@@ -548,6 +548,8 @@ class ManagerPanel(QWidget):
             previous=self.configuration.operation.currentText()
             options = tuple(factory(self.configuration.platform.currentText()))
             self.configuration.operation.clear(); self.configuration.operation.addItems(options)
+            from .configuration_ui import mark_unavailable_operations
+            mark_unavailable_operations(self.configuration.operation, self.project)
             if previous:
                 if previous not in options:
                     self.configuration.operation.addItem(previous)

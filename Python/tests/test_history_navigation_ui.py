@@ -44,6 +44,16 @@ class HistoryNavigationTests(unittest.TestCase):
         self.view.search.setText('no such run')
         self.assertEqual(self.view.hint.text(), 'No matching runs')
 
+    def test_a_retired_paused_run_no_longer_needs_attention(self):
+        rows = self.rows + [dict(path='/retained/old-install/result.json', operation='Install', status='awaiting_review',
+                                 retired=True)]
+        self.view.set_rows(rows)
+        retired = self.view.tree.topLevelItem(len(rows) - 1)
+        self.assertEqual((retired.text(2), retired.text(4)), ('Retired', 'View retained evidence'))
+        self.view.filter.setCurrentIndex(1)
+        self.assertEqual(len(self.visible()), 4)
+        self.assertTrue(retired.isHidden())
+
     def test_ready_approval_and_success_have_distinct_states_and_actions(self):
         self.assertEqual(self.view.tree.topLevelItem(0).text(2), 'Needs approval')
         self.assertEqual(self.view.tree.topLevelItem(0).text(4), 'Review delivery')

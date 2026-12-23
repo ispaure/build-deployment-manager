@@ -60,6 +60,7 @@ through them.
 | `interpreter_probe` | Local interpreter prerequisite inspection. |
 | `local` | Compatibility import for interpreter probing. |
 | `command_project` | Declarative command projects from `build-project.json`. |
+| `step_names` | Finds undefined names in the Python files command steps run, with `symtable`, for warnings in `check-project` and plans. |
 | `command_settings` | Settings for command projects. |
 | `command_journey` | Delivery journeys for command projects. |
 | `command_storage` | Retention of command-project workspace scratch and stale unfinished workspaces. |

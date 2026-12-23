@@ -164,8 +164,14 @@ def prepare_workspace(root, descriptor, output_root, cancelled=lambda: False):
     snapshot.mkdir(parents=True)
     artifact_directory.mkdir()
     try:
+        from .identity import source_revision
+        names = descriptor['commands']['source']
+        before = source_revision(root, names)
         hashes = copy_snapshot(root, files, snapshot, cancelled)
-        identity = {'files_sha256': hashes, 'selection': 'captured working-tree',
+        revision = source_revision(root, names)
+        if before.get('commit') != revision.get('commit'):
+            raise ValueError('The checkout moved to another commit while its source was captured. Prepare again.')
+        identity = {'files_sha256': hashes, 'selection': 'captured working-tree', **revision,
             'commands_sha256': hashlib.sha256(json.dumps(descriptor['commands'], sort_keys=True).encode()).hexdigest()}
         return workspace, snapshot, artifact_directory, identity
     except BaseException:
@@ -221,6 +227,11 @@ def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=
         settings = settings_environment(descriptor, profile)
         phases = command_phases(root, descriptor, operation, snapshot, artifact_directory, settings)
         settings_identity(identity, settings)
+        # A warning, not a refusal: the names may come from somewhere this cannot see.
+        from .step_names import check_operations
+        names = check_operations(snapshot, dict(commands=dict(operations={operation: descriptor['commands']['operations'][operation]})))
+        if names:
+            identity['undefined_names'] = names[operation]
         return Plan(descriptor['name'], operation, identity,
             tuple(phases), str(workspace), backend='Local', effect='build' if any(p.effect == 'build' for p in phases) else 'test')
     except BaseException:

@@ -11,6 +11,23 @@ from .ui_components import SelectionSummary, ActionStrip, style_tabs, AdaptiveSp
 from .configuration_delivery_ui import DeliveryOptionsView, delivery_tab_label
 
 
+def mark_unavailable_operations(combo, project):
+    """Flag command operations whose executables are missing, without hiding them."""
+    descriptor, root = getattr(project, 'descriptor', None), getattr(project, 'root', None)
+    if not isinstance(descriptor, dict) or 'commands' not in descriptor or root is None:
+        return
+    from .onboarding import operation_readiness
+    try:
+        states = operation_readiness(root, descriptor)
+    except (OSError, KeyError, TypeError, ValueError):
+        return
+    for index in range(combo.count()):
+        row = states.get(combo.itemText(index))
+        if row and not row['ready']:
+            combo.setItemData(index, 'Cannot run on this Mac: missing ' + ', '.join(row['missing']),
+                              Qt.ItemDataRole.ToolTipRole)
+
+
 class ConfigurationSection(QWidget):
     def __init__(self, label, *, expanded=True):
         super().__init__()
@@ -293,6 +310,7 @@ class ConfigurationView(QWidget):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.operation, self.platform, self.backend, self.suite = (QComboBox() for _ in range(4))
         self.operation.addItems(project.operations)
+        mark_unavailable_operations(self.operation, project)
         self.platform.addItems(project.platforms)
         self.suite.setAccessibleName('Test suite')
         for label, control in [('Platform', self.platform), ('Operation', self.operation), ('Run on', self.backend)]:

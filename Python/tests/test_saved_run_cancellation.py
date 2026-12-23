@@ -118,7 +118,16 @@ class CancellationTests(unittest.TestCase):
                 self.request()
             report.update(engine=ENGINE, status='passed')
             save_json(self.output / 'result.json', report)
-            with self.assertRaisesRegex(ValueError, 'active cancellable'):
+            with self.assertRaisesRegex(ValueError, 'passed, not running'):
+                self.request()
+            # A run paused for approval says how to close it instead.
+            report.update(status='awaiting_review')
+            save_json(self.output / 'result.json', report)
+            with self.assertRaisesRegex(ValueError, 'paused for approval.*--retire-workflow ' + self.output.name):
+                self.request()
+            report.update(retirement=dict(at='2026-12-23T00:00:00+00:00', reason='Superseded'))
+            save_json(self.output / 'result.json', report)
+            with self.assertRaisesRegex(ValueError, 'already retired'):
                 self.request()
             self.assertEqual(list(self.output.glob('cancel-request-*.json')), [])
 

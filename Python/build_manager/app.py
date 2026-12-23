@@ -1047,7 +1047,8 @@ class ManagerWindow(QWidget):
                            else self.registry.resolve(view.project_key))
         from .onboarding import readiness
         ready = readiness(row['root'], descriptor)
-        if not ready['ready']:
+        if not ready['ready'] or ready.get('unavailable'):
+            # A partly ready project still runs; the card names what cannot.
             view.setup_card.show()
             view.setup_summary.setText(ready['message'])
             view.setup_action.setText('View setup instructions…')
@@ -1062,7 +1063,11 @@ class ManagerWindow(QWidget):
         python = interpreter_path(row['root'], descriptor)
         from .onboarding import readiness
         ready = readiness(row['root'], descriptor)
-        if not ready['ready']:
+        if ready['ready'] and ready.get('unavailable'):
+            QMessageBox.information(view.window(), 'Some operations cannot run',
+                f"Project: {descriptor['name']}\nFolder: {row['root']}\n\n" + ready['message']
+                + '\nInstall or restore those executables to run these operations; the others run as usual.')
+        elif not ready['ready']:
             QMessageBox.information(view.window(), 'Set up this project’s environment',
                 f"Project: {descriptor['name']}\nFolder: {row['root']}\nExpected Python: {python}\n\n"
                 + ready['message'] + '\nFollow this project’s installation guide to repair its environment and adapter. '

@@ -102,6 +102,8 @@ def review_data(plan, fields=(), capability=None, proposal=None, *, identity='')
             destination_summary += f'; +{len(destinations) - 3} more in captured choices'
     captured_summary = ('Source: ' + mode + ' · ' + str(source)[:16] + '\nRuns on: '
                         + choices[1][1].replace('\n', '; ') + '\n' + destination_summary)
+    if plan.source.get('undefined_names'):
+        captured_summary += '\n' + undefined_names_warning(plan.source['undefined_names'])
     _, later, shared = summary_rows(plan, fields)
     notes = {key: tuple(line for line in row['detail'].splitlines()
              if not line.startswith(('Upload', 'Deliver', 'Publish', 'Launch', 'Destination:',
@@ -303,3 +305,9 @@ def journey_overview(grouped, phases, categories, fallback_platforms, retained):
         unassigned=tuple(key for key in phases if key not in remaining_tasks),
         notes={key: value for key, value in grouped.notes.items() if key not in resolved_dependencies},
         backend=grouped.backend, card_details=card_details)
+
+
+def undefined_names_warning(names):
+    """One line warning that a step's Python reads names nothing defines."""
+    shown = '; '.join(names[:3]) + (f'; +{len(names) - 3} more' if len(names) > 3 else '')
+    return 'Warning: the step scripts read undefined names, which fail when reached: ' + shown

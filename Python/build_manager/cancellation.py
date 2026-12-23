@@ -124,6 +124,16 @@ def cancellable_attempt(output, identity, engine, cancelled):
     # Releasing its separate lock makes late requests fail, including after crash.
 
 
+def not_running_message(root, report):
+    """Why a stopped run cannot be cancelled, and how to close one that waits for approval."""
+    state = {'awaiting_review': 'paused for approval'}.get(report['status'], report['status'])
+    if report.get('retirement'):
+        return f'This run is {state} and already retired; nothing is left to cancel.'
+    return (f'This run is {state}, not running, so nothing is left to cancel. To close it, retire it: '
+            f'build-manager storage --project PROJECT --retire-workflow {Path(root).name} --confirm, '
+            'or "Clean up this run…" in History. Its evidence stays.')
+
+
 def request_cancellation(output, *, expected_identity, confirmed=False, expected_attempt=None):
     """Return requested, never finished. A resumed attempt requires a new request."""
     if confirmed is not True:
@@ -140,9 +150,10 @@ def request_cancellation(output, *, expected_identity, confirmed=False, expected
     checked_file(root / 'result.json')
     from .history import load_run
     plan, report = load_run(root / 'result.json')
-    if (plan.identity != expected_identity or digest(report.get('engine')) != value['engine']
-            or report['status'] not in {'running', 'queued'}):
+    if plan.identity != expected_identity or digest(report.get('engine')) != value['engine']:
         raise ValueError('Saved run/engine is not this active cancellable attempt; inspect status.')
+    if report['status'] not in {'running', 'queued'}:
+        raise ValueError(not_running_message(root, report))
     require_live(root)
     own_request = request_path(root, value['attempt'])
     checked_file(own_request, missing=True)

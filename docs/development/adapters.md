@@ -533,6 +533,18 @@ than fall back to Xcode's default simulators. Projects that run against a
 pinned Manager snapshot reach the running Manager this way too, because the
 snapshot can predate leases.
 
+Every phase also names the revision its plan captured, since a captured source
+has no `.git` and Git run inside it finds the live checkout around it. Stamp
+build information from these instead of `git describe` or `git rev-parse`:
+`BUILD_MANAGER_SOURCE_COMMIT` (the full commit), `BUILD_MANAGER_SOURCE_DIRTY`
+(`1` when the captured paths differ from that commit, else `0`),
+`BUILD_MANAGER_SOURCE_DESCRIBE` (`git describe --tags --always`, ending in
+`-dirty` when dirty) and `BUILD_MANAGER_RELEASE_TAG`. Each is set when the plan's
+`source` records `commit`, `dirty`, `describe` or `release_tag`: command projects
+record the first three from their checkout's `HEAD`, and adapters that capture
+another revision record it in their plan's `source`. A missing variable means
+the plan did not record that value, never the live checkout's.
+
 Every phase also gets `BUILD_MANAGER_VM_HOME`, the running Manager's checkout.
 Its `VM/` folder holds the ownership receipts of the dedicated Linux and Windows
 test machines. A pinned snapshot has no `VM/` of its own, so `build_manager.vm`
