@@ -147,6 +147,7 @@ below) or **Clean up this run…** in History.
 | Restore the descriptor result location | `set-results-layout PROJECT descriptor` |
 | Edit the tracked app version through a supporting adapter | `set-version VERSION --project PROJECT` |
 | Check optional project tooling or explicitly repair it | [Setup command and authorization](setup.md#check-or-repair-project-tooling) |
+| Check the shared Node, Android SDK and JDK every phase uses; install the pinned Node when missing | `tooling --shared`, then `tooling --shared --update --confirm` |
 
 The version command edits project-owned metadata through a supporting adapter. Review the resulting source change before packaging.
 

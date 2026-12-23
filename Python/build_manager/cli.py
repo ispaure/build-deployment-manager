@@ -144,6 +144,8 @@ def parser_for_cli():
     check.add_argument('--prepare', action='store_true', help='Explicitly prepare every advertised combination; project preparation may capture sources or prune owned outputs')
     tooling = sub.add_parser('tooling', help='Check project tooling before adapter imports; explicitly repair its declared dependencies')
     tooling.add_argument('--project')
+    tooling.add_argument('--shared', action='store_true',
+                         help="Check the Manager's shared host tools (pinned Node, Android SDK, JDK) instead of a project's")
     tooling.add_argument('--update', action='store_true', help='Run the project-owned installer for its declared dependency pin')
     tooling.add_argument('--confirm', action='store_true', help='Confirm updating only the project-owned environments')
     sub.add_parser('list', help='List project registrations')
@@ -311,6 +313,13 @@ def parser_for_cli():
 def execute(args, api):
     registry = api.registry
     command = args.command
+    if command == 'tooling' and args.shared:
+        if args.project:
+            raise ArgumentError('Use --shared or --project, not both.')
+        if args.confirm and not args.update:
+            raise ArgumentError('Use --confirm only with an explicit tooling --update.')
+        from . import host_tools
+        return host_tools.repair(confirmed=args.confirm) if args.update else host_tools.status()
     if command == 'tooling':
         if args.confirm and not args.update:
             raise ArgumentError('Use --confirm only with an explicit tooling --update.')

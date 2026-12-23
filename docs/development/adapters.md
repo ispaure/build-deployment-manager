@@ -545,6 +545,16 @@ record the first three from their checkout's `HEAD`, and adapters that capture
 another revision record it in their plan's `source`. A missing variable means
 the plan did not record that value, never the live checkout's.
 
+Every phase also finds the same host tools, however the Manager was started.
+The Manager's pinned Node (`build_manager.firebase_tools.NODE_VERSION`, from
+nodejs.org and checked against its SHASUMS256 entry) comes first on `PATH` and
+is named by `NODE`. `ANDROID_HOME` and `ANDROID_SDK_ROOT` name the installed
+Android SDK, and `JAVA_HOME` a JDK: the host's own values, else the standard SDK
+folder, `/usr/libexec/java_home` or Android Studio's bundled JDK. A step's own
+`environment` still wins. Nothing downloads during a run. `build-manager tooling
+--shared` reports these tools, and `--shared --update --confirm` installs the
+pinned Node when it is missing; the SDK and JDK are only found, never installed.
+
 Every phase also gets `BUILD_MANAGER_VM_HOME`, the running Manager's checkout.
 Its `VM/` folder holds the ownership receipts of the dedicated Linux and Windows
 test machines. A pinned snapshot has no `VM/` of its own, so `build_manager.vm`

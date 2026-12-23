@@ -77,7 +77,8 @@ def ready():
     return node().is_file() and firebase_cli().is_file()
 
 
-def _install_node():
+def install_node():
+    """Download and unpack the pinned Node, checked against its SHASUMS256 entry."""
     target = node_home()
     if (target / 'bin/node').is_file():
         return
@@ -113,7 +114,7 @@ def _install_firebase():
 
 def install():
     tools_directory().mkdir(parents=True, exist_ok=True)
-    _install_node()
+    install_node()
     _install_firebase()
     subprocess.run([*command(), '--version'], check=True)
 

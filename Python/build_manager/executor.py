@@ -145,6 +145,9 @@ def phase_environment(phase):
     from .vm import VM_HOME_ENVIRONMENT, vm_home
     # Steps may run a pinned copy of this package; ownership receipts stay with this checkout.
     environment[VM_HOME_ENVIRONMENT] = str(vm_home())
+    from . import host_tools
+    # The Manager's pinned Node, the Android SDK and a JDK, found the same way for every project.
+    environment.update(host_tools.environment(environment))
     environment.update(phase.environment)
     # Logs and structured progress are decoded as UTF-8. Redirected Python
     # output otherwise defaults to the Windows code page and loses Unicode.
