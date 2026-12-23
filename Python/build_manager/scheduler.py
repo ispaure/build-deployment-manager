@@ -72,24 +72,61 @@ def validate_patterns(value):
     return value
 
 
-def classify(plan, patterns):
-    """``plan`` with each step the adapter left unclassed given the first matching pattern's class."""
+# The Manager's step ID conventions, for steps that are scripts: first match wins. Test and
+# validation steps match none of them, so they do not queue unless something declares a class.
+DEFAULT_PATTERNS = (
+    ('build-*', 'compile'), ('*-build', 'compile'), ('compile-*', 'compile'),
+    ('upload-*', 'io'), ('firebase-*', 'io'), ('sign-*', 'io'), ('package-*', 'io'), ('verify-*', 'io'),
+    ('*simulator*', 'simulator'), ('*-sim-*', 'simulator'), ('ui-*', 'simulator'),
+    ('install-*', 'device'), ('ready-*', 'device'), ('*device*', 'device'),
+)
+
+
+def default_class(step):
+    from fnmatch import fnmatchcase
+    return next((value for key, value in DEFAULT_PATTERNS if fnmatchcase(step, key)), '')
+
+
+def classify(plan, patterns=None):
+    """Class each step the adapter left unclassed: the project's patterns, then the Manager's.
+
+    Return (plan, sources): sources maps each step classed here to 'project' or 'default'.
+    """
     from dataclasses import replace
     from fnmatch import fnmatchcase
-    if not patterns:
-        return plan
-    phases = []
+    phases, sources = [], {}
     for phase in plan.phases:
         if not phase.work_class:
-            match = next((value for key, value in patterns.items() if fnmatchcase(phase.id, key)), '')
-            phase = replace(phase, work_class=match) if match else phase
+            match = next((value for key, value in (patterns or {}).items() if fnmatchcase(phase.id, key)), '')
+            source = 'project' if match else ''
+            if not match and (match := default_class(phase.id)):
+                source = 'default'
+            if match:
+                phase = replace(phase, work_class=match)
+                sources[phase.id] = source
         phases.append(phase)
-    return replace(plan, phases=tuple(phases))
+    return replace(plan, phases=tuple(phases)), sources
+
+
+def explain(plan):
+    """Each step's class and where it came from: adapter, project, default, command or none."""
+    sources = plan.adapter.get('work_class_sources', {}) if isinstance(plan.adapter, dict) else {}
+    rows = []
+    for phase in plan.phases:
+        work_class = phase_class(phase)
+        if phase.id in sources:
+            source = sources[phase.id]
+        elif phase.work_class:
+            source = 'adapter'
+        else:
+            source = 'command' if work_class else 'none'
+        rows.append(dict(step=phase.id, work_class=work_class or 'none', source=source))
+    return rows
 
 
 def default_capacities(cores=None):
     cores = cores or os.cpu_count() or 2
-    return {'compile': 2 if cores >= 16 else 1, 'metal-check': 2, 'simulator': 2, 'device': 1,
+    return {'compile': 2 if cores >= 16 else 1, 'metal-check': 2, 'simulator': 2, 'device': 2,
             'io': max(2, min(8, cores // 4))}
 
 

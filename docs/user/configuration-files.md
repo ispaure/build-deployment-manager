@@ -72,7 +72,7 @@ so the review shows the current reservations.
 on this computer, across every project and `build-manager slot` job. List only
 the classes you change; the others keep defaults sized from the core count:
 one `compile` job (two on 16 or more cores), two `metal-check`, two
-`simulator`, one `device`, and `io` at a quarter of the cores (2–8).
+`simulator`, two `device`, and `io` at a quarter of the cores (2–8).
 
 ```json
 { "capacities": { "compile": 1, "metal-check": 2 } }

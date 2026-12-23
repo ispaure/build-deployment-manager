@@ -136,6 +136,9 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=None):
                             if plan.source.get('undefined_names'):
                                 # Checked on the captured source: a file left out of it shows here.
                                 check['undefined_names'] = plan.source['undefined_names']
+                            from .scheduler import explain
+                            # Which host-wide work class each step queues in, and why.
+                            check['work_classes'] = explain(plan)
                             checks.append(check)
                         except (OSError, ValueError, RuntimeError, KeyError) as error:
                             checks.append(dict(choice, status='failed', error=str(error)))

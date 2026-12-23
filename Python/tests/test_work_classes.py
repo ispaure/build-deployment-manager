@@ -50,7 +50,7 @@ class WorkClassTests(unittest.TestCase):
         self.assertEqual(scheduler.default_capacities(24)['compile'], 2)
         settings = scheduler.configure({'compile': 3}, self.directory)
         self.assertEqual(settings['capacities']['compile'], 3)
-        self.assertEqual(settings['capacities']['device'], 1)
+        self.assertEqual(settings['capacities']['device'], 2)
         for wrong in ({'compile': 0}, {'gpu': 1}, {'io': 1.5}):
             with self.assertRaisesRegex(ValueError, 'capacities'):
                 scheduler.configure(wrong, self.directory)
@@ -171,6 +171,22 @@ class WorkClassTests(unittest.TestCase):
         self.assertEqual(json.loads(ran.stderr.splitlines()[-1])['exit_code'], 0)
 
 
+    def test_the_managers_step_id_defaults(self):
+        cases = {'build-host': 'compile', 'build-device': 'compile', 'build-simulator': 'compile',
+                 'ios-build': 'compile', 'compile-shaders': 'compile', 'upload-testflight': 'io',
+                 'firebase-distribute': 'io', 'sign-duo-development': 'io', 'package-ipa': 'io',
+                 'verify-symbols-simulator': 'io', 'verify-retail': 'io', 'boot-simulator': 'simulator',
+                 'run-sim-smoke': 'simulator', 'ui-tests': 'simulator', 'install-ios-device-3': 'device',
+                 'ready-ipad': 'device', 'probe-device': 'device', 'test': '', 'test-unit': '',
+                 'check-host-services': '', 'link-services-host': ''}
+        for step, expected in cases.items():
+            self.assertEqual(scheduler.default_class(step), expected, step)
+        from build_manager import Phase, Plan
+        plan = Plan('Fixture', 'Build', {}, (Phase('test-unit', ('xcodebuild', 'test'), '/tmp'),
+                                             Phase('check', ('python3', 'c.py'), '/tmp')), '/tmp/w')
+        self.assertEqual([(row['work_class'], row['source']) for row in scheduler.explain(plan)],
+                         [('compile', 'command'), ('none', 'none')])
+
     def test_a_step_class_is_its_own_or_one_its_command_implies(self):
         from build_manager import Phase
         cases = {('xcodebuild', '-scheme', 'App'): 'compile', ('/usr/bin/xcrun', 'simctl', 'boot', 'x'): 'simulator',
@@ -191,11 +207,18 @@ class WorkClassTests(unittest.TestCase):
         from build_manager import Phase, Plan
         plan = Plan('Fixture', 'Build', {}, (Phase('check-host-walk', ('python3', 'walk.py'), '/tmp'),
                                              Phase('build-host', ('python3', 'b.py'), '/tmp', work_class='io'),
-                                             Phase('verify', ('python3', 'v.py'), '/tmp')), '/tmp/w')
+                                             Phase('verify-retail', ('python3', 'v.py'), '/tmp')), '/tmp/w')
         self.assertNotIn('work_class', plan.data()['phases'][0])
-        classed = scheduler.classify(plan, {'check-host-*': 'metal-check', 'build-*': 'compile'})
-        self.assertEqual([phase.work_class for phase in classed.phases], ['metal-check', 'io', ''])
+        classed, sources = scheduler.classify(plan, {'check-host-*': 'metal-check', 'build-*': 'compile'})
+        self.assertEqual([phase.work_class for phase in classed.phases], ['metal-check', 'io', 'io'])
+        self.assertEqual(sources, {'check-host-walk': 'project', 'verify-retail': 'default'})
         self.assertEqual(Plan.from_data(classed.data()).phases[0].work_class, 'metal-check')
+        from dataclasses import replace
+        explained = scheduler.explain(replace(classed, adapter=dict(work_class_sources=sources)))
+        self.assertEqual([(row['work_class'], row['source']) for row in explained],
+                         [('metal-check', 'project'), ('io', 'adapter'), ('io', 'default')])
+        # A project pattern overrides the Manager's default for the same step.
+        self.assertEqual(scheduler.classify(plan, {'verify-*': 'none'})[0].phases[2].work_class, 'none')
         with self.assertRaisesRegex(ValueError, 'work_classes'):
             scheduler.validate_patterns({'x': 'gpu'})
 

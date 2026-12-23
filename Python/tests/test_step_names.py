@@ -97,6 +97,10 @@ class CommandProjectWarningTests(unittest.TestCase):
             self.assertEqual(result['status'], 'passed_with_warnings')
             self.assertEqual(result['undefined_names'], {'Check': ['tool.py:2 main: kind']})
             self.assertIn('undefined names', result['message'])
+            # Each prepared plan lists its steps' work classes and where each came from.
+            rows = [row for check in result['plans'] for row in check.get('work_classes', ())]
+            self.assertTrue(rows)
+            self.assertTrue(all(set(row) == {'step', 'work_class', 'source'} for row in rows), rows)
             from build_manager.review_presentation import undefined_names_warning
             self.assertIn('tool.py:2 main: kind', undefined_names_warning(plan.source['undefined_names']))
 

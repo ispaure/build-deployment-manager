@@ -284,6 +284,9 @@ compares the checkout's tracked files, submodules included, with
 `commands.excluded` (`source_coverage`). A plan records the same warning in its `source`, shown in
 Review and on stderr before `plan`, `run` or `start` begins. Modules that star
 import, write `globals()` or define a module `__getattr__` are skipped.
+Each prepared plan also lists, under `work_classes`, the host-wide
+[work class](../development/project-integration.md#work-classes) each step
+queues in and where that class came from.
 A current-files plan also warns, in Review and on stderr, when a submodule is
 checked out at a commit other than the one the project records for it, such as
 a commonUtils update not yet committed: the build uses the recorded commit

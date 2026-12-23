@@ -408,17 +408,34 @@ newly pinned one before its steps, verified against its pinned checksum; see
 ### Work classes
 
 Each step queues for a host-wide slot of its work class, shared with every
-run, project and `build-manager slot` job. A step names its class in
-`work_class`; otherwise the Manager infers one from its command: `xcodebuild`,
-`ninja`, `make`, `cargo`, Gradle, `cmake --build` or `swift build` is `compile`,
-`simctl` is `simulator`, and `devicectl`, `ios-deploy` or `adb install` is
-`device`. Any other step does not queue. A project whose steps are scripts can
-class them by step ID in `build-project.json`; the first matching pattern wins,
-and a class the adapter set is kept:
+run, project and `build-manager slot` job. Most projects declare nothing: the
+first of these that gives a class wins.
 
-```json
-{ "work_classes": { "build-*": "compile", "check-host-*": "metal-check", "link-*": "none" } }
-```
+1. The step's own `work_class`, set by its adapter.
+2. The project's `work_classes` in `build-project.json`, step ID patterns where
+   the first match wins:
+
+   ```json
+   { "work_classes": { "check-host-*": "metal-check", "link-*": "none" } }
+   ```
+
+3. The Manager's step ID defaults (`scheduler.DEFAULT_PATTERNS`), in order:
+
+   | Step IDs | Class |
+   | --- | --- |
+   | `build-*`, `*-build`, `compile-*` | `compile` |
+   | `upload-*`, `firebase-*`, `sign-*`, `package-*`, `verify-*` | `io` |
+   | `*simulator*`, `*-sim-*`, `ui-*` | `simulator` |
+   | `install-*`, `ready-*`, `*device*` | `device` |
+
+4. The step's command: `xcodebuild`, `ninja`, `make`, `cargo`, Gradle,
+   `cmake --build` or `swift build` is `compile`, `simctl` is `simulator`, and
+   `devicectl`, `ios-deploy` or `adb install` is `device`.
+
+Anything else, such as most test and validation steps, does not queue.
+`check-project` lists each prepared plan's steps under `work_classes`, with the
+class and its source (`adapter`, `project`, `default`, `command` or `none`), so
+a project adds `work_classes` only where the defaults are wrong.
 
 The classes are `compile`, `metal-check`, `simulator`, `device` and `io`, or
 `none` to never queue. A step's command sees its class in
