@@ -133,8 +133,9 @@ def phase_environment(phase):
     ``BUILD_MANAGER_CLI`` names the running Manager's command, so project tooling
     can ask it for services, such as ``simulator lease``, without importing it.
     ``BUILD_MANAGER_VM_HOME`` names the checkout that owns the dedicated test VMs.
-    ``BUILD_MANAGER_HOME`` names the running Manager's checkout, whose ``Python/build_recipes``
-    project scripts import; a captured workspace has no Manager beside it.
+    ``BUILD_MANAGER_HOME`` names the running Manager's checkout and ``BUILD_MANAGER_PYTHON`` its
+    interpreter, for project scripts that use ``build_manager.buildkit``: a captured workspace has
+    no Manager beside it.
     """
     from .identity import REVISION_ENVIRONMENT
     from .test_workers import ENV_PLATFORM, ENV_WORKERS, ENV_RESERVED
@@ -147,8 +148,9 @@ def phase_environment(phase):
     from .vm import VM_HOME_ENVIRONMENT, vm_home
     # Steps may run a pinned copy of this package; ownership receipts stay with this checkout.
     environment[VM_HOME_ENVIRONMENT] = str(vm_home())
-    from .recipes_api import recipes
-    environment[recipes().HOME_ENVIRONMENT] = str(recipes().home())
+    from . import buildkit
+    environment[buildkit.HOME_ENVIRONMENT] = str(buildkit.home())
+    environment[buildkit.PYTHON_ENVIRONMENT] = sys.executable
     from . import host_tools
     # The Manager's pinned Node, the Android SDK and a JDK, found the same way for every project.
     environment.update(host_tools.environment(environment))
