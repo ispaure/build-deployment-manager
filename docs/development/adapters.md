@@ -90,7 +90,10 @@ serialization to preserve legacy hashes.
 
 `Phase.work_class` names the host-wide work class a step queues in
 (`scheduler.CLASSES`, or `none`); empty infers one from its argv. See
-[work classes](project-integration.md#work-classes).
+[work classes](project-integration.md#work-classes). Each step's result records
+the class it queued in as `work_class`, and the seconds it waited for that and
+its resource slots as `queued_seconds`; `build-manager status` shows both, with
+the step's `peak_load` and whether it was `starved`.
 
 Every step records the host load it ran under in `host_load`: the core count
 and the one-minute load average at its start, its peak and its mean, sampled

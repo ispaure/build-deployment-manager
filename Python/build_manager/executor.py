@@ -336,6 +336,7 @@ class Executor:
                 save_json(output / launch_record, dict(schema=1, phase=phase.id,
                     operation_id=rows[phase.id]['operation_id'], state=state))
                 launch_state = state
+            work_class, queued = '', 0.0
             try:
                 record_launch('not_started')
                 from dataclasses import replace
@@ -360,9 +361,11 @@ class Executor:
                         capacities.update(ceilings)
                     phase = replace(phase, environment={**phase.environment, **holding(work_class)})
                 # Queueing for shared slots is not running: phase.timeout starts at launch.
+                queued_at = time.monotonic()
                 with resources.acquire(requirements, capacities, cancelled=self.cancelled, limits=limits(resources.directory),
                         timeout=None, event=lambda value:self.event(dict(value, phase=phase.id)), cleanup=phase.always,
                         validate=lambda: admitted_environment(phase, plan, resources.directory)):
+                    queued = time.monotonic() - queued_at
                     phase = replace(phase, environment=admitted_environment(phase, plan, resources.directory))
                     from .evidence_cache import EvidenceCache
                     from .infrastructure_recovery import execute as recover_infrastructure
@@ -415,6 +418,11 @@ class Executor:
                 row = dict(id=phase.id,required=phase.required,status='cancelled' if self.cancelled.is_set() or isinstance(error, OperationCancelled) else 'failed',
                            error=Redactor()(str(error)),seconds=0)
             row.update(launch_state=launch_state, launch_record=launch_record)
+            if work_class:
+                row['work_class'] = work_class
+            if queued >= 0.1:
+                # Seconds it waited for its work class or resource slots before launching.
+                row['queued_seconds'] = round(queued, 1)
             if row['status'] != 'passed' and launch_state == 'not_started':
                 row['retryable'] = True
             if row['status'] == 'passed':

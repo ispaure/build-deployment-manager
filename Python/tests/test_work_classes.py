@@ -248,6 +248,12 @@ class WorkClassTests(unittest.TestCase):
             worker.join(30)
         self.assertEqual(reports[0]['status'], 'passed', reports)
         self.assertEqual(marker.read_text(), 'compile')
+        row = reports[0]['phases'][0]
+        self.assertEqual(row['work_class'], 'compile')
+        self.assertGreaterEqual(row['queued_seconds'], 0.5)
+        from build_manager.api import summarize_run_report
+        summary = summarize_run_report(reports[0], self.temp / 'run')['phases'][0]
+        self.assertEqual((summary['work_class'], summary['queued_seconds']), ('compile', row['queued_seconds']))
         # slot --class compile -- build-manager run: the run's compile step reuses that slot.
         marker.unlink()
         self.holder()
