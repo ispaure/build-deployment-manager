@@ -145,7 +145,7 @@ def parser_for_cli():
     tooling = sub.add_parser('tooling', help='Check project tooling before adapter imports; explicitly repair its declared dependencies')
     tooling.add_argument('--project')
     tooling.add_argument('--shared', action='store_true',
-                         help="Check the Manager's shared host tools (pinned Node, Android SDK, JDK) instead of a project's")
+                         help="Check the Manager's shared host tools (pinned Node and Rust, Android SDK, JDK) instead of a project's")
     tooling.add_argument('--update', action='store_true', help='Run the project-owned installer for its declared dependency pin')
     tooling.add_argument('--confirm', action='store_true', help='Confirm updating only the project-owned environments')
     sub.add_parser('list', help='List project registrations')

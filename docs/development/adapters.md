@@ -546,14 +546,26 @@ another revision record it in their plan's `source`. A missing variable means
 the plan did not record that value, never the live checkout's.
 
 Every phase also finds the same host tools, however the Manager was started.
-The Manager's pinned Node (`build_manager.firebase_tools.NODE_VERSION`, from
-nodejs.org and checked against its SHASUMS256 entry) comes first on `PATH` and
-is named by `NODE`. `ANDROID_HOME` and `ANDROID_SDK_ROOT` name the installed
-Android SDK, and `JAVA_HOME` a JDK: the host's own values, else the standard SDK
-folder, `/usr/libexec/java_home` or Android Studio's bundled JDK. A step's own
-`environment` still wins. Nothing downloads during a run. `build-manager tooling
---shared` reports these tools, and `--shared --update --confirm` installs the
-pinned Node when it is missing; the SDK and JDK are only found, never installed.
+The Manager pins and installs two in its shared tools folder, and puts each first
+on `PATH`, so a Homebrew or other copy is only a fallback and an upgrade there
+never changes what a gate runs:
+
+- Node (`build_manager.firebase_tools.NODE_VERSION`), from nodejs.org and checked
+  against its SHASUMS256 entry, also named by `NODE`.
+- Rust (`build_manager.host_tools.RUST_VERSION`, minimal profile, with the
+  `RUST_TARGETS` cross targets such as `aarch64-apple-ios`), installed by a
+  checksum-pinned `rustup-init` and named by `CARGO_HOME` and `RUSTUP_HOME`.
+  rustup checks each toolchain package against its signed manifest.
+
+`ANDROID_HOME` and `ANDROID_SDK_ROOT` name the installed Android SDK, and
+`JAVA_HOME` a JDK: the host's own values, else the standard SDK folder,
+`/usr/libexec/java_home` or Android Studio's bundled JDK. A step's own
+`environment` still wins. Each step's result records which Node it ran
+(`host_tools.node`: path, version and whether it is the Manager's), and its card
+names it. Nothing downloads during a run. `build-manager tooling --shared` reports
+these tools, and `--shared --update --confirm` installs the pinned ones that are
+missing; the SDK and JDK are only found, never installed. To pin another tool,
+add a `ManagedTool` to `host_tools.MANAGED`.
 
 Every phase also gets `BUILD_MANAGER_VM_HOME`, the running Manager's checkout.
 Its `VM/` folder holds the ownership receipts of the dedicated Linux and Windows

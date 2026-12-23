@@ -568,6 +568,11 @@ class Executor:
         emit(opening)
         started = time.monotonic()
         environment = phase_environment(phase)
+        from . import host_tools
+        tools = host_tools.used(environment)
+        if tools:
+            # Which Node the step ran: the Manager's pin, or a fallback found on PATH.
+            row['host_tools'] = tools
         if self.project:
             from .simulator_ledger import PROJECT_ENVIRONMENT
             environment.setdefault(PROJECT_ENVIRONMENT, self.project)

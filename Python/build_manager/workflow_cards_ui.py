@@ -539,7 +539,8 @@ class FlowCanvas(QWidget):
             problems = sum(case['status'] in {'failed', 'error'} for case in tests)
             skipped = sum(case['status'] == 'skipped' for case in tests)
             counts_label.setText((f'{len(tests)} reported tests · suite running' if fact.get('tests_provisional') else
-                f'{len(tests)} tests · {problems} problems' + (f' · {skipped} skipped' if skipped else '')) if tests else '')
+                f'{len(tests)} tests · {problems} problems' + (f' · {skipped} skipped' if skipped else '')
+                + node_label(fact)) if tests else '')
             counts_label.setToolTip(skip_reasons(tests))
             counts_label.setVisible(bool(tests))
             if fact.get('current_test'):
@@ -734,3 +735,11 @@ def skip_reasons(tests):
             reason = (case.get('message') or 'No reason given').splitlines()[0][:200]
             reasons[reason] = reasons.get(reason, 0) + 1
     return '\n'.join(f'Skipped ×{count}: {reason}' for reason, count in sorted(reasons.items()))
+
+
+def node_label(fact):
+    """' · Node 24.24.0' for the Manager's pinned Node, or names the fallback a step ran instead."""
+    node = (fact.get('host_tools') or {}).get('node')
+    if not node:
+        return ''
+    return f" · Node {node.get('version') or '?'}" + ('' if node.get('managed') else ' (not the Manager’s)')
