@@ -136,9 +136,18 @@ class Parallels:
         if not self.executable:
             raise ValueError('Parallels command-line tools are unavailable. No hosted fallback was selected.')
 
-    def inventory(self):
-        """Return every registered guest as prlctl lists it in JSON."""
-        return json.loads(subprocess.check_output([self.executable, 'list', '--all', '--json'], timeout=30))
+    def inventory(self, *, attempts=3):
+        """Return every registered guest as prlctl lists it in JSON.
+
+        Listing is read-only, and prlctl can stall past its budget while the host is loaded,
+        so a timed-out listing is asked again; the last timeout is raised.
+        """
+        for attempt in range(attempts):
+            try:
+                return json.loads(subprocess.check_output([self.executable, 'list', '--all', '--json'], timeout=30))
+            except subprocess.TimeoutExpired:
+                if attempt == attempts - 1:
+                    raise
 
     def selected(self, selector):
         """Return the one inventory guest matching a name or UUID; otherwise raise ValueError."""

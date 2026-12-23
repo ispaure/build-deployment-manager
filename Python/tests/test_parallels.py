@@ -123,6 +123,19 @@ class ParallelsTransportTests(unittest.TestCase):
         inventory.assert_called_once_with()
         execute.assert_called_once_with(argv, check=True, timeout=120)
 
+    def test_inventory_asks_again_after_a_stalled_listing_then_gives_up(self):
+        client = Parallels('/fixture/prlctl')
+        stalled = subprocess.TimeoutExpired(['/fixture/prlctl', 'list', '--all', '--json'], 30)
+        with patch('build_manager.parallels.subprocess.check_output',
+                   side_effect=[stalled, b'[{"uuid": "x"}]']) as listing:
+            self.assertEqual(client.inventory(), [{'uuid': 'x'}])
+        self.assertEqual(listing.call_count, 2)
+        with patch('build_manager.parallels.subprocess.check_output', side_effect=stalled) as listing:
+            with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                client.inventory()
+        self.assertIs(raised.exception, stalled)
+        self.assertEqual(listing.call_count, 3)
+
     def test_inventory_timeout_before_start_stays_an_ordinary_timeout(self):
         client = Parallels('/fixture/prlctl')
         error = subprocess.TimeoutExpired(['/fixture/prlctl', 'list', '--all', '--json'], 30)
