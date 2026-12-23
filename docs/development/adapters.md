@@ -120,7 +120,10 @@ itself a checkout is protected. A nested `.git` directory, such as a dependency
 a build cloned and patched inside a copied tree, is checked with Git: the entry
 stays protected when that clone has a stash or a commit that no remote-tracking
 branch or tag reaches, when `.git` is a file linking a worktree, or when Git
-cannot read it. Uncommitted changes in such a clone do not protect it, since
+cannot read it. A commit also counts as backed up when a remote of the clone is
+an existing folder on this Mac whose branches, tags or HEAD reach it. Source
+snapshots clone the checkout and its submodules from their folders and check out
+detached pins that no remote-tracking branch names. Uncommitted changes in such a clone do not protect it, since
 builds patch dependencies in place.
 
 ### Opt-in test infrastructure recovery

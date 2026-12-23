@@ -93,7 +93,7 @@ storage window.
 | In **Show storage details** | Action |
 | --- | --- |
 | **Builds and files** | Select entries and choose **Review cleanup…**. Removing snapshots, workspaces or packages can prevent retry or reuse. |
-| **Saved runs and test results** | **Remove bulky files…** clears logs, screenshots, recordings and copied installers (`.ipa`, `.apk`, `.aab` and zipped apps) while keeping structured run records, reports and receipts. It removes an unstructured evidence folder whole, and so a folder that something other than a run wrote into `tmp/build-manager/runs/`. **Delete entire runs…** also deletes those history records. |
+| **Saved runs and test results** | **Remove bulky files…** clears logs, screenshots, recordings and copied installers (`.ipa`, `.apk`, `.aab` and zipped apps) while keeping structured run records, reports and receipts. It removes an unstructured evidence folder whole, and so a folder that something other than a run wrote into `tmp/build-manager/runs/`, unless the project's adapter lists that folder as its own storage. **Delete entire runs…** also deletes those history records. |
 | **Advanced** | **Retire selected workflows…** releases those runs' holds and disables continuation while keeping the original evidence. Where offered, adoption enrolls an explicitly disposable location into project cleanup policy. |
 
 Inside a checkout, runs are in `tmp/build-manager/runs/`, one folder per run

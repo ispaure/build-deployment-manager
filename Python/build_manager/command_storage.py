@@ -20,6 +20,7 @@ from .profiles import save_json
 from .digests import digest_scope, file_digest
 from .retained_evidence import passed_phase_rows, select_artifact, verify_artifact
 from .retention import allocated_bytes, beyond_keep, linked, nested_clone_reason, remove_tree, tree_protection_reason
+from .test_storage import BULKY_SUFFIXES
 
 WORKSPACE = re.compile(r'prepared-[a-f0-9]{32}')
 COMPONENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_. -]*')
@@ -260,13 +261,28 @@ def _saved_run(project, workspace, output, identity, *, discard_payload=False):
                     expected_originals.add(original)
                     expected_copies.add(Path(copy['path']))
                 else:
-                    verify_artifact(copy, file_digest)
+                    _verify_retained(copy)
         if discard_payload:
             for folder, expected in zip(_payload_paths(workspace, output)[1:], (expected_originals, expected_copies)):
                 _plain(folder)
                 if folder.exists() and set(folder.iterdir()) - expected:
                     raise ProtectedRun('Artifact folder contains files outside the saved run inventory.')
         yield receipt
+
+
+def _verify_retained(copy):
+    """Check a retained package, accepting one the saved run's bulky-file cleanup removed.
+
+    Delete bulky files keeps a run's records and drops its packages. Without this, the
+    rebuildable scratch of every such run would stay protected for good. A copy that is
+    present must still match, and so must the workspace original while it remains.
+    """
+    path = Path(copy['path'])
+    if os.path.lexists(path) or path.suffix.lower() not in BULKY_SUFFIXES:
+        return verify_artifact(copy, file_digest)
+    original = Path(copy.get('original_path', copy['path']))
+    if original != path and os.path.lexists(original):
+        verify_artifact(dict(copy, path=str(original)), file_digest, verify_original=False)
 
 
 def _workspaces(directory):
@@ -468,7 +484,15 @@ def _foreign_tree(path):
                 if entry.is_symlink() or os.name == 'nt' and linked(child):
                     # rmtree unlinks a contained file symlink, including a venv's
                     # chained interpreter links. Only stat its type. Never open the target.
-                    mode = entry.stat().st_mode
+                    try:
+                        mode = entry.stat().st_mode
+                    except FileNotFoundError:
+                        # A dangling link, such as one FFmpeg's configure points at a source
+                        # folder that has since gone, can redirect nothing: POSIX removal
+                        # unlinks it. Windows cannot tell a broken directory link apart.
+                        if os.name == 'nt':
+                            raise ValueError('Generated directory contains an ambiguous broken link.')
+                        continue
                     if stat.S_ISREG(mode) and entry.is_symlink():
                         continue
                     if not stat.S_ISDIR(mode) or not child.resolve().is_relative_to(path):

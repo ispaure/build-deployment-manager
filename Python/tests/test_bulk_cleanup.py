@@ -61,6 +61,12 @@ class BulkCleanupTests(unittest.TestCase):
         recording = patch('build_manager.instruments_scratch.recording', return_value=False)
         recording.start()
         self.addCleanup(recording.stop)
+        # Nor CoreDevice's stashed install copies.
+        self.coredevice = self.root / 'AppInstallationBinaryDeltas'
+        for name, value in (('default_root', self.coredevice), ('installing', False)):
+            stub = patch('build_manager.coredevice_deltas.' + name, return_value=value)
+            stub.start()
+            self.addCleanup(stub.stop)
 
     def project(self, name, caches=(), builds=()):
         folder = self.root / name
@@ -280,6 +286,27 @@ class BulkCleanupTests(unittest.TestCase):
         self.assertEqual(results[INSTRUMENTS]['removed'], [str(trace)])
         self.assertGreater(results[INSTRUMENTS]['regained'], 0)
         self.assertEqual(published[-1], INSTRUMENTS)
+
+    def test_clean_all_removes_superseded_coredevice_copies_in_their_own_row(self):
+        from build_manager.bulk_cleanup import COREDEVICE
+        old = time.time() - 3600
+        copies = []
+        for index, build in enumerate('ab'):
+            copy = (self.coredevice / 'org.example.app' / (build * 64) / ('7AF43CD1-3BEA-461C-8558-07BB150E256' + '5')
+                    / 'org.example.app/Stashed/App.app')
+            copy.mkdir(parents=True)
+            (copy / 'App').write_bytes(b'x' * 8192)
+            os.utime(copy.parents[2], (old + index, old + index))
+            copies.append(copy.parents[2])
+        registry = Registrations({})
+        published = []
+        results = clean_all(registry, [], open_project=registry.open,
+                            publish=lambda key, result: published.append(key))
+        self.assertEqual(results[COREDEVICE]['removed'], [str(copies[0])])
+        self.assertGreater(results[COREDEVICE]['regained'], 0)
+        self.assertFalse(copies[0].parent.exists())
+        self.assertTrue(copies[1].is_dir())
+        self.assertEqual(published[-1], COREDEVICE)
 
     def test_clean_all_stops_before_the_next_project(self):
         one = self.project('one', caches=('compile',))

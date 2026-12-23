@@ -49,6 +49,8 @@ def main(argv=None):
         window.show()
         from .diagnostics_ui import offer_manager_diagnostics
         offer_manager_diagnostics(window, store, pending, warning)
+        if not args.smoke_exit:
+            QTimer.singleShot(0, lambda: warn_without_disk_access(window))
         if args.smoke_exit:
             QTimer.singleShot(150,window.close)
         return app.exec()
@@ -64,6 +66,25 @@ def main(argv=None):
             except (DiagnosticUnavailable, OSError):
                 # A failed diagnostic cleanup must not replace the app outcome.
                 session.restore_hooks()
+
+
+def warn_without_disk_access(parent):
+    """Say once per launch when macOS keeps the Manager out of CoreDevice's install copies.
+
+    The Manager assumes access. Without it, cleanup after device installs and in Bulk
+    clean up leaves those copies, which grow by a full app per build and device.
+    """
+    from .coredevice_deltas import access_problem
+    if not access_problem():
+        return None
+    box = QMessageBox(QMessageBox.Icon.Warning, 'Device install copies cannot be cleaned',
+                      'macOS keeps the Manager out of the copies CoreDevice stashes after every '
+                      'device install, so they keep growing.', QMessageBox.StandardButton.Ok, parent)
+    box.setInformativeText('Give the app that starts the Manager, such as Terminal, Full Disk Access in '
+                           'System Settings › Privacy & Security › Full Disk Access, then restart the Manager.')
+    box.setWindowModality(Qt.WindowModality.WindowModal)
+    box.open()
+    return box
 
 
 # Qt imports are isolated in this GUI-only module.

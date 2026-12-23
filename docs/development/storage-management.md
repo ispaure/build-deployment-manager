@@ -138,7 +138,11 @@ allows, caches included, and every evidence row that `unavailable(row,
 'bulky')` allows, sized by its bulky bytes. Build outputs are the difference
 between the first two. `kept_space` totals each protected row not inside
 another protected or selected one, grouped by `kept_label` into reasons a
-person can act on, with `KEPT_ADVICE` for each. The project size is the
+person can act on, with `KEPT_ADVICE` for each. The analysis trusts a saved scan while each folder in it keeps its identity
+(`gather(validate_files=False)`): that catches added, removed and renamed
+entries without an `lstat` of every saved file, but not a file changed in
+place, which the reviewed storage dialog still checks. It walks the checkout
+for its size on a separate thread, beside the adapter and index work. The project size is the
 measured checkout plus every inventoried location stored outside it, so the
 after-cleanup figure never goes below zero. A registration that cannot be
 resolved or read is recorded with its error, and analysis continues.
@@ -180,6 +184,23 @@ the process list cannot be read. It reports them under the `instruments-scratch`
 results key, which the progress dialog shows as its own row. Command
 maintenance runs the same sweep after each run. Profiling agents should save
 `.trace` documents under the checkout's `tmp/evidence/<run-id>/`.
+
+Every `devicectl device install app` also stashes a full copy of the app in
+CoreDevice's own container, under
+`~/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas/<bundle id>/<build hash>/<device id>/`,
+so a later install to that device can send only the difference. Only the newest
+copy per app and device can serve as that base, and CoreDevice never removes the
+others. `coredevice_deltas.sweep` keeps the newest copy of each app on each
+device and removes the rest once they have been idle for 15 minutes, and nothing
+while a `devicectl` process runs or the process list cannot be read. A removed
+copy costs at most one full install instead of a delta. `clean_all` runs it
+after the Instruments sweep under the `coredevice-copies` results key, and
+`device_install` runs it for the installed app after each verified CoreDevice
+install, where a failure never fails the install. macOS keeps other apps'
+containers private: without Full Disk Access for the app that started the
+Manager, the sweep reports that it is blocked and removes nothing.
+`python -m build_manager.coredevice_deltas` lists the copies it would remove;
+`--apply` removes them.
 
 After the projects, `analyze_simulators` sizes each device in
 CoreSimulator's default set with its owner from the

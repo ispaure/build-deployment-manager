@@ -270,9 +270,13 @@ package. A retained delivery can carry the original package's source map.
 The default policy keeps three completed workspaces with enrolled scratch per
 operation and requires at least one day since last use. The triggering run
 is always kept. Pins, active leases, workflow holds, foreign runs, changed
-directory identities and missing package evidence protect the workspace.
-Linked cleanup roots, broken links and redirects to outside directories also
-block removal. Within an owned tree, file symlinks such as Gradle's generated
+directory identities and missing package evidence protect the workspace. A
+retained package with a bulky suffix that is gone from the saved run, as **Remove
+bulky files…** leaves it, is not missing evidence; a package that is still
+present, or the workspace original while it remains, must match its recorded
+digest. Linked cleanup roots and redirects to outside directories also block
+removal. A broken link inside an owned tree is unlinked on macOS and Linux and
+blocks removal on Windows, which cannot tell a broken directory link apart. Within an owned tree, file symlinks such as Gradle's generated
 Python interpreter links can be unlinked. The target file retains its contents,
 permissions and modification time. A later policy can prune previously enrolled
 paths only within its current declarations. The inventory action is

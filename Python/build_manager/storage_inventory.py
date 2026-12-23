@@ -19,7 +19,7 @@ from .adapter_sdk import supports
 from .locking import WorkspaceBusy, workspace_lock
 from .registry import config_directory
 from .run_retirement import list_held_or_retired_runs
-from .test_storage import inventory as evidence_inventory, run_directories, stamp
+from .test_storage import STRAY, inventory as evidence_inventory, run_directories, stamp
 
 
 BUILDS = 'Builds and working files'
@@ -133,6 +133,12 @@ def read_owned_inventory(project, *, include_workflows=True, cancelled=lambda: F
     check_cancelled(cancelled)
     report(0, 0, 'Reading saved runs and test results…')
     evidence = tuple(evidence_inventory(project, cancelled=cancelled))
+    # A stray folder is only a guess that nothing owns it. An adapter that declares the
+    # same folder, such as its own prepared workspace, owns it: two declarations would
+    # conflict and protect it forever.
+    declared = {_path_key(row['path']) for row in outputs if isinstance(row.get('path'), str)}
+    evidence = tuple(row for row in evidence
+                     if not (row.get('status') == STRAY and _path_key(row['path']) in declared))
     check_cancelled(cancelled)
     workflows = []
     if include_workflows:
@@ -435,7 +441,7 @@ def _unavailable(row, reason):
     _add_reason(row, reason)
 
 
-def _read_index(cache, group, *, cached, cancelled, report, issues):
+def _read_index(cache, group, *, cached, cancelled, report, issues, validate_files=True):
     root = group[0]
     path = Path(root['path'])
     last_check = last_report = 0.0
@@ -466,7 +472,8 @@ def _read_index(cache, group, *, cached, cancelled, report, issues):
     try:
         check_scope(force=True)
         snapshot = (cache.peek(path, cancelled=scan_cancelled) if cached else
-                    cache.get(path, cancelled=scan_cancelled, report=scan_report))
+                    cache.get(path, cancelled=scan_cancelled, report=scan_report,
+                              validate_files=validate_files))
         if snapshot is None:
             return
         with snapshot:
@@ -510,8 +517,14 @@ def _read_index(cache, group, *, cached, cancelled, report, issues):
 
 
 def gather(project, *, cache=None, cancelled=lambda: False,
-           report=lambda done, total, message: None, publish_cached=None, measure=True):
-    """Run on a worker. Publish cached measurements before refreshing owned scopes."""
+           report=lambda done, total, message: None, publish_cached=None, measure=True, validate_files=True):
+    """Run on a worker. Publish cached measurements before refreshing owned scopes.
+
+    validate_files=False trusts a saved scan while each folder keeps its identity, which
+    catches added, removed and renamed entries but not a file changed in place. Bulk
+    clean up analysis uses it: an estimate there needs no lstat of every saved file, and
+    every removal still runs its own fresh preflight.
+    """
     outputs, evidence, workflows = read_owned_inventory(project, cancelled=cancelled, report=report)
     if not measure:
         return normalize(outputs, evidence, workflows, cancelled=cancelled)
@@ -533,7 +546,8 @@ def gather(project, *, cache=None, cancelled=lambda: False,
         for index, group in enumerate(groups, 1):
             check_cancelled(cancelled)
             report(index - 1, len(groups), f'Checking storage scope {index} of {len(groups)}…')
-            _read_index(owned_cache, group, cached=False, cancelled=cancelled, report=report, issues=issues)
+            _read_index(owned_cache, group, cached=False, cancelled=cancelled, report=report, issues=issues,
+                        validate_files=validate_files)
         try:
             maintain_storage_index(owned_cache, cancelled=cancelled, report=report)
         except (OSError, sqlite3.Error) as error:

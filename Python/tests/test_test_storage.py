@@ -70,6 +70,30 @@ class TestNestedClones(unittest.TestCase):
         broken.mkdir(parents=True)
         self.assertIn('could not be checked', nested_clone_reason(broken))
 
+    def test_snapshot_clone_of_a_local_folder_at_its_detached_pin_is_disposable(self):
+        # A source snapshot clones a submodule folder that sits at a detached pin no branch names.
+        upstream = self.root / 'checkout-submodule'
+        upstream.mkdir()
+        git('init', '-q', '-b', 'main', cwd=upstream)
+        for name in ('first', 'pinned'):
+            (upstream / 'source.c').write_text(name + '\n')
+            git('add', 'source.c', cwd=upstream)
+            git('commit', '-q', '-m', name, cwd=upstream)
+        # Only the folder's detached HEAD reaches the pin: main stays one commit behind.
+        git('checkout', '-q', '--detach', cwd=upstream)
+        git('branch', '-q', '-f', 'main', 'HEAD~1', cwd=upstream)
+        clone = self.root / 'snapshot'
+        git('clone', '-q', str(upstream), str(clone), cwd=self.root)
+        (clone / 'source.c').write_text('patched by the build\n')
+        self.assertEqual(nested_clone_reason(clone / '.git'), '')
+        # Work made in the clone exists nowhere else.
+        git('commit', '-q', '-am', 'Local only', cwd=clone)
+        self.assertIn('not on its remote', nested_clone_reason(clone / '.git'))
+        git('reset', '-q', '--hard', 'HEAD~1', cwd=clone)
+        # Once the folder no longer reaches the pin, it can be garbage-collected there.
+        git('checkout', '-q', 'main', cwd=upstream)
+        self.assertIn('not on its remote', nested_clone_reason(clone / '.git'))
+
 
 class TestEvidenceCleanup(unittest.TestCase):
     def setUp(self):

@@ -730,10 +730,10 @@ class BulkCleanupProgressDialog(QDialog):
         self.totals.show(self.current, self.regained, max(0, self.current - self.regained))
 
     def show_result(self, key, result):
-        from .bulk_cleanup import INSTRUMENTS, INSTRUMENTS_LABEL
+        from .bulk_cleanup import SHARED_RESULTS
         item = self.items.get(key)
-        if item is None and key == INSTRUMENTS:
-            item = SizeItem([INSTRUMENTS_LABEL, '—', '', ''])
+        if item is None and key in SHARED_RESULTS:
+            item = SizeItem([SHARED_RESULTS[key], '—', '', ''])
             _set_size(item, 2, 0)
             self.table.addTopLevelItem(item)
             self.items[key] = item
@@ -762,7 +762,7 @@ class BulkCleanupProgressDialog(QDialog):
         details = [result.get('blocked', '')] + list(result.get('failed', ())) + list(result.get('skipped', ()))
         item.setToolTip(3, '\n'.join(line for line in details if line))
         self.regained = sum(value.get('regained', 0) for value in self.results.values())
-        self.progress.setValue(sum(1 for done in self.results if done != INSTRUMENTS))
+        self.progress.setValue(sum(1 for done in self.results if done not in SHARED_RESULTS))
         self.update_totals()
 
     def collect(self):

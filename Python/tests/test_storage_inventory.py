@@ -191,6 +191,20 @@ class StorageInventoryTests(unittest.TestCase):
         self.assertEqual(set(source for source, _ in row['owners']), {'output', 'evidence'})
         self.assertEqual(snapshot['allocated_bytes'], 1024)
 
+    def test_adapter_workspace_in_the_manager_runs_folder_is_not_also_stray_evidence(self):
+        from build_manager.test_storage import RUNS, STRAY
+        workspace = self.directory(RUNS + '/prepared-kkxkfbif')
+        stray = self.directory(RUNS + '/copied-installer')
+        for folder in (workspace, stray):
+            (folder / 'App.ipa').write_bytes(b'x')
+        project = Project(self.root, [output(workspace, 'Superseded workspaces')])
+        project.results_directory = self.root / RUNS
+        outputs, evidence, _ = read_owned_inventory(project)
+        self.assertEqual([row['path'] for row in evidence if row.get('status') == STRAY], [str(stray)])
+        row = self.by_path(normalize(outputs, evidence))[str(workspace)]
+        self.assertFalse(row['shared'])
+        self.assertEqual([source for source, _ in row['owners']], ['output'])
+
     def test_cross_source_descendants_block_enclosing_cleanup(self):
         run, _ = self.saved_run()
         project = Project(self.root, [output(run.parent)])

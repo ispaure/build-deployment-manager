@@ -313,7 +313,23 @@ def ios_install(device, package, bundle_id=None, *, platform='ios'):
     installed = ios_installed(device, expected['bundleIdentifier'], transport)
     if installed is None or any(installed.get(key) != value for key, value in expected.items()):
         raise RuntimeError('The installed app differs from the prepared package; installation is unverified.')
+    if transport != 'legacy':
+        release_delta_copies(expected['bundleIdentifier'])
     yield dict(installed={key: installed[key] for key in expected})
+
+
+def release_delta_copies(bundle_id):
+    """Drop CoreDevice's older stashed copies of this app; never fails the install."""
+    from .coredevice_deltas import sweep
+    try:
+        outcome = sweep(bundles={bundle_id})
+    except Exception as error:  # cleanup is best effort after a verified install
+        outcome = dict(removed=[], skipped=[f'{type(error).__name__}: {error}'], regained=0)
+    if outcome['removed']:
+        print(f"Removed {len(outcome['removed'])} superseded CoreDevice copies of {bundle_id} "
+              f"({outcome['regained'] / 1e9:.1f} GB).", file=sys.stderr, flush=True)
+    for reason in outcome['skipped'][:3]:
+        print('CoreDevice copies kept: ' + reason, file=sys.stderr, flush=True)
 
 
 # Android -----------------------------------------------------------------

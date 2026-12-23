@@ -50,6 +50,7 @@ def session_groups(session, *, timeout=1):
 # (about 20 ms). Reuse a recent success; teardown still reads a fresh inventory
 # every time, so a later failure still fails closed.
 INVENTORY_PROBE_SECONDS = 60
+INVENTORY_PROBE_TIMEOUT = 5
 _inventory_verified_at = None
 
 
@@ -59,7 +60,12 @@ def require_inventory(*, clock=time.monotonic):
     now = clock()
     if _inventory_verified_at is not None and 0 <= now - _inventory_verified_at < INVENTORY_PROBE_SECONDS:
         return
-    session_groups(os.getsid(0))
+    # This probe runs before a bridge starts, so nothing waits on it: a busy Mac with
+    # builds, emulators and VMs running can take over a second to list its processes.
+    try:
+        session_groups(os.getsid(0), timeout=INVENTORY_PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        session_groups(os.getsid(0), timeout=INVENTORY_PROBE_TIMEOUT)
     _inventory_verified_at = now
 
 

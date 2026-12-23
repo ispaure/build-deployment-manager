@@ -54,9 +54,49 @@ def nested_clone_reason(git_path):
         return 'Contains a Git clone that could not be checked'
     if local.returncode:
         return 'Contains a Git clone that could not be checked'
-    if local.stdout.strip():
+    if local.stdout.strip() and not _held_by_local_origin(run, environment):
         return 'Contains a Git clone with commits that are not on its remote'
     return ''
+
+
+def _held_by_local_origin(run, environment):
+    """True when a local repository this clone fetches from already reaches every local commit.
+
+    Source snapshots clone the checkout and its submodules from their folders on this Mac,
+    then check out the pinned commits. A pin is usually detached, so no remote-tracking
+    branch names it, yet the folder the clone came from has it. Only a remote that is an
+    existing local folder counts, and only if its own branches, tags or HEAD reach each
+    local tip of the clone: unreachable objects there can be garbage-collected.
+    """
+    try:
+        tips = run('rev-list', '--no-walk', 'HEAD', '--branches')
+        urls = run('config', '--get-regexp', r'^remote\..*\.url$')
+    except (OSError, subprocess.SubprocessError):
+        return False
+    tips = [line.strip() for line in tips.stdout.splitlines() if line.strip()] if not tips.returncode else []
+    if not tips or urls.returncode:
+        return False
+    git = shutil.which('git')
+    for line in urls.stdout.splitlines():
+        url = line.partition(' ')[2].strip()
+        if url.startswith('file://'):
+            url = url[len('file://'):]
+        origin = Path(url)
+        if not origin.is_absolute() or not origin.is_dir():
+            continue
+
+        def ask(*arguments, origin=origin):
+            return subprocess.run([git, '-C', str(origin), '-c', 'core.fsmonitor=false', *arguments],
+                                  capture_output=True, text=True, timeout=60, env=environment,
+                                  stdin=subprocess.DEVNULL, check=False)
+        try:
+            # Commits the origin cannot reach from any ref or its HEAD exist only in the clone.
+            missing = ask('rev-list', '--max-count=1', *tips, '--not', '--all', 'HEAD')
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if not missing.returncode and not missing.stdout.strip():
+            return True
+    return False
 
 
 def remove_tree(path, *, ownership_files=()):

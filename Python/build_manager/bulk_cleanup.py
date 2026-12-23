@@ -17,8 +17,10 @@ never erases or deletes a simulator. Headless: no Qt, no project imports.
 """
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import re
 import subprocess
+import threading
 
 from commonUtils.runtime.operations import OperationCancelled
 
@@ -207,14 +209,30 @@ def checkout_bytes(root, cancelled=lambda: False):
 def analyze_project(project, *, key, name, cache=None, cancelled=lambda: False,
                     report=lambda done, total, message: None, size=checkout_bytes, derived_data=None):
     """Size one project, its recommended caches and its eligible build outputs without changing anything."""
+    root = Path(project.root)
+    # Walking the checkout reads only file metadata, which releases the GIL: run it
+    # beside the adapter and index work instead of after it.
+    stop = threading.Event()
+    walk = ThreadPoolExecutor(max_workers=1, thread_name_prefix='checkout-size')
+    measured = walk.submit(size, root, lambda: stop.is_set() or cancelled())
+    walk.shutdown(wait=False)
+    try:
+        return _analyze(project, root, measured, key=key, name=name, cache=cache, cancelled=cancelled,
+                        report=report, derived_data=derived_data)
+    finally:
+        stop.set()
+
+
+def _analyze(project, root, measured, *, key, name, cache, cancelled, report, derived_data):
     from .storage_cleanup import recommended_caches
     from .xcode_derived_data import orphaned as orphaned_derived_data
     from .storage_inventory import gather, storage_cache
-    root = Path(project.root)
     owned = cache is None
     cache = storage_cache() if owned else cache
     try:
-        snapshot = gather(project, cache=cache, cancelled=cancelled, report=report)
+        # An estimate: trust saved scans while folders keep their identity. Removal
+        # runs its own preflight, and remeasured sizes never change what it removes.
+        snapshot = gather(project, cache=cache, cancelled=cancelled, report=report, validate_files=False)
     finally:
         if owned:
             cache.close()
@@ -234,7 +252,7 @@ def analyze_project(project, *, key, name, cache=None, cancelled=lambda: False,
     outside, _ = _sizes([row for row in snapshot['rows']
                          if row.get('parent_key') is None and not _inside(row['path'], root)])
     report(0, 0, 'Measuring the checkout…')
-    checkout = size(root, cancelled)
+    checkout = measured.result()
     if cancelled():
         raise OperationCancelled()
     return ProjectAnalysis(key, name, str(root), checkout + outside, cache_bytes, output_bytes,
@@ -397,20 +415,36 @@ def clean_all(registry, analyses, *, builds=True, evidence=True, open_project=No
                           cancelled=cancelled())
         results[analysis.key] = result
         publish(analysis.key, result)
-    if not cancelled():
-        report(len(planned), len(planned), 'Removing leftover Instruments traces…')
-        step(0, 0, 'Removing leftover Instruments traces…')
-        traces = clean_instruments_scratch(cancelled=cancelled)
-        if traces['removed'] or traces['skipped'] or traces['failed']:
-            results[INSTRUMENTS] = traces
-            publish(INSTRUMENTS, traces)
+    for key, label, clean in ((INSTRUMENTS, 'Removing leftover Instruments traces…', clean_instruments_scratch),
+                              (COREDEVICE, 'Removing superseded device install copies…', clean_coredevice_copies)):
+        if cancelled():
+            break
+        report(len(planned), len(planned), label)
+        step(0, 0, label)
+        outcome = clean(cancelled=cancelled)
+        if outcome['removed'] or outcome['skipped'] or outcome['failed']:
+            results[key] = outcome
+            publish(key, outcome)
     report(len(planned), len(planned), 'Cleanup stopped' if cancelled() else 'Cleanup finished')
     return results
 
 
-# Results key for kernel trace scratch, which belongs to no project.
+# Results keys for Mac-wide scratch that belongs to no single project.
 INSTRUMENTS = 'instruments-scratch'
 INSTRUMENTS_LABEL = 'Leftover Instruments traces'
+COREDEVICE = 'coredevice-copies'
+COREDEVICE_LABEL = 'Superseded device install copies'
+SHARED_RESULTS = {INSTRUMENTS: INSTRUMENTS_LABEL, COREDEVICE: COREDEVICE_LABEL}
+
+
+def clean_coredevice_copies(*, cancelled=lambda: False, **options):
+    """Remove CoreDevice's stashed app copies that no device install can use as a delta base."""
+    from .coredevice_deltas import sweep
+    try:
+        outcome = sweep(cancelled=cancelled, **options)
+    except OSError as error:
+        return dict(regained=0, removed=[], skipped=[], failed=[str(error)], cancelled=cancelled())
+    return dict(outcome, failed=[], cancelled=cancelled())
 
 
 def clean_instruments_scratch(*, cancelled=lambda: False, **options):

@@ -109,6 +109,7 @@ through them.
 | `bulk_cleanup` | Cache, build-output and saved-run file analysis, kept-space reasons and cleanup across every registered project; read-only simulator space by owner. |
 | `project_space` | Disk-space breakdown for one project. |
 | `xcode_derived_data` | Finds and removes Xcode DerivedData whose recorded workspace in a checkout's `tmp/` no longer exists. |
+| `coredevice_deltas` | Keeps the newest CoreDevice stashed app copy per app and device and removes the superseded ones, never during a `devicectl` install; reports a macOS privacy block instead of failing. |
 | `instruments_scratch` | Finds and removes the idle `instruments*.ktrace` scratch that xctrace and Instruments leave in the user temp folder, never while a recording runs. |
 
 ## Delivery and devices

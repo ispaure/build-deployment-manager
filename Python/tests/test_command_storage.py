@@ -186,6 +186,25 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
                 self.assertTrue(row['protected'])
         self.assertEqual(loose.read_text(), 'separate evidence')
 
+    def test_packages_removed_by_bulky_cleanup_leave_scratch_removable(self):
+        self.data['command_storage'].update(keep=0, age_days=0)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        dropped, dropped_output, _ = self.start()
+        # Delete bulky files keeps the run records and removes the retained package.
+        (dropped_output / 'artifacts/compile-0.zip').unlink()
+        changed, changed_output, receipt = self.start()
+        self.assertIn(str(dropped / 'source/build/example'), receipt['removed'])
+        self.assertTrue(all((dropped_output / name).is_file() for name in ['plan.json', 'result.json']))
+        # A workspace original that no longer matches still protects its scratch.
+        (changed_output / 'artifacts/compile-0.zip').unlink()
+        (changed / 'artifacts/product.zip').write_bytes(b'changed')
+        rows = [r for r in self.cli('storage')['entries'] if Path(r['path']).is_relative_to(changed)]
+        self.assertTrue(rows)
+        self.assertTrue(all('missing or changed' in r['protected'] for r in rows), rows)
+        _, _, receipt = self.start()
+        self.assertTrue((changed / 'source/build/example/scratch').is_file())
+
     def test_completed_retention_keeps_latest_payload_and_compact_history(self):
         self.data['command_storage'].update(keep_completed=2, max_completed_bytes=0)
         self.descriptor.write_text(json.dumps(self.data))
@@ -305,15 +324,18 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
                 (bin_dir / name).symlink_to('python3.12')
         except OSError:
             self.skipTest('Host cannot create symlinks.')
-        # A directory link or an ambiguous broken link protects the whole tree.
+        # A directory link protects the whole tree. A dangling link redirects nothing on
+        # POSIX, where removal unlinks it; Windows cannot tell a broken directory link apart.
         directory_link = bin_dir / 'external-directory'
         directory_link.symlink_to(external.parent, target_is_directory=True)
         self.assertTrue(any('redirected' in r['protected'] for r in self.cli('storage')['entries']))
         directory_link.unlink()
         broken = bin_dir / 'broken'
-        broken.symlink_to('absent')
-        self.assertTrue(any(r['path'] == str(workspace) and r['protected'] for r in self.cli('storage')['entries']))
-        broken.unlink()
+        broken.symlink_to(self.root.parent / 'absent-source')
+        protected = any(r['path'] == str(workspace) and r['protected'] for r in self.cli('storage')['entries'])
+        self.assertEqual(protected, os.name == 'nt')
+        if os.name == 'nt':
+            broken.unlink()
         with workspace_lock(scratch.parent / ('.' + scratch.name + '.retention.lock')):
             _, _, busy = self.start()
             self.assertTrue(any(s['workspace'] == str(workspace) for s in busy['skipped']))
