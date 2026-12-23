@@ -220,7 +220,12 @@ for `init-project`, descriptor syntax and the required public source inventory.
 `check-project --project PROJECT` checks the registered adapter, including its
 settings or tooling preflight. Adding `--prepare` asks it to prepare every
 advertised combination. Preparation can create snapshots or prune eligible
-outputs. Workload execution and native acceptance are separate steps.
+outputs. A command project prepares a plan for every operation by default
+(`--no-prepare` skips it) and removes each capture when the check ends. Nothing
+runs those plans. Workload execution and native acceptance are separate steps.
+The status is `passed`, `passed_with_warnings`, `not_checked` (no plan was
+prepared, so the build procedure is unchecked) or `failed`. Only `failed` exits
+1, unless `--strict` is given, which exits 1 for anything but `passed`.
 For a command project it also checks each operation's executables. An operation
 whose executable is missing is listed in `unavailable`, with its executables in
 `missing` and each operation's state in `operations`, while the project stays
@@ -229,8 +234,12 @@ operation its journey builds with cannot. The app flags those operations in the
 operation picker and on the project's setup card.
 It also reads the Python files each command step runs, and the project modules
 they import, for names nothing defines, such as a misspelled variable in a
-device-only branch. These come back in `undefined_names` as a warning, and the
-check still passes. A plan records the same warning in its `source`, shown in
+device-only branch. These come back in `undefined_names` as a warning, with
+status `passed_with_warnings`. Each prepared plan is also checked on its
+captured source, which catches a file the capture leaves out. The check also
+compares the checkout's tracked files, submodules included, with
+`commands.source` and warns about any outside it and outside
+`commands.excluded` (`source_coverage`). A plan records the same warning in its `source`, shown in
 Review and on stderr before `plan`, `run` or `start` begins. Modules that star
 import, write `globals()` or define a module `__getattr__` are skipped.
 
@@ -245,7 +254,7 @@ incremental test inventories. See the [event protocol](../development/automation
 | Exit code | Meaning |
 | --- | --- |
 | 0 | The command succeeded. For `run`, `resume` and `start`, the workload passed. |
-| 1 | A request or run failed, or an external outcome is unknown. `check-project` also returns 1 when its status is failed, and `tooling` when the project tooling is not ready. |
+| 1 | A request or run failed, or an external outcome is unknown. `check-project` also returns 1 when its status is failed, or under `--strict` when it is not passed, and `tooling` when the project tooling is not ready. |
 | 2 | Invalid arguments: command syntax, or an argument combination the command rejects before doing any work (`error.code` is `invalid_arguments`). |
 | 3 | Awaiting review. |
 | 130 | Cancelled. |

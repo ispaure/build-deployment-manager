@@ -148,7 +148,14 @@ def parser_for_cli():
     init.add_argument('--command', nargs=argparse.REMAINDER, required=True, dest='argv')
     check = sub.add_parser('check-project', help='Check registered adapter files/imports/settings without running workloads')
     check.add_argument('--project')
-    check.add_argument('--prepare', action='store_true', help='Explicitly prepare every advertised combination; project preparation may capture sources or prune owned outputs')
+    preparing = check.add_mutually_exclusive_group()
+    preparing.add_argument('--prepare', action='store_true', default=None,
+                           help='Prepare every advertised combination without running it (the default for command '
+                                'projects); adapter preparation may capture sources or prune owned outputs')
+    preparing.add_argument('--no-prepare', action='store_false', dest='prepare',
+                           help='Check settings only; the status is then not_checked')
+    check.add_argument('--strict', action='store_true',
+                       help='Exit 1 unless the status is passed: warnings and not_checked fail too')
     tooling = sub.add_parser('tooling', help='Check project tooling before adapter imports; explicitly repair its declared dependencies')
     tooling.add_argument('--project')
     tooling.add_argument('--shared', action='store_true',
@@ -553,7 +560,8 @@ def main(argv=None):
         result = execute(args, ManagerAPI(args.registry))
         status = result.get('status')
         code = ({'passed': 0, 'awaiting_review': 3, 'cancelled': 130}.get(status, 1)
-                if command in ('run', 'resume', 'start') else 1 if command == 'check-project' and status == 'failed' else 0)
+                if command in ('run', 'resume', 'start') else 1 if command == 'check-project' and (
+                    status == 'failed' or args.strict and status != 'passed') else 0)
         if command == 'tooling':
             code = 0 if result['ready'] else 1
         if command == 'simulator' and 'exit_code' in result:

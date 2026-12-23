@@ -212,6 +212,42 @@ class CommandProjectTests(unittest.TestCase):
         path.write_text(json.dumps(data))
         self.assertFalse(readiness(self.root)['ready'])
 
+    def test_check_project_prepares_each_operation_and_leaves_no_capture(self):
+        path = self.create()
+        (self.root / 'tool.py').write_text('print("ok")\n')
+        (self.root / 'helper.py').write_text('NAME = 1\n')
+        (self.root / 'docs').mkdir()
+        (self.root / 'docs/guide.md').write_text('# Guide\n')
+        data = json.loads(path.read_text())
+        data['commands']['source'] = ['tool.py']
+        data['commands']['operations']['Check'][0]['argv'] = [sys.executable, 'tool.py']
+        data['commands']['operations']['Build'] = [dict(id='build', effect='build', argv=[sys.executable, 'tool.py'])]
+        path.write_text(json.dumps(data))
+        for argv in (['init', '-q'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                                                   'commit', '-qm', 'fixture']):
+            subprocess.run(['git', *argv], cwd=self.root, check=True, capture_output=True)
+        bridge = self.bridge()
+        result = probe_adapter(self.registry)
+        self.assertEqual(sorted(row['operation'] for row in result['plans']), ['Build', 'Check'])
+        self.assertTrue(all(row['status'] == 'prepared' for row in result['plans']))
+        # The captures were only checked: none is left behind.
+        self.assertEqual(list(bridge.results_directory.glob('prepared-*')), [])
+        self.assertEqual(list(bridge.results_directory.glob('.prepared-*')), [])
+        self.assertEqual(result['status'], 'passed_with_warnings')
+        self.assertEqual(result['source_coverage']['uncovered'], ['docs/guide.md', 'helper.py'])
+        data['commands']['excluded'] = ['docs', 'helper.*']
+        path.write_text(json.dumps(data))
+        self.assertEqual(probe_adapter(self.registry)['status'], 'passed')
+        skipped = probe_adapter(self.registry, prepare_plan_matrix=False)
+        self.assertEqual((skipped['status'], skipped['plans']), ('not_checked', []))
+        self.assertIn('build procedure is not checked', skipped['message'])
+        from build_manager.cli import main
+        from contextlib import redirect_stdout
+        from io import StringIO
+        for argv, code in ((['--no-prepare'], 0), (['--no-prepare', '--strict'], 1), (['--strict'], 0)):
+            with redirect_stdout(StringIO()):
+                self.assertEqual(main(['--registry', str(self.registry.directory), 'check-project', *argv]), code, argv)
+
     def test_an_optional_operation_missing_its_executable_leaves_the_project_ready(self):
         path = self.create()
         data = json.loads(path.read_text())

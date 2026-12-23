@@ -84,11 +84,15 @@ def readiness(root, descriptor=None):
                 else 'Missing project interpreter or bridge: ' + ', '.join(missing))
 
 
-def probe_adapter(registry, project=None, *, prepare_plan_matrix=False):
-    """Explicit trusted settings probe; optional planning matrix without execution.
+def probe_adapter(registry, project=None, *, prepare_plan_matrix=None):
+    """Explicit trusted settings probe, and a planning matrix that never executes the plans.
 
-    Preparation may capture sources or invoke project retention. It is opt-in.
-    Settings writes, verification plans and external workload commands are never run.
+    A command project prepares a plan for every operation unless ``prepare_plan_matrix`` is
+    False: its captures are the Manager's own and are removed when the check ends. An adapter
+    project prepares only when asked, since its preparation may capture sources or invoke
+    project retention. Settings writes, verification plans and workload commands never run.
+    The status is ``not_checked`` when nothing was prepared and ``passed_with_warnings`` when a
+    step reads an undefined name or tracked files are outside the captured source.
     """
     from .bridge import ProjectBridge
     bridge = ProjectBridge(registry, project)
@@ -109,6 +113,10 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=False):
     if not isinstance(rows, dict) or any(not isinstance(v, dict) or 'value' not in v for v in rows.values()):
         raise ValueError('Adapter settings must map field names to rows with values.')
     checks = []
+    command = 'commands' in bridge.descriptor
+    if prepare_plan_matrix is None:
+        prepare_plan_matrix = command
+    warnings = []
     if prepare_plan_matrix:
         for target in bridge.platforms:
             for operation in bridge.operations_for(target):
@@ -119,29 +127,67 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=False):
                         choice = dict(target=target, operation=operation, backend=backend, suite=suite)
                         try:
                             plan = bridge.make_plan(operation, target, backend, **({'suite': suite} if suite else {}))
+                            if command:
+                                # Nothing runs this plan: its capture is removed with its receipt.
+                                discard_command_preparation(bridge, plan)
                             if plan.project != bridge.descriptor['name']:
                                 raise ValueError('Plan belongs to another project.')
-                            checks.append(dict(choice, status='prepared', identity=plan.identity))
+                            check = dict(choice, status='prepared', identity=plan.identity)
+                            if plan.source.get('undefined_names'):
+                                # Checked on the captured source: a file left out of it shows here.
+                                check['undefined_names'] = plan.source['undefined_names']
+                            checks.append(check)
                         except (OSError, ValueError, RuntimeError, KeyError) as error:
                             checks.append(dict(choice, status='failed', error=str(error)))
         if not checks:
             checks.append(dict(status='failed', error='No operation/backend combinations are available on this host.'))
-    message = 'Settings protocol loaded. Only explicitly prepared combinations have been checked; native readiness is not certified.'
+    message = ('Settings protocol loaded. Prepared plans were checked without running them; native readiness is not certified.'
+               if checks else 'Settings protocol loaded, but no plan was prepared: the build procedure is not checked. '
+               'Run check-project --prepare.')
     optional = {key: result[key] for key in ('operations', 'unavailable', 'missing') if result.get('unavailable')}
     if optional:
         message += ' ' + result['message']
-    if 'commands' in bridge.descriptor:
+    if command:
         from .step_names import check_operations
         names = check_operations(bridge.root, bridge.descriptor)
+        for check in checks:
+            if check.get('undefined_names'):
+                names.setdefault(check['operation'], [])
+                names[check['operation']] = sorted(set(names[check['operation']]) | set(check['undefined_names']))
         if names:
-            # A warning: the check passes, since a name may come from somewhere this cannot see.
+            # A warning, since a name may come from somewhere this cannot see; --strict fails on it.
             optional['undefined_names'] = names
-            message += (' Warning: step scripts read undefined names, which fail when reached: '
-                        + '; '.join(f'{operation}: ' + ', '.join(rows) for operation, rows in names.items()))
-    return dict(stage='adapter_loaded', status='failed' if any(c['status'] == 'failed' for c in checks) else 'passed',
-                settings_fields=len(rows), plans=checks, workloads_executed=False, **optional, message=message)
+            warnings.append('Step scripts read undefined names, which fail when reached: '
+                            + '; '.join(f'{operation}: ' + ', '.join(rows) for operation, rows in names.items()))
+        from .command_project import source_coverage
+        coverage = source_coverage(bridge.root, bridge.descriptor)
+        if coverage is not None:
+            optional['source_coverage'] = coverage
+            if coverage['uncovered']:
+                shown = coverage['uncovered'][:10]
+                warnings.append(f"{coverage['uncovered_count']} tracked file(s) are neither captured by "
+                                'commands.source nor listed in commands.excluded: ' + ', '.join(shown)
+                                + (', …' if coverage['uncovered_count'] > len(shown) else ''))
+    if warnings:
+        message += ' Warning: ' + ' '.join(warnings)
+    status = ('failed' if any(c['status'] == 'failed' for c in checks) else 'not_checked' if not checks
+              else 'passed_with_warnings' if warnings else 'passed')
+    return dict(stage='adapter_loaded', status=status, settings_fields=len(rows), plans=checks,
+                workloads_executed=False, warnings=warnings, **optional, message=message)
 
 
-def check_adapter(registry, project=None, *, prepare=False):
+def discard_command_preparation(bridge, plan):
+    """Remove a command workspace prepared only to be checked, with its storage receipt and lock."""
+    import shutil
+    from .locking import operation_lock_path
+    workspace = Path(plan.workspace).resolve()
+    if workspace.parent != Path(bridge.results_directory).resolve() or not workspace.name.startswith('prepared-'):
+        return
+    shutil.rmtree(workspace, ignore_errors=True)
+    for path in (workspace.parent / ('.' + workspace.name + '.command-storage.json'), operation_lock_path(workspace)):
+        path.unlink(missing_ok=True)
+
+
+def check_adapter(registry, project=None, *, prepare=None):
     """Compatibility entry point for the original adapter probe."""
     return probe_adapter(registry, project, prepare_plan_matrix=prepare)

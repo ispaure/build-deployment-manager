@@ -30,10 +30,14 @@ def normalize(descriptor):
         raise ValueError('Declare a nonempty project name and ID.')
     relative(descriptor.get('results', 'test-results/build-manager'))
     spec = descriptor['commands']
-    if not isinstance(spec, dict) or set(spec) != {'source', 'operations'}:
-        raise ValueError('Commands require source and operations.')
+    if not isinstance(spec, dict) or not {'source', 'operations'} <= set(spec) <= {'source', 'operations', 'excluded'}:
+        raise ValueError('Commands require source and operations, with an optional excluded list.')
     if not isinstance(spec['source'], list):
         raise ValueError('Command source must be an explicit list of files/directories.')
+    excluded = spec.get('excluded', [])
+    if not isinstance(excluded, list) or any(not isinstance(value, str) or not value or value.startswith('/')
+                                             or '..' in value.split('/') for value in excluded):
+        raise ValueError('commands.excluded lists checkout-relative paths or wildcard patterns.')
     for name in spec['source']:
         relative(name)
         if name == '.' or any(p in {'.git', '.venv', 'test-results', '__pycache__'} for p in PurePosixPath(name).parts):
@@ -114,6 +118,39 @@ def normalize(descriptor):
         validate_fields(fields, expected, journey)
         result.update(journey=journey, run_fields=fields)
     return dict(result, capabilities=expected)
+
+
+# Tracked files a capture never needs: the descriptor itself and Git's own metadata files.
+ALWAYS_EXCLUDED = ('build-project.json', '.git*', '*/.git*')
+
+
+def source_coverage(root, descriptor):
+    """Tracked files, submodules included, that commands.source does not capture.
+
+    ``commands.excluded`` names files a capture deliberately leaves out, such as docs, as
+    checkout-relative paths (a folder covers its contents) or wildcard patterns. Returns None
+    when the checkout is not a Git work tree.
+    """
+    import subprocess
+    from fnmatch import fnmatchcase
+    try:
+        found = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--recurse-submodules'],
+                               capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if found.returncode != 0:
+        return None
+    spec = descriptor['commands']
+    source = [name.rstrip('/') for name in spec['source']]
+    excluded = [value.rstrip('/') for value in (*ALWAYS_EXCLUDED, *spec.get('excluded', []))]
+
+    def covered(path, names, *, patterns=False):
+        return any(path == name or path.startswith(name + '/')
+                   or patterns and (fnmatchcase(path, name) or fnmatchcase(path, name + '/*')) for name in names)
+    tracked = [name for name in found.stdout.decode('utf-8', 'surrogateescape').split('\0') if name]
+    uncovered = sorted(path for path in tracked
+                       if not covered(path, source) and not covered(path, excluded, patterns=True))
+    return dict(tracked=len(tracked), uncovered_count=len(uncovered), uncovered=uncovered[:200])
 
 
 def inventory(root, names, *, public_only=True):

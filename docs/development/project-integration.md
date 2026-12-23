@@ -54,7 +54,12 @@ strings. Each step has an ID and explicit `test`, `build`, `inspect` or `maintai
 effect. Use `maintain` for a step that updates the project's own checkout files,
 such as regenerating game files or a cache; review and History show it as
 **Update local files**.
-Optional fields are `cwd` (relative to captured source), `dependencies`,
+`commands.excluded` optionally lists tracked files a capture leaves out on
+purpose, such as `docs` or `*.md`: a path covers a folder's contents, and
+wildcards match whole paths. `check-project` warns about tracked files outside
+both lists. `build-project.json` and Git's own `.git*` files are always
+excluded.
+Optional step fields are `cwd` (relative to captured source), `dependencies`,
 `environment`, `timeout`, `artifacts` and `artifact_types`. Artifact paths are
 relative to the generated artifacts directory; `junit` reports provide test cases.
 Commands must create their declared outputs. Dependencies name preceding steps.

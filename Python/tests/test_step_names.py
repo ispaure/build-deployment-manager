@@ -93,7 +93,8 @@ class CommandProjectWarningTests(unittest.TestCase):
             plan = bridge.make_plan('Check', 'host', 'Local')
             self.assertEqual(plan.source['undefined_names'], ['tool.py:2 main: kind'])
             result = probe_adapter(registry)
-            self.assertEqual(result['status'], 'passed')
+            # A warning, not a failure: --strict turns it into exit status 1.
+            self.assertEqual(result['status'], 'passed_with_warnings')
             self.assertEqual(result['undefined_names'], {'Check': ['tool.py:2 main: kind']})
             self.assertIn('undefined names', result['message'])
             from build_manager.review_presentation import undefined_names_warning
