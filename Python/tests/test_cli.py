@@ -206,6 +206,11 @@ print(json.dumps(dict(schema=1, result=result)))
         failure = self.invoke('inspect', 'fixture.cli', code=1)
         self.assertIn('unique registered', failure['error']['message'])
         self.assertEqual(self.invoke('inspect', 'Fixture worktree')['registration']['root'], str(second.resolve()))
+        # --project works like the other commands; one project, given once.
+        self.assertEqual(self.invoke('inspect', '--project', 'Fixture worktree')['registration']['root'],
+                         str(second.resolve()))
+        self.assertIn('needs one project', self.invoke('inspect', code=2)['error']['message'])
+        self.assertIn('once', self.invoke('inspect', 'Fixture', '--project', 'Fixture worktree', code=2)['error']['message'])
 
     def test_discover_prepare_execute_and_read_project_history(self):
         root, key = self.fixture_project()

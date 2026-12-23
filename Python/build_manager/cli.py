@@ -98,17 +98,20 @@ def report_failure(severity, title, message, error=None):
 
 
 def warn_undefined_names(plan):
-    """Name the plan's undefined-name warnings on stderr before work starts."""
-    from .review_presentation import undefined_names_warning
+    """Name the plan's source warnings on stderr before work starts: undefined names, moved submodules."""
+    from .review_presentation import moved_submodules_warning, undefined_names_warning
     try:
         if not hasattr(plan, 'source'):
             from .models import Plan
             plan = Plan.load(Path(plan))
         names = plan.source.get('undefined_names')
+        moved = plan.adapter.get('moved_submodules')
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return
     if names:
         cli_logger().log_debug(Severity.WARNING, 'plan', undefined_names_warning(names))
+    if moved:
+        cli_logger().log_debug(Severity.WARNING, 'plan', moved_submodules_warning(moved))
 
 
 @contextmanager
@@ -172,10 +175,12 @@ def parser_for_cli():
     add.add_argument('path', type=Path)
     add.add_argument('--name', help='Unique local name for this checkout and its settings folder')
     for name in ('select', 'remove', 'trust', 'inspect'):
-        sub.add_parser(name, help={'select': 'Make this registration the default for commands without --project',
-                                  'remove': 'Remove this registration without touching the checkout',
-                                  'trust': 'Explicitly record the reviewed current project descriptor',
-                                  'inspect': 'Inspect the current registration and descriptor without executing project code'}[name]).add_argument('project')
+        named = sub.add_parser(name, help={'select': 'Make this registration the default for commands without --project',
+                                          'remove': 'Remove this registration without touching the checkout',
+                                          'trust': 'Explicitly record the reviewed current project descriptor',
+                                          'inspect': 'Inspect the current registration and descriptor without executing project code'}[name])
+        named.add_argument('project', nargs='?', help='The registration, as a name or project ID; or use --project')
+        named.add_argument('--project', dest='project_option', metavar='PROJECT', help='The same as the PROJECT argument')
     locate = sub.add_parser('locate', help='Point a registration at its moved checkout')
     locate.add_argument('project')
     locate.add_argument('path', type=Path)
@@ -336,6 +341,12 @@ def parser_for_cli():
 def execute(args, api):
     registry = api.registry
     command = args.command
+    if command in ('select', 'remove', 'trust', 'inspect'):
+        given = {value for value in (args.project, args.project_option) if value}
+        if len(given) != 1:
+            raise ArgumentError(f'{command} needs one project, as an argument or with --project.'
+                                if not given else 'Give the project once, as an argument or with --project.')
+        args.project = given.pop()
     if command == 'where':
         from .cli_install import where
         return where()

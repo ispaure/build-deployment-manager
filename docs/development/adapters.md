@@ -32,6 +32,14 @@ The headless engine imports neither Qt nor project code. Projects retain their
 own interpreters and commonUtils pins, suites, native builders, release gates,
 source snapshot policy, app versions, destinations and storage policy.
 
+A plan whose `source` has `selection: working-tree` and a `gitlinks` map is
+checked against the checkout: each initialized submodule whose checked-out HEAD
+differs from its recorded gitlink is recorded in `plan.adapter.moved_submodules`
+as `{path: {recorded, checked_out}}`. Review and the CLI warn about it, because a
+capture that reads submodules from gitlinks builds the recorded commit. An
+adapter that means working-tree builds to use checked-out submodules captures
+them from the checkout instead and records their commits in `gitlinks`.
+
 The manager owns process lifecycle, locking, redaction, generic transports,
 profile mechanics, artifact capture and retention mechanisms. Logistics keeps
 `logistics_build/build_retention.py` as the single policy owner. No alternate project

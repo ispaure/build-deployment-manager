@@ -38,6 +38,8 @@ use a different registry, and use the same registry throughout a workflow.
 | `inputs` | Ask the trusted adapter for non-secret defaults and dynamic options. |
 | `trust PROJECT` | Re-record a reviewed descriptor. Retained plans still require their original adapter identity. |
 
+`select`, `remove`, `trust` and `inspect` also take the project as `--project PROJECT`, like the other commands.
+
 ## Prepare, inspect and run
 
 Replace the example IDs below with the selected checkout's declared values.
@@ -253,6 +255,10 @@ compares the checkout's tracked files, submodules included, with
 `commands.excluded` (`source_coverage`). A plan records the same warning in its `source`, shown in
 Review and on stderr before `plan`, `run` or `start` begins. Modules that star
 import, write `globals()` or define a module `__getattr__` are skipped.
+A current-files plan also warns, in Review and on stderr, when a submodule is
+checked out at a commit other than the one the project records for it, such as
+a commonUtils update not yet committed: the build uses the recorded commit
+(`moved_submodules` in the plan's `adapter`).
 
 ## JSON and exit codes
 

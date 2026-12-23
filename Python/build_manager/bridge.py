@@ -12,6 +12,32 @@ from .redaction import Redactor
 from .test_storage import check_storage_registration, checked_writer, layout_roots
 
 
+
+def moved_submodules(root, source):
+    """Submodules a working-tree plan records at one commit while another is checked out.
+
+    A capture that reads each submodule from the commit's gitlink builds the recorded commit,
+    not the checked-out one, so an uncommitted submodule move would otherwise go unnoticed.
+    Return {path: {'recorded': sha, 'checked_out': sha}}; uninitialized submodules are skipped.
+    """
+    import subprocess
+    links = source.get('gitlinks') if isinstance(source, dict) else None
+    if source.get('selection') != 'working-tree' or not isinstance(links, dict):
+        return {}
+    moved = {}
+    for path, recorded in sorted(links.items()):
+        folder = Path(root) / path
+        if not isinstance(recorded, str) or not (folder / '.git').exists():
+            continue
+        try:
+            head = subprocess.run(['git', '-C', str(folder), 'rev-parse', '--verify', 'HEAD'], capture_output=True,
+                                  text=True, timeout=30, stdin=subprocess.DEVNULL).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if head and head != recorded:
+            moved[path] = dict(recorded=recorded, checked_out=head)
+    return moved
+
 class ProjectBridge:
     """Manager-side handle on one registered project: descriptor, results folder and adapter calls.
 
@@ -334,6 +360,8 @@ class ProjectBridge:
             identity['test_suite'] = suite
         if gates:
             identity['test_gates'] = gates
+        if moved := moved_submodules(self.root, plan.source):
+            identity['moved_submodules'] = moved
         plan = replace(plan, adapter=identity)
         if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
             from .command_storage import record_preparation
@@ -392,6 +420,8 @@ class ProjectBridge:
         if (self.descriptor.get('test_route') or {}).get('journeys'):
             plan, identity['test_gates'] = self._with_test_gates(plan)
             validate_plan(plan, intent)
+        if moved := moved_submodules(self.root, plan.source):
+            identity['moved_submodules'] = moved
         plan = replace(plan, adapter=identity)
         if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
             from .command_storage import record_preparation

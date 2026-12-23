@@ -104,6 +104,8 @@ def review_data(plan, fields=(), capability=None, proposal=None, *, identity='')
                         + choices[1][1].replace('\n', '; ') + '\n' + destination_summary)
     if plan.source.get('undefined_names'):
         captured_summary += '\n' + undefined_names_warning(plan.source['undefined_names'])
+    if plan.adapter.get('moved_submodules'):
+        captured_summary += '\n' + moved_submodules_warning(plan.adapter['moved_submodules'])
     _, later, shared = summary_rows(plan, fields)
     notes = {key: tuple(line for line in row['detail'].splitlines()
              if not line.startswith(('Upload', 'Deliver', 'Publish', 'Launch', 'Destination:',
@@ -305,6 +307,15 @@ def journey_overview(grouped, phases, categories, fallback_platforms, retained):
         unassigned=tuple(key for key in phases if key not in remaining_tasks),
         notes={key: value for key, value in grouped.notes.items() if key not in resolved_dependencies},
         backend=grouped.backend, card_details=card_details)
+
+
+def moved_submodules_warning(moved):
+    """One line warning that the plan builds submodules at their committed gitlinks, not the checkout."""
+    rows = [f"{path} at {row['recorded'][:7]}, not the checked-out {row['checked_out'][:7]}"
+            for path, row in sorted(moved.items())]
+    shown = '; '.join(rows[:3]) + (f'; +{len(rows) - 3} more' if len(rows) > 3 else '')
+    return ('Warning: this plan builds submodules at their committed gitlinks: ' + shown
+            + '. Commit the submodule move to build what is checked out.')
 
 
 def undefined_names_warning(names):
