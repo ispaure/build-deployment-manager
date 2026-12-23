@@ -298,6 +298,11 @@ def _cutoff(policy):
 
 def _candidates(project, directory):
     """Rank completed workspaces independently for each declared operation."""
+    return _ranked(project, directory)[0]
+
+
+def _ranked(project, directory):
+    """(candidates, capped): capped ones are due only because a busy day passed the limit."""
     groups = defaultdict(list)
     policy = project.descriptor['command_storage']
     for path in _workspaces(directory):
@@ -308,15 +313,30 @@ def _candidates(project, directory):
         except (OSError, ValueError):
             continue
     cutoff_ns = _cutoff(policy)
-    candidates = set()
+    keep = policy.get('keep', 3)
+    candidates, capped = set(), set()
     for entries in groups.values():
-        older = beyond_keep(entries, keep=policy.get('keep', 3), last_used=lambda p: p.stat().st_mtime_ns)
-        candidates.update(p for p in older if p.stat().st_mtime_ns <= cutoff_ns)
-    return candidates
+        older = beyond_keep(entries, keep=keep, last_used=lambda p: p.stat().st_mtime_ns)
+        for index, path in enumerate(older, keep):
+            if path.stat().st_mtime_ns <= cutoff_ns:
+                candidates.add(path)
+            elif keep and index >= recent_limit(keep):
+                # Within the age window, a busy day still keeps only twice the count.
+                candidates.add(path)
+                capped.add(path)
+    return candidates, capped
+
+
+def recent_limit(keep):
+    """How many workspaces of one operation the age window can keep: a day can make dozens."""
+    return 2 * keep
 
 
 # An unfinished preparation may still be waiting in Review plan or starting its run.
 UNFINISHED_GRACE_DAYS = 1
+# Past this, the count no longer keeps one: a plan nobody ran in days is abandoned. A
+# saved run that is open, held or unreadable still keeps its workspace.
+UNFINISHED_STALE_DAYS = 3
 _OPEN_STATUSES = {'queued', 'running', 'awaiting_review', 'unknown'}
 
 
@@ -340,7 +360,8 @@ def _unfinished(project, directory):
     Returns ({workspace: receipt or None}, due). A workspace without any receipt was
     prepared before command storage existed; a damaged receipt is never listed here.
     Each operation keeps its newest count, and nothing younger than the policy age
-    or the unfinished grace period is due.
+    or the unfinished grace period is due. The count keeps nothing idle for longer than
+    UNFINISHED_STALE_DAYS.
     """
     found, groups = {}, defaultdict(list)
     for path in _workspaces(directory):
@@ -361,10 +382,12 @@ def _unfinished(project, directory):
     policy = project.descriptor['command_storage']
     days = max(policy.get('age_days', 1), UNFINISHED_GRACE_DAYS)
     cutoff_ns = time.time_ns() - days * 86400_000_000_000
+    stale_ns = time.time_ns() - max(days, UNFINISHED_STALE_DAYS) * 86400_000_000_000
     due = set()
     for entries in groups.values():
         older = beyond_keep(entries, keep=policy.get('keep', 3), last_used=_last_activity_ns)
         due.update(path for path in older if _last_activity_ns(path) <= cutoff_ns)
+        due.update(path for path in entries if _last_activity_ns(path) <= stale_ns)
     return found, due
 
 
@@ -544,7 +567,8 @@ def _review(project, workspace, *, due, removed=None, selected=None):
                 if not lock.is_file():
                     raise ValueError('Generated directory lease file is missing.')
                 locks.enter_context(workspace_lock(lock))
-                if due and path.stat().st_mtime_ns > _cutoff(project.descriptor['command_storage']):
+                if (due and path.stat().st_mtime_ns > _cutoff(project.descriptor['command_storage'])
+                        and workspace not in _ranked(project, workspace.parent)[1]):
                     raise ValueError('Generated directory was recently used.')
                 reason = tree_protection_reason(path)
                 if reason:
@@ -681,10 +705,12 @@ def _compact_completed(project, directory, current, cancelled, removed, skipped)
             raise ValueError('Project request cancelled.')
         try:
             receipt = _read(project, workspace)
-            if not receipt.get('output') or not receipt.get('payload_ids') or receipt.get('compacted'):
+            if not receipt.get('output') or receipt.get('compacted'):
                 continue
+            if not receipt.get('payload_ids'):
+                receipt = _adopt_payload(project, workspace, receipt, budget is not None)
             grouped[receipt['operation']].append((workspace, receipt))
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             continue
     candidates, total = [], 0
     for entries in grouped.values():
@@ -704,6 +730,27 @@ def _compact_completed(project, directory, current, cancelled, removed, skipped)
             total -= size
         except (OSError, RuntimeError, ValueError) as error:
             skipped.append(dict(workspace=str(workspace), reason=str(error)))
+
+
+def _adopt_payload(project, workspace, receipt, measure):
+    """Record the payload of a run enrolled before keep_completed was set, so it can compact.
+
+    Enrollment records the payload folders' identities only under keep_completed. A run
+    completed before the policy changed has none, and without this it would keep its
+    payload for good. The workspace's operation lock keeps a resume out while recording.
+    """
+    with workspace_lock(_plain(operation_lock_path(workspace))):
+        current = _read(project, workspace)
+        if current != receipt:
+            raise ValueError('The workspace receipt changed. Refresh storage.')
+        payload_ids = _payload_ids(workspace, Path(receipt['output']))
+        if not payload_ids:
+            raise ValueError('Completed run has no payload to compact.')
+        adopted = dict(receipt, payload_ids=payload_ids)
+        if measure:
+            adopted['payload_bytes'] = sum(allocated_bytes(Path(path)) for path in payload_ids)
+        save_json(_receipt(workspace), adopted)
+    return adopted
 
 
 def maintain(project, directory, run, cancelled):

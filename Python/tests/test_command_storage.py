@@ -279,6 +279,19 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertIn(str(old_output / 'artifacts'), result['removed'])
         self.assertTrue(all((path / 'source').is_dir() for path in (previous, latest)))
 
+    def test_completed_retention_set_later_compacts_runs_enrolled_before_it(self):
+        self.registry.trust(self.key)
+        oldest, old_output, _ = self.start()
+        previous, _, _ = self.start()
+        self.data['command_storage'].update(keep_completed=1)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        latest, _, result = self.start()
+        self.assertFalse((oldest / 'source').exists())
+        self.assertFalse((previous / 'source').exists())
+        self.assertIn(str(old_output / 'artifacts'), result['removed'])
+        self.assertTrue((latest / 'source').is_dir())
+
     def test_bad_identity_replaced_directory_and_redirects_refused(self):
         workspace, out, _ = self.start()
         report = json.loads((out / 'result.json').read_text())
@@ -349,6 +362,28 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
 
     def entry(self, path):
         return next(row for row in self.cli('storage')['entries'] if row['path'] == str(path))
+
+    def test_a_busy_day_keeps_twice_the_count_of_completed_scratch(self):
+        self.data['command_storage'].update(keep=1, age_days=1)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        workspaces = [self.start()[0] for _ in range(4)]
+        # All four ran today: the newest stays by count, the next by the age window.
+        for path in workspaces[:2]:
+            self.assertFalse((path / 'source/build/example').exists(), path)
+        for path in workspaces[2:]:
+            self.assertTrue((path / 'source/build/example/scratch').is_file(), path)
+
+    def test_the_count_keeps_no_unfinished_preparation_idle_for_days(self):
+        self.registry.trust(self.key)
+        bridge = ProjectBridge(self.registry, self.key)
+        abandoned = Path(bridge.make_plan('Build', 'host', 'Local').workspace)  # prepared, never run
+        self.assertIn('kept by count or age', self.entry(abandoned)['protected'])
+        with self.age():
+            self.assertIn('kept by count or age', self.entry(abandoned)['protected'])
+        later = time.time_ns() + 4 * 86400 * 10**9
+        with patch('build_manager.command_storage.time.time_ns', return_value=later):
+            self.assertEqual(self.entry(abandoned)['protected'], '')
 
     def delete(self, row):
         return self.cli('storage', '--delete', row['group'] + '=' + row['name'], '--confirm')

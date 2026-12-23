@@ -268,8 +268,9 @@ paths mapped to lowercase SHA-256 digests for the source used by the delivered
 package. A retained delivery can carry the original package's source map.
 
 The default policy keeps three completed workspaces with enrolled scratch per
-operation and requires at least one day since last use. The triggering run
-is always kept. Pins, active leases, workflow holds, foreign runs, changed
+operation and requires at least one day since last use. Within that day it
+keeps at most twice the count, since a busy day can make dozens. The
+triggering run is always kept. Pins, active leases, workflow holds, foreign runs, changed
 directory identities and missing package evidence protect the workspace. A
 retained package with a bulky suffix that is gone from the saved run, as **Remove
 bulky files…** leaves it, is not missing evidence; a package that is still
@@ -306,7 +307,8 @@ automatically. The reviewed storage dialog, Bulk clean up and `storage
 workspace is offered only when:
 
 - it is beyond the newest `keep` unfinished workspaces of its operation
-  (receiptless workspaces count as one group);
+  (receiptless workspaces count as one group), or idle for more than three
+  days, when the count no longer keeps it;
 - its last activity is older than `age_days`, and never less than one day, since
   a prepared plan may still be waiting in Review plan;
 - no saved run in the project's run folders that uses it is queued, running,
@@ -339,6 +341,9 @@ retention further under disk pressure. The newest successful run for each
 operation, pins, active leases and pending workflows take precedence over the
 budget. The budget covers enrolled command payloads in the current results
 location and does not govern ad hoc files or other results folders.
+Compaction runs in the storage maintenance after each successful run, and
+it records the payloads of runs completed before `keep_completed` was set
+when it first reaches them, so turning the setting on also compacts those.
 
 ## Small adapter facade
 
