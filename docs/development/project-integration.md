@@ -405,6 +405,29 @@ A project whose steps run the Manager's pinned Node or Rust lists them in
 newly pinned one before its steps, verified against its pinned checksum; see
 [adapters](adapters.md) for what each tool provides.
 
+### Work classes
+
+Each step queues for a host-wide slot of its work class, shared with every
+run, project and `build-manager slot` job. A step names its class in
+`work_class`; otherwise the Manager infers one from its command: `xcodebuild`,
+`ninja`, `make`, `cargo`, Gradle, `cmake --build` or `swift build` is `compile`,
+`simctl` is `simulator`, and `devicectl`, `ios-deploy` or `adb install` is
+`device`. Any other step does not queue. A project whose steps are scripts can
+class them by step ID in `build-project.json`; the first matching pattern wins,
+and a class the adapter set is kept:
+
+```json
+{ "work_classes": { "build-*": "compile", "check-host-*": "metal-check", "link-*": "none" } }
+```
+
+The classes are `compile`, `metal-check`, `simulator`, `device` and `io`, or
+`none` to never queue. A step's command sees its class in
+`BUILD_MANAGER_SLOT_CLASS`, and every class it and its ancestors hold in
+`BUILD_MANAGER_SLOT_HELD`. A request inside it for any held class, from a step
+or a nested `build-manager slot`, reuses that slot, so nesting never deadlocks. How many of each run at once is the machine's
+[`resources/scheduler.json`](../user/configuration-files.md#limit-heavy-work-across-projects).
+Waiting for a slot does not spend the step's timeout.
+
 ### Concurrent operations
 
 Each run of a command project prepares its own workspace, so runs of one project

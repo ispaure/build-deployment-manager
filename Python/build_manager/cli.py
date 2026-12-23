@@ -62,7 +62,9 @@ def redact(value):
 
 
 def emit(value):
-    print(json.dumps(redact(value), ensure_ascii=True), flush=True)
+    # build-manager slot leaves stdout to the command it runs; its own record goes to stderr.
+    stream = sys.stderr if value.get('command') == 'slot' else sys.stdout
+    print(json.dumps(redact(value), ensure_ascii=True), file=stream, flush=True)
 
 
 class StderrSink:

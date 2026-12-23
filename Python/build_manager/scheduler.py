@@ -23,6 +23,68 @@ from .resources import ELASTIC, HostResourceSlots
 CLASSES = ('compile', 'metal-check', 'simulator', 'device', 'io')
 SETTINGS = 'scheduler.json'
 SLOT_ENVIRONMENT = 'BUILD_MANAGER_SLOT_CLASS'
+# Every class this process or an ancestor holds, comma-separated: a nested request for one of
+# them reuses the ancestor's slot instead of waiting on it, which could deadlock.
+HELD_ENVIRONMENT = 'BUILD_MANAGER_SLOT_HELD'
+
+
+def held(environment=None):
+    value = (os.environ if environment is None else environment).get(HELD_ENVIRONMENT, '')
+    return {name for name in value.split(',') if name in CLASSES}
+
+
+def holding(name, environment=None):
+    """The variables a command run inside a ``name`` slot gets."""
+    return {SLOT_ENVIRONMENT: name, HELD_ENVIRONMENT: ','.join(sorted(held(environment) | {name}))}
+
+
+# What a step's command says about its class when neither the step nor the project names one.
+COMPILERS = frozenset({'xcodebuild', 'ninja', 'make', 'gmake', 'cargo', 'gradle', 'gradlew', 'msbuild', 'swift'})
+
+
+def inferred_class(argv):
+    """The class a command most likely needs, or '' when it does not say."""
+    name = Path(argv[0]).name.lower().removesuffix('.exe') if argv else ''
+    second = argv[1] if len(argv) > 1 else ''
+    if name == 'xcrun':
+        name, second = (Path(second).name.lower(), argv[2] if len(argv) > 2 else '')
+    if name == 'simctl':
+        return 'simulator'
+    if name in {'devicectl', 'ios-deploy'} or name == 'adb' and second in {'install', 'install-multiple'}:
+        return 'device'
+    if name == 'cmake' and second == '--build' or name in COMPILERS - {'swift'} or name == 'swift' and second == 'build':
+        return 'compile'
+    return ''
+
+
+def phase_class(phase):
+    """The class ``phase`` queues in: its own, else one its command implies; '' for none."""
+    if phase.work_class == 'none':
+        return ''
+    return phase.work_class or inferred_class(phase.argv)
+
+
+def validate_patterns(value):
+    """A descriptor's work_classes: {step ID pattern: class or none}."""
+    if (not isinstance(value, dict) or any(not isinstance(key, str) or not key for key in value)
+            or any(item not in (*CLASSES, 'none') for item in value.values())):
+        raise ValueError('work_classes maps step ID patterns to ' + ', '.join(CLASSES) + ' or none.')
+    return value
+
+
+def classify(plan, patterns):
+    """``plan`` with each step the adapter left unclassed given the first matching pattern's class."""
+    from dataclasses import replace
+    from fnmatch import fnmatchcase
+    if not patterns:
+        return plan
+    phases = []
+    for phase in plan.phases:
+        if not phase.work_class:
+            match = next((value for key, value in patterns.items() if fnmatchcase(phase.id, key)), '')
+            phase = replace(phase, work_class=match) if match else phase
+        phases.append(phase)
+    return replace(plan, phases=tuple(phases))
 
 
 def default_capacities(cores=None):
@@ -91,8 +153,8 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
     if wait is not None and not wait >= 0:
         raise ValueError('Wait at least 0 seconds for a slot.')
     requirements, capacities = requirement(name, directory)
-    if os.environ.get(SLOT_ENVIRONMENT) == name:
-        # Already inside a slot of this class (a lane step started from a held slot): use it.
+    if name in held():
+        # Already inside a slot of this class (a run or step started from a held slot): use it.
         requirements = {}
     slots = HostResourceSlots(directory)
     capacity = capacities[resource(name)]
@@ -110,8 +172,7 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
                     pass
                 code = 0
             else:
-                code = subprocess.run(command, env=dict(os.environ, **{SLOT_ENVIRONMENT: name}),
-                                      check=False).returncode
+                code = subprocess.run(command, env=dict(os.environ, **holding(name)), check=False).returncode
     except RuntimeError as error:
         if 'timed out' not in str(error):
             raise

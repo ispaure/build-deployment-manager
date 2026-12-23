@@ -76,6 +76,9 @@ class Phase:
     # With skipped_tests 'fail': regular expressions for skip messages that are expected here,
     # such as a test that needs a Git checkout or a private game copy. Any other skip still fails.
     expected_skips: tuple[str, ...] = ()
+    # The host-wide work class it queues in (scheduler.CLASSES); '' infers one from argv,
+    # 'none' never queues.
+    work_class: str = ''
 
     def __post_init__(self):
         from .infrastructure_recovery import validate_policy
@@ -107,6 +110,9 @@ class Phase:
         if self.skipped_tests not in ('allow', 'fail'):
             raise ValueError('Skipped tests must be allow or fail.')
         validate_expected_skips(self.expected_skips, self.skipped_tests)
+        from .scheduler import CLASSES
+        if self.work_class not in ('', 'none', *CLASSES):
+            raise ValueError('Step work class must be one of ' + ', '.join(CLASSES) + ', or none.')
         if self.section not in ('', 'source', 'platforms', 'delivery'):
             raise ValueError('Step section must be source, platforms or delivery.')
         from .providers import require_provider
@@ -199,6 +205,8 @@ class Plan:
                 phase.pop('skipped_tests')
             if not phase['expected_skips']:
                 phase.pop('expected_skips')
+            if not phase['work_class']:
+                phase.pop('work_class')
         # Preserve pre-journey plan hashes so retained legacy runs still resume.
         if not self.journey:
             data.pop('journey')

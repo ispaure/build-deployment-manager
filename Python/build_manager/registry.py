@@ -94,6 +94,9 @@ def read_project_descriptor(root):
     if 'host_tools' in data:
         from .host_tools import validate_declared
         validate_declared(data['host_tools'])
+    if 'work_classes' in data:
+        from .scheduler import validate_patterns
+        validate_patterns(data['work_classes'])
     from .apple_signing import spec as apple_signing
     apple_signing(data)
     if 'commands' in data:

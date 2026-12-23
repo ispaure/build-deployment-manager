@@ -364,6 +364,9 @@ class ProjectBridge:
             identity['moved_submodules'] = moved
         if self.descriptor.get('host_tools'):
             identity['host_tools'] = list(self.descriptor['host_tools'])
+        if self.descriptor.get('work_classes'):
+            from .scheduler import classify
+            plan = classify(plan, self.descriptor['work_classes'])
         plan = replace(plan, adapter=identity)
         if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
             from .command_storage import record_preparation
@@ -426,6 +429,9 @@ class ProjectBridge:
             identity['moved_submodules'] = moved
         if self.descriptor.get('host_tools'):
             identity['host_tools'] = list(self.descriptor['host_tools'])
+        if self.descriptor.get('work_classes'):
+            from .scheduler import classify
+            plan = classify(plan, self.descriptor['work_classes'])
         plan = replace(plan, adapter=identity)
         if 'commands' in self.descriptor and 'command_storage' in self.descriptor:
             from .command_storage import record_preparation

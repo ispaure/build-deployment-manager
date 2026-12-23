@@ -88,6 +88,10 @@ checks separate from installation, and retain identity/signature/approval checks
 immediately before the actual effect. Unused retry fields are omitted from plan
 serialization to preserve legacy hashes.
 
+`Phase.work_class` names the host-wide work class a step queues in
+(`scheduler.CLASSES`, or `none`); empty infers one from its argv. See
+[work classes](project-integration.md#work-classes).
+
 Every step records the host load it ran under in `host_load`: the core count
 and the one-minute load average at its start, its peak and its mean, sampled
 every 5 seconds (`build_manager.host_load`). A step that times out while the

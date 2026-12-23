@@ -348,8 +348,19 @@ class Executor:
                     phase=replace(phase,environment=dict(phase.environment,
                         BUILD_MANAGER_APPROVED_PLAN=plan.identity,BUILD_MANAGER_APPROVED_ARTIFACTS=json.dumps(artifacts),
                         BUILD_MANAGER_OPERATION_ID=rows[phase.id]['operation_id']))
+                # The step's host-wide work class queues with every run and slot job.
+                from .scheduler import held, holding, phase_class, requirement
+                requirements, capacities = dict(phase.resources), dict(plan.capacities)
+                work_class = phase_class(phase)
+                if work_class:
+                    # A run started inside a slot of this class (slot -- build-manager run) reuses it.
+                    if work_class not in held():
+                        extra, limits = requirement(work_class, resources.directory)
+                        requirements.update(extra)
+                        capacities.update(limits)
+                    phase = replace(phase, environment={**phase.environment, **holding(work_class)})
                 # Queueing for shared slots is not running: phase.timeout starts at launch.
-                with resources.acquire(phase.resources, plan.capacities, cancelled=self.cancelled,
+                with resources.acquire(requirements, capacities, cancelled=self.cancelled,
                         timeout=None, event=lambda value:self.event(dict(value, phase=phase.id)), cleanup=phase.always,
                         validate=lambda: admitted_environment(phase, plan, resources.directory)):
                     phase = replace(phase, environment=admitted_environment(phase, plan, resources.directory))

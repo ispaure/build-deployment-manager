@@ -238,17 +238,22 @@ build-manager slot --class compile --wait 600 -- cmake --build build
 
 The classes are `compile`, `metal-check`, `simulator`, `device` and `io`. The
 command runs once a slot is free, with `BUILD_MANAGER_SLOT_CLASS` set to its
-class, and the slot command exits with the command's code. With `--wait
+class, and the slot command exits with the command's code. Stdout is left to
+the command, so `slot -- CMD | parser` works; the slot's own JSON record goes to
+stderr. With `--wait
 SECONDS` it gives up after that long, without running the command, and exits
 75. A slot is an operating-system file lock, so a job that is killed frees it
-at once. A command started inside a slot that asks for the same class runs in
-that slot instead of queueing again. A script that cannot wrap one command can
+at once. `BUILD_MANAGER_SLOT_HELD` lists every class the command and its
+ancestors hold, so a nested request for one of them, such as a run started with
+`slot --class metal-check -- build-manager run …` whose step asks for
+`metal-check` again, runs in that slot instead of waiting on itself. A script that cannot wrap one command can
 run `slot --class CLASS --hold`, read the one JSON line it prints once the slot
 is held, and keep its stdin open; closing stdin releases the slot. Leases still
 pick which simulator a job uses: see `simulator lease` above.
 
 How many jobs of each class may run at once is set per computer in
-[`resources/scheduler.json`](configuration-files.md).
+[`resources/scheduler.json`](configuration-files.md). Run steps queue in the
+same slots, so a lane job and a run's build wait for each other.
 
 ## Scaffold and check a project
 
