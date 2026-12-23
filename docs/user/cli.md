@@ -56,7 +56,8 @@ require `--confirm`.
 - `--pattern TEXT` focuses the selected suite on the project's own test filter. Leave it blank to run the full declared suite. Projects that cannot honour a focused pattern reject it rather than broadening the run.
 - `--release-tag TEXT` on `plan` or `journey` overrides the project's automatic release identifier. Leave it blank to keep the project's naming policy.
 - Use repeated `--run-value NAME=VALUE` for declared non-secret inputs. Values are strings. A multi-value field can take a JSON array, for example `--run-value 'devices=["device-id"]'`.
-- For a delivery preset, `--exclude-destination NAME` omits that selected destination for one run while retaining platform checks.
+- For a delivery preset, `--exclude-destination NAME` omits that selected destination for one run while retaining platform checks. Excluding every selected destination runs the preset's platforms as validation only, without delivery inputs; a preset with no test platforms is refused.
+- `--suite ID` needs the suite in the project's `test_suites` for that operation and platform. A refused suite names what the project declares.
 - To save a preset, use `save-preset NAME --file choices.json`. Use `--replace` to replace a private preset. See the [selection schema](../development/automation-api.md#saved-choices).
 
 ## Read outcomes and logs

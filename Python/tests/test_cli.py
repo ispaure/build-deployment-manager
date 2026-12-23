@@ -500,11 +500,21 @@ assert published.exists()
             bridge = ProjectBridge(None)
             bridge.key=key; bridge.row={'presets':{'Delivery':choices}}
             bridge.platforms=('native',); bridge.journey_capability={'platforms':{'native':{'backend':'Local'}}}
+            bridge.run_fields=[dict(id='notes', label='Notes', workflow_option=True),
+                               dict(id='recipients', label='Recipients', destinations=['devices'])]
             with patch.object(api, '_project', return_value=bridge):
                 self.assertEqual(api.prepare_preset('Delivery').identity, plan.identity)
                 api.prepare_preset('Delivery', exclude_destinations=['devices'])
-                self.assertEqual(make.call_args.args, ('deliver', ['native'], []))
+                # Excluding every destination keeps the platform checks as validation only.
+                self.assertEqual(make.call_args.args, ('validate', ['native'], []))
                 self.assertEqual(choices['selected_destinations'], ['devices'])
+                bridge.row['presets']['Recipients'] = dict(choices, run_overrides={
+                    'notes': 'kept', 'recipients': '["device-id"]'})
+                api.prepare_preset('Recipients', exclude_destinations=['devices'])
+                self.assertEqual(make.call_args.kwargs['run_overrides'], {'notes': 'kept'})
+                bridge.row['presets']['Devices only'] = dict(choices, selected_platforms=[])
+                with self.assertRaisesRegex(ValueError, 'no platform validation'):
+                    api.prepare_preset('Devices only', exclude_destinations=['devices'])
                 with self.assertRaisesRegex(ValueError, 'selected by this preset'):
                     api.prepare_preset('Delivery', exclude_destinations=['unknown'])
                 api.prepare_preset('Delivery')

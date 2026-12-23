@@ -317,8 +317,12 @@ class TestRouteTests(unittest.TestCase):
         plan = bridge.make_plan('Test', 'host', 'Local', suite='labels')
         self.assertEqual([p.id for p in plan.phases], ['test-structure', 'labels.smoke', 'labels'])
         self.assertEqual(plan.adapter['test_suite'], 'labels')
-        with self.assertRaisesRegex(ValueError, 'Unsupported test suite'):
+        with self.assertRaisesRegex(ValueError, r"'missing' is not declared.*Suites for Test on host: .*labels"):
             bridge.make_plan('Test', 'host', 'Local', suite='missing')
+        undeclared = self.bridge()
+        undeclared.test_suites = []
+        with self.assertRaisesRegex(ValueError, 'declares no test_suites.*build-tests.json'):
+            undeclared.make_plan('Test', 'host', 'Local', suite='labels')
         manifest = json.loads((self.root / 'build-tests.json').read_text())
         manifest['suites'][0]['groups'] = ['validation']
         (self.root / 'build-tests.json').write_text(json.dumps(manifest))

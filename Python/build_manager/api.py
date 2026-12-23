@@ -97,8 +97,17 @@ class ManagerAPI:
                     or any(not isinstance(value, str) for value in exclude_destinations)
                     or set(exclude_destinations) - set(choices.get('selected_destinations', []))):
                 raise ValueError('Exclude only destinations selected by this preset.')
-            choices = dict(choices, selected_destinations=[value for value in choices.get('selected_destinations', [])
-                                                          if value not in exclude_destinations])
+            remaining = [value for value in choices.get('selected_destinations', []) if value not in exclude_destinations]
+            choices = dict(choices, selected_destinations=remaining)
+            if not remaining:
+                # Excluding every destination keeps the preset's platform checks: validation only.
+                if not choices.get('selected_platforms'):
+                    raise ValueError('Excluding every destination leaves no platform validation: '
+                                     'this preset selects no test platforms.')
+                delivery_only = {row['id'] for row in bridge.run_fields
+                                 if row.get('destinations') and not row.get('workflow_option')}
+                choices = dict(choices, goal='validate', run_overrides={
+                    key: value for key, value in choices.get('run_overrides', {}).items() if key not in delivery_only})
         inputs = dict(choices.get('run_overrides', {}))
         if run_overrides is not None:
             from .run_fields import validate_overrides

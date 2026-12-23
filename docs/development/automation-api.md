@@ -182,7 +182,9 @@ The registry accepts either an operation selection (`operation`, `platform`,
 Keep authentication in protected references.
 
 `ManagerAPI.presets(project)`, `save_preset(name, choices, project=..., replace=False)`
-and `prepare_preset(name, project=...)` use the existing registry selection schema.
+and `prepare_preset(name, project=..., exclude_destinations=...)` use the existing registry selection schema.
+Excluding every selected destination prepares the preset as `goal: validate` and
+drops saved inputs that apply only to destinations.
 Preset preparation routes through the ordinary bridge operation/journey validators;
 project code remains isolated. GUI registry values are reused, with no second
 preset store. `start` is prepare plus ordinary supervised execution.

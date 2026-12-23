@@ -236,7 +236,8 @@ def parser_for_cli():
         command.add_argument('--run-value', action='append', default=[], help='Declared field=value for this run only')
         command.add_argument('--output', type=Path, required=True, help='Prepared plan JSON file')
     sub.choices['plan'].add_argument('--exclude-destination', action='append', default=[],
-                                    help='Omit a saved preset delivery destination for this run only')
+                                    help='Omit a saved preset delivery destination for this run only; '
+                                         'excluding every destination prepares validation only')
     sub.add_parser('show-plan', help='Read a trusted plan without executing it').add_argument('plan', type=Path)
     storage = sub.add_parser('storage', help='List or explicitly remove adapter-owned generated outputs')
     storage.add_argument('--project')
@@ -271,7 +272,8 @@ def parser_for_cli():
     start.add_argument('--project')
     start.add_argument('--preset', required=True)
     start.add_argument('--run-value', action='append', default=[], help='Declared field=value for this run only')
-    start.add_argument('--exclude-destination', action='append', default=[], help='Omit one delivery destination for this run; keeps all platform validation')
+    start.add_argument('--exclude-destination', action='append', default=[], help='Omit one delivery destination for this run; keeps all platform validation. '
+                       'Excluding every destination runs the preset as validation only')
     start.add_argument('--output', type=Path, help='Fresh run directory; defaults to project results')
     run = sub.add_parser('run', help='Execute a reviewed trusted plan and return a compact outcome')
     run.add_argument('plan', type=Path)

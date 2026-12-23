@@ -292,7 +292,7 @@ class ProjectBridge:
         suite = values.get('suite')
         if suite and not any(row['id'] == suite and platform in row['platforms']
                              and operation in row['operations'] for row in self.test_suites):
-            raise ValueError('Unsupported test suite for this operation and platform.')
+            raise ValueError(self._unsupported_suite(suite, operation, platform))
         from dataclasses import replace
         from . import test_route
         gates = None
@@ -326,6 +326,29 @@ class ProjectBridge:
     def settings_view(self):
         """Return the project's settings rows, allowing the adapter up to 300 seconds."""
         return self.load_settings(timeout=300)
+
+    def _unsupported_suite(self, suite, operation, platform):
+        """Explain a refused suite: what the descriptor declares, and for which operation and platform."""
+        from . import test_route
+        if not self.test_suites:
+            text = (f'Test suite {suite!r} is not available: this project\'s descriptor declares no '
+                    'test_suites. Declare the suite under test_suites with its operations and platforms, '
+                    'or omit the suite to run the full declared tests.')
+        else:
+            matching = [row['id'] for row in self.test_suites
+                        if platform in row['platforms'] and operation in row['operations']]
+            declared = next((row for row in self.test_suites if row['id'] == suite), None)
+            if declared is None:
+                text = f'Test suite {suite!r} is not declared in this project\'s test_suites.'
+            else:
+                text = (f'Test suite {suite!r} is declared for ' + ', '.join(declared['operations']) + ' on '
+                        + ', '.join(declared['platforms']) + f', not {operation} on {platform}.')
+            text += (f' Suites for {operation} on {platform}: ' + ', '.join(matching) + '.' if matching else
+                     f' No declared suite covers {operation} on {platform}; declared suites: '
+                     + ', '.join(row['id'] for row in self.test_suites) + '.')
+        if test_route.serves(self.descriptor, operation, platform):
+            text += ' Suites in build-tests.json are selectable only once test_suites declares them.'
+        return text
 
     def make_journey(self, goal, platforms, destinations, **options):
         """Prepare a validated journey Plan for a goal across platforms and destinations.
