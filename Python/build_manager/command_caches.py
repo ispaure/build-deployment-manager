@@ -14,7 +14,7 @@ review and bulk cleanup. ``command_caches`` in ``build-project.json`` names them
     Optional wildcard patterns for entries that stay, such as the current engine toolchain. An
     entry that a pattern matches, or that could contain a match, is listed but protected.
 ``operations``
-    Optional names of the operations that write the caches. A run of one of them holds the
+    Optional names of the operations, the test route's included, that use the caches. A run of one holds the
     project's cache slot from its start to its end, so two such runs take turns and cache
     removal waits for neither: it is refused while the slot is held.
 
@@ -60,16 +60,17 @@ def _overlaps(parts, other):
     return all(fnmatchcase(a, b) or fnmatchcase(b, a) for a, b in zip(parts, other))
 
 
-def validate(descriptor):
+def validate(descriptor, operations=None):
+    """Check the declaration; ``operations`` are the names a writer may be, by default the commands."""
     policy = descriptor['command_caches']
     if not isinstance(policy, dict) or 'paths' not in policy or set(policy) - {'paths', 'keep', 'operations'}:
         raise ValueError('command_caches needs paths, with optional keep and operations. Example: ' + EXAMPLE)
     paths, keep, writers = policy['paths'], policy.get('keep', []), policy.get('operations', [])
     if not isinstance(paths, list) or not paths or not isinstance(keep, list) or not isinstance(writers, list):
         raise ValueError('command_caches paths, keep and operations must be lists. Example: ' + EXAMPLE)
-    operations = descriptor['commands']['operations']
+    operations = list(descriptor['commands']['operations'] if operations is None else operations)
     if any(not isinstance(name, str) or name not in operations for name in writers) or len(set(writers)) != len(writers):
-        raise ValueError('command_caches operations must name declared command operations once each.')
+        raise ValueError('command_caches operations must name declared command or test-route operations once each.')
     protected = [name.split('/') for name in descriptor['commands']['source']]
     protected.append(descriptor.get('results', 'test-results/build-manager').split('/'))
     for value in paths:

@@ -347,8 +347,9 @@ def test_plan(project, operation, target, backend, values, cancelled=lambda: Fal
         identity = {'files_sha256': hashes, 'selection': 'captured working-tree',
                     'test_route': dict(group=suite or route['group'],
                                        route_sha256=_digest(route))}
+        from .command_project import cache_slot
         return Plan(descriptor['name'], operation, identity, checks, str(workspace), backend=backend, effect='test',
-                    max_workers=route['max_workers'])
+                    max_workers=route['max_workers'], **cache_slot(descriptor, [operation]))
     except BaseException:
         shutil.rmtree(workspace, ignore_errors=True)
         raise

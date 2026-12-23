@@ -258,6 +258,13 @@ class TestRouteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'test_route operation'):
             read_project_descriptor(self.root)
 
+    def test_the_route_operation_can_hold_the_command_cache_slot(self):
+        data = self.command_descriptor()
+        data['command_caches'] = dict(paths=['tmp/build/Library'], operations=['Test', 'Build'])
+        (self.root / 'build-project.json').write_text(json.dumps(data))
+        plan = self.bridge().make_plan('Test', 'host', 'Local')
+        self.assertEqual(plan.resources, {'project-caches:org.example.route-commands': 1})
+
     # Test plans
 
     def test_bridge_test_plan_is_built_by_the_manager_and_runs(self):

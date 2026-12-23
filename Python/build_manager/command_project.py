@@ -81,9 +81,6 @@ def normalize(descriptor):
     if 'command_storage' in descriptor:
         from .command_storage import validate_policy
         validate_policy(descriptor['command_storage'], operations)
-    if 'command_caches' in descriptor:
-        from .command_caches import validate as validate_caches
-        validate_caches(descriptor)
     from .credentials import reject_secrets
     reject_secrets(spec)
     from .command_settings import entries
@@ -105,6 +102,10 @@ def normalize(descriptor):
         validate_suites(descriptor.get('test_suites', []), expected)
         if any(set(row['operations']) != {route['operation']} for row in descriptor.get('test_suites', [])):
             raise ValueError('Command project suites are selectable only for the test_route operation.')
+    if 'command_caches' in descriptor:
+        # The test route's operation can hold the cache slot like a command operation.
+        from .command_caches import validate as validate_caches
+        validate_caches(descriptor, expected['operations'])
     if 'capabilities' in descriptor and descriptor['capabilities'] != expected:
         raise ValueError('Command capabilities are derived from operations; remove conflicting capabilities.')
     if 'journey' in descriptor:

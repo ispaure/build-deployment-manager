@@ -132,7 +132,7 @@ class CommandCacheTests(unittest.TestCase):
                                (['../elsewhere'], 'last component')):
             with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, message):
                 normalize(dict(self.data, command_caches=dict(paths=paths)))
-        with self.assertRaisesRegex(ValueError, 'declared command operations'):
+        with self.assertRaisesRegex(ValueError, 'declared command or test-route operations'):
             normalize(dict(self.data, command_caches=dict(paths=['tmp/build/Library'], operations=['Ship'])))
         with self.assertRaisesRegex(ValueError, 'Example'):
             normalize(dict(self.data, command_caches=dict(caches=['tmp/build'])))

@@ -392,7 +392,8 @@ object to `build-project.json`:
 Each run of a command project prepares its own workspace, so runs of one project
 are not serialized by default. Runs of different operations can overlap, and
 only resources a step declares make them wait. Operations listed in
-`command_caches.operations` hold the project's cache slot
+`command_caches.operations`, which may include the
+[test route](test-manifests.md#manager-test-route)'s operation, hold the project's cache slot
 (`project-caches:<project_id>`) for the whole run. A second such run waits,
 up to its longest step timeout, until the first ends. Cache removal from
 storage review is refused while the slot is held, so a cleanup never deletes a
