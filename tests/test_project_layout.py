@@ -64,7 +64,8 @@ class ProjectLayoutTests(unittest.TestCase):
         self.write('Python/commonUtils/__init__.py')
         self.write('tool_pkg/__init__.py')
         self.write('signing/AuthKey_ABC.p8', 'never read')
-        self.write('tests/test_repo.py', 'rules = (ROOT / ".gitignore").read_text()\nassertNotIn(".git", parts)\n')
+        self.write('tests/test_repo.py', 'ROOT = Path(__file__).resolve().parents[1]\n'
+                   'rules = (ROOT / ".gitignore").read_text()\nassertNotIn(".git", parts)\n')
         descriptor['commands']['operations']['Release'] = [dict(id='release', effect='build',
                                                                argv=['bash', '{project}/scripts/release.sh'])]
         self.commit()
@@ -138,6 +139,31 @@ class ProjectLayoutTests(unittest.TestCase):
                       {'commonutils': '../commonUtils'}):
             with self.subTest(layout=wrong), self.assertRaisesRegex(ValueError, 'layout'):
                 project_layout.validate(wrong)
+
+    def test_only_reads_of_the_checkout_itself_count_not_fixture_repositories(self):
+        reaches = project_layout._reaches_checkout
+        fixture = '''
+class T:
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / '.git').mkdir()
+        source = self.root / 'source'
+        (source / '.gitattributes').write_text('* text')
+        subprocess.run(['git', 'check-ignore', 'x'], cwd=self.root)
+        subprocess.run(['git', '-C', str(source), 'check-ignore', 'x'])
+'''
+        self.assertFalse(reaches(fixture))
+        for reading in ('ROOT = Path(__file__).resolve().parents[1]\n(ROOT / "docs" / ".gitignore").read_text()',
+                        'HERE = os.path.dirname(__file__)\nTOP = os.path.dirname(HERE)\n'
+                        'open(os.path.join(TOP, ".gitmodules"))',
+                        'class T:\n    def setUp(self):\n        self.checkout = Path(__file__).parents[1]\n'
+                        '    def test(self):\n        (self.checkout / ".gitattributes").read_text()',
+                        '(Path.cwd() / ".gitignore").exists()',
+                        'subprocess.run(["git", "check-ignore", "-q", "tmp/x"])',
+                        'ROOT = Path(__file__).parent\nsubprocess.run(["git", "check-ignore", "x"], cwd=ROOT)'):
+            with self.subTest(reading=reading):
+                self.assertTrue(reaches(reading))
+        self.assertFalse(reaches('this is not python ('))
 
     def test_outside_a_git_work_tree_nothing_is_reported(self):
         plain = self.root.parent / 'plain'

@@ -31,8 +31,7 @@ SECRETS = ('*.p8', '*.p12', '*.pfx', '*.mobileprovision', '*.provisionprofile', 
            'secrets.json', 'secrets.local.*')
 # A test that reads these by path passes in a checkout and fails in a capture, which holds only
 # commands.source; and under tmp/, where captures live, git check-ignore calls every path ignored.
-CHECKOUT_ONLY = re.compile(r"""(?:/\s*|join\([^)\n]*,\s*|open\(\s*)['"]\.git(?:ignore|attributes|modules)?['"/]"""
-                           r'|check-ignore')
+GIT_NAMES = ('.git', '.gitignore', '.gitattributes', '.gitmodules')
 GIT_FILES = ('.gitignore', '.gitattributes', '.gitmodules')
 TEST_FILE = re.compile(r'(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$)')
 SCRIPT_SUFFIXES = ('.py', '.sh', '.command', '.zsh', '.bash', '.rb', '.js', '.mjs', '.ps1')
@@ -89,6 +88,85 @@ def upstream(descriptor):
 
 def within(path, names):
     return any(path == name or path.startswith(name + '/') for name in names)
+
+
+ROOT_CONSTANT = re.compile(r'[A-Z0-9_]*(ROOT|CHECKOUT|REPO|REPOSITORY)[A-Z0-9_]*')
+PATH_METHODS = ('resolve', 'absolute', 'expanduser', 'joinpath', 'with_name', 'with_suffix')
+PATH_FUNCTIONS = ('Path', 'PurePath', 'PurePosixPath', 'dirname', 'abspath', 'realpath', 'join', 'normpath', 'fspath',
+                  'str')
+
+
+def _reaches_checkout(text):
+    """Whether test source reads Git's files from the checkout it sits in, or runs git check-ignore there.
+
+    A checkout root is ``__file__``, ``Path.cwd()``/``os.getcwd()`` (a run's working folder is the
+    capture), an upper-case constant named like one (``ROOT``, ``support.PROJECT_ROOT``), or a name
+    or attribute assigned a path derived from a root (``parents[1]``, ``/``, ``os.path.dirname``).
+    A Git file joined onto a root (``ROOT / '.gitignore'``, ``os.path.join(ROOT, '.git')``) counts;
+    one joined onto a fixture repository in a temporary folder does not. ``git check-ignore``
+    counts when it runs without a ``cwd`` or ``-C`` of its own, or with one that is a root.
+    """
+    import ast
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    names, attributes = set(), set()
+
+    def rooted(node):
+        if isinstance(node, ast.Name):
+            return node.id == '__file__' or node.id in names or bool(ROOT_CONSTANT.fullmatch(node.id))
+        if isinstance(node, ast.Attribute):
+            return (node.attr in attributes or bool(ROOT_CONSTANT.fullmatch(node.attr))
+                    or node.attr in ('parent', 'parents') and rooted(node.value))
+        if isinstance(node, ast.Subscript):
+            return rooted(node.value)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return rooted(node.left)
+        if isinstance(node, ast.Call):
+            function = node.func
+            if isinstance(function, ast.Attribute) and function.attr in ('cwd', 'getcwd'):
+                return True
+            if isinstance(function, ast.Attribute) and function.attr in PATH_METHODS:
+                return rooted(function.value)
+            called = function.attr if isinstance(function, ast.Attribute) else getattr(function, 'id', '')
+            return called in PATH_FUNCTIONS and bool(node.args) and rooted(node.args[0])
+        return False
+
+    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value]
+    for _ in range(3):  # roots derived from roots, a few steps deep
+        for node in assignments:
+            if rooted(node.value):
+                for target in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                    if isinstance(target, ast.Name):
+                        names.add(target.id)
+                    elif isinstance(target, ast.Attribute):
+                        attributes.add(target.attr)
+
+    def git_name(node):
+        return (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and PurePosixPath(node.value.strip('/') or '.').parts[:1] in ((name,) for name in GIT_NAMES))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and git_name(node.right) and rooted(node.left):
+            return True
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        called = function.attr if isinstance(function, ast.Attribute) else getattr(function, 'id', '')
+        if called in ('join', 'joinpath') and any(git_name(argument) for argument in node.args):
+            base = node.args[0] if called == 'join' else function.value
+            if rooted(base):
+                return True
+        if node.args and isinstance(node.args[0], (ast.List, ast.Tuple)) and any(
+                isinstance(item, ast.Constant) and item.value == 'check-ignore' for item in node.args[0].elts):
+            argv = node.args[0].elts
+            places = [keyword.value for keyword in node.keywords if keyword.arg == 'cwd']
+            places += [argv[index + 1] for index, item in enumerate(argv[:-1])
+                       if isinstance(item, ast.Constant) and item.value == '-C']
+            if not places or any(rooted(place) for place in places):
+                return True
+    return False
 
 
 def _git(root, *arguments):
@@ -219,7 +297,7 @@ def check(root, descriptor):
             text = (root / path).read_bytes()[:TEST_SCAN_BYTES].decode('utf-8', 'replace')
         except OSError:
             continue
-        if CHECKOUT_ONLY.search(text):
+        if _reaches_checkout(text):
             reads.append(path)
     if reads:
         report('checkout_only_reads', 'Tests read .git, .gitignore or .gitattributes, or call git check-ignore. '

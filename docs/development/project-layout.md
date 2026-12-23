@@ -71,7 +71,11 @@ folder as they skip `vendor/`.
 | `commands.source` lists `.gitignore`, `.gitattributes` or `.gitmodules` | Remove them: no step should need them. |
 
 The check reads Git's file lists and the root folder only. It never opens a
-project file except tracked test sources, which it scans for the reads above.
+project file except tracked test sources, which it parses for the reads above.
+It flags a Git file joined onto the checkout's root (`__file__`, the working
+folder, a constant such as `ROOT` or `PROJECT_ROOT`, or a path derived from
+one) and a `git check-ignore` run there. A fixture repository a test builds in
+a temporary folder isn't flagged, so name its paths plainly.
 
 ## Tests in captured runs
 
