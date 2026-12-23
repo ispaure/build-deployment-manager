@@ -124,10 +124,17 @@ def cancellation():
             signal.signal(name, handler)
 
 
+def reconciler_for(args):
+    if not args.reconcile:
+        return None
+    from .models import Plan
+    from .reconcilers import reconciler
+    return reconciler(Plan.load(args.output / 'plan.json'))
+
+
 def authorize_deliveries(plan):
-    from .workflows import apply_start_review_policy
-    reviewed = apply_start_review_policy(plan)
-    return replace(reviewed, settings=dict(reviewed.settings, authorize_deliveries_at_start=True))
+    from .workflows import authorize_deliveries as authorize
+    return authorize(plan)
 
 
 def parser_for_cli():
@@ -285,6 +292,8 @@ def parser_for_cli():
     resume.add_argument('--approve-step', action='append', default=[], metavar='STEP',
                         help='Authorize this named pending action using its verified retained artifacts; requires --confirm. Use --no-retry-failed to preserve other failed branches')
     resume.add_argument('--engine-review-identity', help='Explicitly reviewed old/new engine identity from review; preserves provenance')
+    resume.add_argument('--reconcile', action='store_true',
+                        help="Check unknown device installs on the device first: passed with proof, else installed again")
     cancel = sub.add_parser('cancel', help='Request cooperative cancellation of an admitted live run; does not wait for cleanup')
     cancel.add_argument('output', type=Path)
     cancel.add_argument('--expect-identity', required=True, help='Reviewed plan SHA256')
@@ -507,6 +516,7 @@ def execute(args, api):
                               approval_identities=assignments(args.approval_identity) if command == 'resume' else None,
                               approve_steps=args.approve_step if command == 'resume' else (),
                               expected_identity=args.expect_identity, engine_review=args.engine_review_identity if command == 'resume' else None, cancelled=cancelled,
+                              reconcile=reconciler_for(args) if command == 'resume' else None,
                               event=event if args.events else None, event_format=args.event_format,
                               maintenance=lambda plan: api.storage_maintenance(plan, output=args.output),
                               preset=args.preset if command == 'start' else None)

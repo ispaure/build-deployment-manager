@@ -22,6 +22,50 @@ def require_build_only(plan):
         raise ValueError('Build only requires build steps and permits inspection only; tests and delivery actions are excluded.')
 
 
+def authorize_deliveries(plan):
+    """The start-review policy plus authorizing every delivery when the run starts."""
+    from dataclasses import replace
+    reviewed = apply_start_review_policy(plan)
+    return replace(reviewed, settings=dict(reviewed.settings, authorize_deliveries_at_start=True))
+
+
+def started_identities(plan):
+    """Identities the prepared plan may take when it starts: the GUI and CLI apply these after preparation."""
+    identities = set()
+    for transform in (apply_start_review_policy, authorize_deliveries):
+        try:
+            identities.add(transform(plan).identity)
+        except ValueError:
+            continue
+    return sorted(identities - {plan.identity})
+
+
+def unstarted_candidates(plan, limit=4):
+    """Plans the start-review transforms could have produced ``plan`` from, for receipts that predate
+    ``started_identities``. A candidate counts only when its SHA-256 identity equals the recorded one."""
+    from dataclasses import replace
+    from itertools import product
+    settings = dict(plan.settings)
+    authorized = settings.pop('authorize_deliveries_at_start', None) is True
+    base = replace(plan, settings=settings) if authorized else plan
+    changed = [index for index, phase in enumerate(base.phases) if phase.approval_required is False
+               and (phase.effect if phase.effect != 'inherit' else base.effect) in {'upload', 'publish', 'dispatch'}]
+    if len(changed) > limit:
+        return
+    yield base
+    for choices in product(range(4), repeat=len(changed)):
+        phases = list(base.phases)
+        for index, choice in zip(changed, choices):
+            phase = phases[index]
+            phases[index] = replace(phase, approval_required=True,
+                                    effect=phase.effect if choice & 1 else 'inherit',
+                                    provider=phase.provider if choice & 2 else '')
+        try:
+            yield replace(base, phases=tuple(phases))
+        except ValueError:
+            continue
+
+
 def apply_start_review_policy(plan):
     """Bind fresh plan review to selected deliveries and hosted checks."""
     from dataclasses import replace

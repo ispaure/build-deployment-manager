@@ -29,6 +29,24 @@ def continuation_label(report):
     return 'Retry unfinished steps…'
 
 
+def reconciliation_text(steps):
+    names = ', '.join(steps)
+    return ('These installs stopped without a known outcome: ' + names + '.\n\n'
+            'The Manager will read each device first. An install counts as done only when the new app '
+            'replaced the earlier copy; otherwise it is installed again, which keeps the app\'s data.')
+
+
+def _reconcilable(output, unknown):
+    if not unknown:
+        return []
+    try:
+        from .models import Plan
+        from .reconcilers import reconcilable
+        return reconcilable(Plan.load(Path(output) / 'plan.json'), unknown)
+    except (OSError, ValueError):
+        return []
+
+
 def continuation_guidance(report, output):
     rows = report['phases']
     completed = [row['id'] for row in rows
@@ -53,7 +71,12 @@ def continuation_guidance(report, output):
         if failed:
             actions.append(dict(id='retry-failed', label='Retry failed checks and their blocked steps',
                                 argv=['build-manager', 'resume', output]))
+        checked = _reconcilable(output, unknown)
+        if checked and len(checked) == len(unknown):
+            actions.append(dict(id='reconcile', label='Check unknown device installs, then install again where unproven',
+                                argv=['build-manager', 'resume', output, '--reconcile', '--confirm']))
     return dict(completed_actions=completed, pending_actions=pending, failed_steps=failed,
                 unknown_steps=unknown, next_actions=actions,
-                warning='Unknown external outcomes require reconciliation and are never repeated automatically.'
+                warning=('Unknown external outcomes require reconciliation and are never repeated automatically.'
+                         + (' Device installs can be checked with resume --reconcile.' if _reconcilable(output, unknown) else ''))
                         if unknown else '')

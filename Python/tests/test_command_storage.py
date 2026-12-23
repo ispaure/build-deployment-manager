@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from build_manager.bridge import ProjectBridge
+from build_manager.models import Plan
 from build_manager.cli import main
 from build_manager.locking import operation_lock_path, workspace_lock
 from build_manager.registry import Registry, read_project_descriptor
@@ -204,6 +205,35 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertTrue(all('missing or changed' in r['protected'] for r in rows), rows)
         _, _, receipt = self.start()
         self.assertTrue((changed / 'source/build/example/scratch').is_file())
+
+    def test_maintenance_accepts_a_plan_authorized_after_preparation(self):
+        # The CLI and GUI rewrite the prepared plan as it starts, which changes its identity.
+        self.registry.trust(self.key)
+        self.number += 1
+        output = self.root / 'tmp/test-results' / f'proof-{self.number}'
+        result = self.cli('start', '--project', self.key, '--preset', 'native', '--output', output,
+                          '--authorize-deliveries', '--confirm')
+        self.assertEqual(result['storage_maintenance']['status'], 'passed', result['storage_maintenance'])
+        plan = Plan.load(output / 'plan.json')
+        receipt = json.loads((Path(plan.workspace).parent / ('.' + Path(plan.workspace).name
+                                                             + '.command-storage.json')).read_text())
+        self.assertIn(plan.identity, receipt['started_identities'])
+        self.assertNotEqual(plan.identity, receipt['plan_identity'])
+
+    def test_a_receipt_from_before_started_identities_is_matched_by_its_exact_hash(self):
+        from dataclasses import replace
+        from build_manager import Phase
+        from build_manager.command_storage import _prepared_as
+        from build_manager.workflows import authorize_deliveries
+        upload = Phase('upload-testflight', ('python', 'upload.py'), str(self.root), effect='upload', provider='testflight')
+        build = Phase('build', ('python', 'build.py'), str(self.root), effect='build')
+        prepared = Plan('Example', 'Deliver', {}, (build, upload), str(self.root / 'workspace'))
+        started = authorize_deliveries(prepared)
+        self.assertTrue(_prepared_as(started, dict(plan_identity=prepared.identity)))
+        other = replace(prepared, phases=(build, replace(upload, argv=('python', 'other.py'))))
+        self.assertFalse(_prepared_as(authorize_deliveries(other), dict(plan_identity=prepared.identity)))
+        # A receipt that lists its started identities is never guessed at.
+        self.assertFalse(_prepared_as(started, dict(plan_identity=prepared.identity, started_identities=[])))
 
     def test_completed_retention_keeps_latest_payload_and_compact_history(self):
         self.data['command_storage'].update(keep_completed=2, max_completed_bytes=0)

@@ -95,6 +95,15 @@ verified identity internally. When another branch failed, add
 action's outcome even if the aggregate result stays failed. An unknown external
 outcome needs reconciliation before replay.
 
+A device install whose connection dropped can be settled with
+`resume RUN --reconcile --confirm`, or with **Continue** in History, which asks
+first. The Manager reads the device. The install counts as done only when the
+app has this build's version and the device gave it a new bundle folder, which
+shows the new copy replaced the earlier one. Otherwise it installs again: the
+same app is installed in place and keeps its data. A matching build number
+alone proves nothing, because an earlier build may share it. Uploads and other
+provider actions have no reconciler; check them with their provider.
+
 For selected Firebase, TestFlight and GitHub actions, a preset workflow can opt
 into authorization at start. Use `plan --preset NAME --authorize-deliveries`,
 inspect the resulting plan, then use `run --confirm --expect-identity PLAN_SHA256`.

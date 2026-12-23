@@ -79,6 +79,33 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(launch.call_args.kwargs['resume'])
         self.assertFalse(effect.exists())
 
+    def test_gui_continuation_checks_an_unknown_device_install_after_asking(self):
+        import sys
+        from PySide6.QtWidgets import QMessageBox
+        folder = self.root / 'unknown-install'
+        folder.mkdir()
+        install = Phase('install-ios-devices-1-Phone', (sys.executable, '-B', '-m', 'build_manager.device_install',
+                        'install', 'ios', '--device', '00008130-001C30122612001C', '--package', str(self.root / 'a.zip'),
+                        '--receipt', str(self.root / 'r.json')), str(self.root), effect='deploy', approval_required=False)
+        plan = Plan('Fixture', 'deliver', {'commit': 'fixed'}, (install,), str(self.root / 'workspace'))
+        plan.save(folder / 'plan.json')
+        result = folder / 'result.json'
+        result.write_text(json.dumps(dict(schema=1, status='unknown', plan_identity=plan.identity,
+                                          phases=[dict(id=install.id, status='unknown')])))
+        panel = ManagerPanel(fixtures.OtherProject(self.root))
+        self.addCleanup(panel.close)
+        for answer, launched in ((QMessageBox.StandardButton.No, False), (QMessageBox.StandardButton.Yes, True)):
+            with patch('build_manager.ui.QMessageBox.exec', return_value=answer) as asked, \
+                    patch.object(panel, 'confirm_continuation', return_value=True), \
+                    patch.object(panel.session, 'launch') as launch:
+                panel.resume_workflow(result)
+                self.wait_review(panel)
+                asked.assert_called_once()
+                self.assertEqual(launch.called, launched)
+                if launched:
+                    self.assertTrue(launch.call_args.kwargs['reconcile'])
+                    self.assertTrue(launch.call_args.kwargs['resume'])
+
     def test_ready_delivery_selection_preserves_failed_leg_through_gui_transport(self):
         from dataclasses import replace
         import sys

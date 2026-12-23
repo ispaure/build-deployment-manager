@@ -46,7 +46,7 @@ class RunSession(QObject):
             self.clock.stop()
 
     def launch(self, interpreter, plan_path, output, *, resume=False, confirmed=False, approvals=(), engine_review=None,
-               retry_failed=True, preset=None):
+               retry_failed=True, preset=None, reconcile=False):
         if not resume and not retry_failed:
             raise ValueError('Preserving failed steps requires a retained run.')
         suffix = '.resume-' + uuid4().hex + '.cancel' if resume else '.cancel'
@@ -69,6 +69,8 @@ class RunSession(QObject):
             arguments += ['--preset', preset]
         if engine_review is not None:
             arguments += ['--engine-review-identity', engine_review]
+        if reconcile and resume:
+            arguments.append('--reconcile')
         for approval in approvals:
             arguments += ['--approve-step', approval.step,
                           '--approval-identity', approval.step + '=' + approval.identity]

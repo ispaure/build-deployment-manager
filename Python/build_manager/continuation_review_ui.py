@@ -17,6 +17,8 @@ class VerifiedContinuation:
     steps: tuple
     approvals: tuple
     engine_change: object = None
+    reconcile: tuple = ()  # Unknown steps the Manager checks before continuing (see reconcilers).
+    reconcile_required: bool = False  # Nothing else can run without checking them.
 
 
 class VerifyContinuationTask(QRunnable):
@@ -46,14 +48,17 @@ class VerifyContinuationTask(QRunnable):
             independent = [phase for phase in plan.phases
                            if states.get(phase.id) not in {'passed', 'unknown'}
                            and (phase.always or not transitive_dependency_ids(plan, phase.id).intersection(unknown))]
-            if unknown and not independent:
+            from .reconcilers import reconcilable
+            checked = tuple(reconcilable(plan, sorted(unknown)))
+            if unknown and not independent and len(checked) != len(unknown):
                 raise ValueError('Uncertain effects require reconciliation; no independent steps remain to continue.')
             steps = tuple(row['id'] for row in report['phases'] if row['status'] == 'awaiting_review')
             approvals = tuple(approve(plan, step, report, cancelled=self.cancelled.is_set) for step in steps)
             check_cancelled(self.cancelled.is_set)
             from .identity import capture_engine_source_identity, engine_review
             change = engine_review(report.get('engine'), capture_engine_source_identity())
-            value = VerifiedContinuation(self.path, plan, report, steps, approvals, change)
+            value = VerifiedContinuation(self.path, plan, report, steps, approvals, change, checked,
+                                         bool(checked) and not independent)
             self.results.put((self.revision, value, None))
         except Exception as error:
             from .preparation_ui import failure_text

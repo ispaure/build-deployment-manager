@@ -345,6 +345,14 @@ Compaction runs in the storage maintenance after each successful run, and
 it records the payloads of runs completed before `keep_completed` was set
 when it first reaches them, so turning the setting on also compacts those.
 
+Each prepared workspace has a receipt binding it to its plan identity. The GUI
+and `--authorize-deliveries` rewrite a plan as it starts (the start-review
+policy, and authorizing deliveries at start). The receipt therefore also lists
+those `started_identities`, and maintenance accepts the run under any of them.
+For receipts written before that list existed, maintenance accepts the plan
+only if undoing those rewrites gives a plan whose SHA-256 equals the recorded
+identity.
+
 ## Small adapter facade
 
 `build_manager.adapter_sdk` exposes API_VERSION, Plan, Phase, load_profile,

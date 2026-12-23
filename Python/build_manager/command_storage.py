@@ -175,7 +175,23 @@ def record_preparation(project, plan):
     path = _plain(_receipt(workspace))
     if path.exists():
         raise ValueError('Command workspace already has a storage receipt.')
-    save_json(path, _identity(plan, workspace))
+    from .workflows import started_identities
+    save_json(path, dict(_identity(plan, workspace), started_identities=started_identities(plan)))
+
+
+def _prepared_as(plan, receipt):
+    """Whether ``plan`` is the plan this workspace was prepared for, or the same plan as it started.
+
+    The GUI and the CLI apply the start-review policy (and may authorize deliveries) after the
+    adapter prepared the plan, which changes its identity. Receipts list those identities; for
+    older ones, a plan the transforms could have started from must hash to the recorded identity.
+    """
+    if plan.identity == receipt['plan_identity'] or plan.identity in receipt.get('started_identities', ()):
+        return True
+    if 'started_identities' in receipt:
+        return False
+    from .workflows import unstarted_candidates
+    return any(candidate.identity == receipt['plan_identity'] for candidate in unstarted_candidates(plan))
 
 
 def _read(project, workspace):
@@ -194,7 +210,9 @@ def _read(project, workspace):
             or receipt['adapter'].get('checkout') != str(project.root)
             or receipt['adapter'].get('project_id') != project.descriptor['project_id']
             or not isinstance(receipt.get('operation'), str)
-            or not isinstance(receipt.get('plan_identity'), str)):
+            or not isinstance(receipt.get('plan_identity'), str)
+            or not isinstance(receipt.get('started_identities', []), list) or len(receipt.get('started_identities', [])) > 4
+            or any(not isinstance(value, str) for value in receipt.get('started_identities', []))):
         raise ValueError('Foreign or changed workspace ownership.')
     completed = {'output', 'output_id', 'directories', 'used_ns'}
     if completed.intersection(receipt) and (
@@ -227,9 +245,11 @@ def _saved_run(project, workspace, output, identity, *, discard_payload=False):
             if not path.is_file() or path.stat().st_size > MAX_RESULT_BYTES:
                 raise ValueError('Run evidence is missing or too large.')
         plan, report = load_run(output / 'result.json')
-        if (plan.workspace != str(workspace) or plan.identity != identity or
+        accepted = {receipt['plan_identity'], *receipt.get('started_identities', ())}
+        if (plan.workspace != str(workspace) or identity not in accepted and identity != plan.identity
+                or not _prepared_as(plan, receipt) or
                 any(not (_same_id if key == 'directory_id' else operator.eq)(receipt.get(key), value)
-                    for key, value in _identity(plan, workspace).items())):
+                    for key, value in _identity(plan, workspace).items() if key != 'plan_identity')):
             raise ValueError('Saved plan and workspace preparation identity disagree.')
         if (report.get('source') != plan.source or report.get('project') != plan.project
                 or report.get('operation') != plan.operation):

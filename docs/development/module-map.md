@@ -119,7 +119,8 @@ through them.
 | --- | --- |
 | `deployment_commands` | Interactive project deployment commands. |
 | `retained_delivery` | Fresh delivery from retained inputs. |
-| `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`. |
+| `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`; `reconcile` settles an install whose outcome is unknown. |
+| `reconcilers` | The Manager's `reconcile` callback for `resume --reconcile` and History: settles unknown device installs, refuses other steps. |
 | `device_inventory` | Devices tab data: catalog devices, verified installs from saved runs, captured-source comparisons and read-only reachability. |
 | `device_retry` | Reviewed device reinstallation. |
 | `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system, plus the checkout's own launch script for this system; never on test infrastructure. |

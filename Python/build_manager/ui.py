@@ -1138,6 +1138,11 @@ class ManagerPanel(QWidget):
                 box.setDefaultButton(QMessageBox.StandardButton.No)
                 if box.exec() != QMessageBox.StandardButton.Yes:
                     return
+            reconcile = tuple(getattr(continuation, 'reconcile', ()) or ())
+            if reconcile and not self.confirm_reconciliation(reconcile):
+                if getattr(continuation, 'reconcile_required', False):
+                    return
+                reconcile = ()  # Continue the independent steps; the installs stay unknown.
             self.present_plan(plan)
             self.initialize_results_workspace(plan, previous['phases'])
             self.plan = None
@@ -1172,9 +1177,18 @@ class ManagerPanel(QWidget):
             self.set_busy(True)
             self.session.launch(self.project.interpreter, result.parent / 'plan.json', result.parent,
                                 resume=True, confirmed=confirmed, approvals=approvals,
-                                engine_review=engine_change['identity'] if engine_change else None, **retry_options)
+                                engine_review=engine_change['identity'] if engine_change else None,
+                                reconcile=bool(reconcile), **retry_options)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
             self.report_error('Run could not continue', str(error), error)
+
+    def confirm_reconciliation(self, steps):
+        """Ask before reading devices to settle installs whose outcome is unknown."""
+        from .continuation_actions import reconciliation_text
+        box = QMessageBox(QMessageBox.Icon.Question, 'Check unfinished installs', reconciliation_text(steps),
+                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+        box.setDefaultButton(QMessageBox.StandardButton.Yes)
+        return box.exec() == QMessageBox.StandardButton.Yes
 
     def confirm_continuation(self, plan, previous, steps):
         from .run_ui import plan_overview

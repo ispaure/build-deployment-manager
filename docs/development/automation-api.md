@@ -124,6 +124,12 @@ under the run's supervisor lock. Return an evidenced receipt with `status='passe
 for an already completed effect, or `status='not-performed'` to mark it interrupted
 and eligible for the existing retry/review rules. Other receipt statuses fail
 closed. Without this callback, unknown effects remain unknown and are not replayed.
+`build_manager.reconcilers.reconciler(plan)` is the Manager's own callback, used by
+`resume --reconcile` and the History continuation. It settles only the Manager's
+device installs (`python -m build_manager.device_install install ...`); any other
+unknown step raises an error naming it. `device_install.reconcile` needs the
+attempt record's `before` listing (the app's bundle folder before the install) to
+return `passed`. It keeps the unknown attempt record as `*.attempt-OPERATION.json`.
 
 New phase attempts retain an operation-ID-bound `*.launch.json` record.
 `launching` is persisted before the process constructor; `started` follows its

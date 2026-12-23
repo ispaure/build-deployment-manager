@@ -22,6 +22,7 @@ def main():
     parser.add_argument('--no-retry-failed', action='store_true',
                         help='Resume independently ready work, preserving failed checks and blocked steps')
     parser.add_argument('--engine-review-identity', help='Explicitly reviewed old/current manager identity binding')
+    parser.add_argument('--reconcile', action='store_true', help='Check unknown device installs before resuming')
     parser.add_argument('--approval-identity', action='append', default=[], help='Reviewed STEP=SHA256 identity; rechecked before continuation')
     parser.add_argument('--approve-step', action='append', default=[])
     parser.add_argument('--cancel-file', type=Path, help='Owned cancellation request marker from a local UI')
@@ -47,6 +48,7 @@ def main():
             print(json.dumps(value), flush=True)
     try:
         plan = Plan.load(args.plan)
+        from .reconcilers import reconciler
         approvals = []
         identities = {}
         for value in args.approval_identity:
@@ -68,6 +70,7 @@ def main():
         report = Executor(cancelled=cancelled, event=event, event_format=args.event_format).run(
             plan, args.output, confirmed=args.confirm, resume=args.resume, approvals=approvals,
             engine_review=args.engine_review_identity, retry_failed=not args.no_retry_failed,
+            reconcile=reconciler(plan) if args.reconcile and args.resume else None,
             preset=None if args.resume else args.preset)
     except (OSError, ValueError, RuntimeError) as error:
         print(json.dumps(dict(type='error', error=str(error))), flush=True)
