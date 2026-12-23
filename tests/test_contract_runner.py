@@ -39,6 +39,27 @@ class ContractRunnerTests(unittest.TestCase):
             self.assertEqual(failed, [('test_b.py', 1), ('test_d.py', 1)])
             self.assertEqual(sorted(calls), ['test_a.py', 'test_b.py', 'test_c.py', 'test_d.py'])
 
+    def test_fixtures_queue_in_their_own_line_without_load_gating(self):
+        from build_manager.resources import HostResourceSlots
+        from build_manager.scheduler import machine_settings
+        with TemporaryDirectory() as folder:
+            (Path(folder) / 'test_a.py').write_text('')
+            seen = []
+            def execute(argv, *, env):
+                directory = env['BUILD_MANAGER_RESOURCES']
+                with patch.dict(os.environ, {'BUILD_MANAGER_RESOURCES': directory}):
+                    seen.append((HostResourceSlots().directory, machine_settings(directory)['admission']['heavy']))
+                return SimpleNamespace(returncode=0)
+            with patch.dict(os.environ, {'BUILD_MANAGER_RESOURCES': ''}):
+                self.assertEqual(run_modules(folder, runner=execute), [])
+            (directory, heavy), = seen
+            self.assertEqual(heavy, [])
+            self.assertFalse(directory.exists())  # removed with the run
+            # A caller's own line is kept.
+            with patch.dict(os.environ, {'BUILD_MANAGER_RESOURCES': str(Path(folder) / 'mine')}):
+                run_modules(folder, runner=execute)
+            self.assertEqual(seen[-1][0], Path(folder) / 'mine')
+
     def test_named_modules_are_selected_and_unknown_names_are_rejected(self):
         with TemporaryDirectory() as folder:
             for name in ('test_a.py', 'test_b.py'):

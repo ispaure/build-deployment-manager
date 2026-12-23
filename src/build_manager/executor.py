@@ -162,6 +162,27 @@ def phase_environment(phase):
     return environment
 
 
+CACHE_FOLDERS = {'PYTHONPYCACHEPREFIX': 'pycache', 'RUFF_CACHE_DIR': 'ruff-cache', 'MYPY_CACHE_DIR': 'mypy-cache'}
+
+
+def cache_environment(workspace):
+    """Variables that keep tool caches under the project's ``tmp/`` instead of its source folders.
+
+    The project's ``tmp/`` is the one above the run's ``tmp/build-manager`` workspace; a run kept
+    elsewhere uses ``caches`` beside its workspace. pytest's cache goes there too, through
+    ``PYTEST_ADDOPTS``. A step's own values win.
+    """
+    workspace = Path(workspace)
+    folder = next((parent.parent / 'caches' for parent in workspace.parents
+                   if parent.name == 'build-manager' and parent.parent.name == 'tmp'), workspace.parent / 'caches')
+    values = {name: str(folder / child) for name, child in CACHE_FOLDERS.items()}
+    addopts = os.environ.get('PYTEST_ADDOPTS', '')
+    if 'cache_dir' not in addopts:
+        import shlex
+        values['PYTEST_ADDOPTS'] = f'{addopts} -o {shlex.quote("cache_dir=" + str(folder / "pytest-cache"))}'.strip()
+    return values
+
+
 def declared_artifact_name(source):
     """The name a project declared for an artifact: its path under the prepared ``artifacts``
     folder (command projects declare names relative to it), else its file name. The copy in
@@ -352,7 +373,8 @@ class Executor:
                 from .identity import revision_environment
                 from .workflows import transitive_dependency_ids
                 # Captures have no .git: name the plan's revision for build stamps.
-                phase = replace(phase, environment={**revision_environment(plan.source), **phase.environment})
+                phase = replace(phase, environment={**revision_environment(plan.source),
+                                                    **cache_environment(plan.workspace), **phase.environment})
                 if phase.effect in EXTERNAL:
                     artifacts=[artifact for name in transitive_dependency_ids(plan,phase.id) for artifact in rows[name].get('artifacts',[])]
                     phase=replace(phase,environment=dict(phase.environment,

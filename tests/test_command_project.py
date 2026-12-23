@@ -222,14 +222,16 @@ class CommandProjectTests(unittest.TestCase):
 
     def test_check_project_prepares_each_operation_and_leaves_no_capture(self):
         path = self.create()
-        (self.root / 'tool.py').write_text('print("ok")\n')
+        (self.root / 'manager').mkdir()
+        (self.root / 'manager/tool.py').write_text('print("ok")\n')
         (self.root / 'helper.py').write_text('NAME = 1\n')
         (self.root / 'docs').mkdir()
         (self.root / 'docs/guide.md').write_text('# Guide\n')
+        (self.root / '.gitignore').write_text('/tmp/\n/local/\n')
         data = json.loads(path.read_text())
-        data['commands']['source'] = ['tool.py']
-        data['commands']['operations']['Check'][0]['argv'] = [sys.executable, 'tool.py']
-        data['commands']['operations']['Build'] = [dict(id='build', effect='build', argv=[sys.executable, 'tool.py'])]
+        data['commands']['source'] = ['manager']
+        data['commands']['operations']['Check'][0]['argv'] = [sys.executable, 'manager/tool.py']
+        data['commands']['operations']['Build'] = [dict(id='build', effect='build', argv=[sys.executable, 'manager/tool.py'])]
         path.write_text(json.dumps(data))
         for argv in (['init', '-q'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
                                                    'commit', '-qm', 'fixture']):
@@ -244,6 +246,12 @@ class CommandProjectTests(unittest.TestCase):
         self.assertEqual(result['status'], 'passed_with_warnings')
         self.assertEqual(result['source_coverage']['uncovered'], ['docs/guide.md', 'helper.py'])
         data['commands']['excluded'] = ['docs', 'helper.*']
+        path.write_text(json.dumps(data))
+        self.assertEqual(probe_adapter(self.registry)['status'], 'passed')
+        # Files steps read from {project}, and an upstream codebase kept as it is, need no exclusion.
+        data['commands'].pop('excluded')
+        data['commands']['project_inputs'] = ['docs']
+        data['layout'] = {'upstream': ['helper.py']}
         path.write_text(json.dumps(data))
         self.assertEqual(probe_adapter(self.registry)['status'], 'passed')
         skipped = probe_adapter(self.registry, prepare_plan_matrix=False)

@@ -34,13 +34,20 @@ elapsed time and every failed module.
 ```
 
 On a computer that also runs builds, start the full suite in a `test` slot so it
-waits its turn while the host is busy. The runner removes the slot's variables
-from its test interpreters, so fixtures still queue on their own:
+waits its turn while the host is busy:
 
 ```sh
 .venv/bin/build-manager slot --class test -- .venv/bin/python -m build_manager.contracts
 ```
- It
+
+Fixtures never queue in the host's line. The runner removes the slot's
+variables from its test interpreters and points `BUILD_MANAGER_RESOURCES` at
+an admission folder of its own, removed afterwards, where no class waits for
+the host to quiet down. So fixtures don't hold this host's slots, don't show
+in `build-manager queue`, and their timing doesn't depend on the host's load.
+A `BUILD_MANAGER_RESOURCES` the caller sets is kept.
+
+The runner
 puts the checkout's `src/` and `vendor/` on the child import path and propagates failed
 or abnormal child exits. GUI fixtures use offscreen Qt by default. Explicit
 Qt platform choices are supported. Windows offscreen runs use system fonts

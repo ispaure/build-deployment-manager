@@ -4,6 +4,7 @@
 """Host-wide bounded slots acquired in stable order across manager processes."""
 from contextlib import contextmanager,ExitStack
 import hashlib
+import os
 from pathlib import Path
 import time
 
@@ -15,11 +16,22 @@ from .registry import config_directory
 # Machine-set capacities (scheduler classes) may change between runs: a lowered capacity only
 # stops new admissions to the slots above it, so no reconcile is needed.
 ELASTIC='class:'
+OVERRIDE = 'BUILD_MANAGER_RESOURCES'
+
+
+def default_directory():
+    """The host's admission folder: ``BUILD_MANAGER_RESOURCES`` when set, else the configuration's.
+
+    The override gives a group of processes a line of their own, as the contract suite does for
+    its fixtures, so they never hold this host's slots or wait in its line.
+    """
+    override = os.environ.get(OVERRIDE, '').strip()
+    return Path(override) if override else config_directory() / 'resources'
 
 
 class HostResourceSlots:
     def __init__(self,directory=None):
-        self.directory=Path(directory) if directory else config_directory()/'resources'
+        self.directory=Path(directory) if directory else default_directory()
 
     @contextmanager
     def acquire(self,requirements,capacities,*,cancelled,timeout,event=lambda value:None,cleanup=False,

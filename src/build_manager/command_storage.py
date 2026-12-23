@@ -32,7 +32,12 @@ class ProtectedRun(ValueError):
     """The saved workflow still needs its data."""
 
 
-def validate_policy(policy, operations):
+def validate_policy(policy, operations, tests=()):
+    """Check a ``command_storage`` policy against the command ``operations``.
+
+    ``generated`` may be left out, or name the test route's operations (``tests``): a project
+    whose runs are only test-route captures still gets its workspaces retired by the limits.
+    """
     limits = {'keep', 'age_days', 'keep_completed', 'max_completed_bytes'}
     if not isinstance(policy, dict) or set(policy) - {'generated'} - limits:
         raise ValueError('Command storage requires generated paths by operation.')
@@ -43,11 +48,13 @@ def validate_policy(policy, operations):
     for key in limits & policy.keys():
         if key in policy and (type(policy[key]) is not int or policy[key] < 0):
             raise ValueError(f'Command storage {key} must be a nonnegative integer.')
-    groups = policy.get('generated')
-    if not isinstance(groups, dict) or not groups or groups.keys() - operations.keys():
-        raise ValueError('Declare generated directories for named command operations.')
+    groups = policy.get('generated', {})
+    if not isinstance(groups, dict) or groups.keys() - operations.keys() - set(tests):
+        raise ValueError('Declare generated directories for named command or test route operations.')
+    if not groups and not limits & policy.keys():
+        raise ValueError('Command storage needs generated directories or a retention limit.')
     for operation, patterns in groups.items():
-        steps = operations[operation]
+        steps = operations.get(operation, ())
         if any(step['effect'] == 'build' for step in steps) and not any(step.get('artifacts') for step in steps):
             raise ValueError('Declare a retained build product before enrolling build scratch.')
         if not isinstance(patterns, list) or not patterns:
@@ -149,14 +156,14 @@ def _lease_path(path):
 
 def _patterns(project, receipt):
     """Declared scratch for the operations this workspace built (a journey can build several)."""
-    generated = project.descriptor['command_storage']['generated']
+    generated = project.descriptor['command_storage'].get('generated', {})
     operations = receipt.get('operations') or [receipt['operation']]
     return list(dict.fromkeys(pattern for operation in operations for pattern in generated.get(operation, [])))
 
 
 def _built_operations(project, plan):
     """A delivery journey names its build operations through its declared destinations."""
-    if plan.operation in project.descriptor['command_storage']['generated'] or not plan.journey:
+    if plan.operation in project.descriptor['command_storage'].get('generated', {}) or not plan.journey:
         return [plan.operation]
     declared = project.descriptor.get('journey', {}).get('destinations', {})
     return list(dict.fromkeys(declared[name]['build'] for name in plan.journey.get('destinations', {})
@@ -174,8 +181,9 @@ def check_fresh_scope(workspace, policy, operation):
     Every operation's declarations count: an iOS capture that copied a stale Android build
     tree holds that scratch too, and it would be copied into every later workspace.
     """
-    patterns = list(dict.fromkeys([*policy['generated'].get(operation, []),
-                                   *(pattern for rows in policy['generated'].values() for pattern in rows)]))
+    generated = policy.get('generated', {})
+    patterns = list(dict.fromkeys([*generated.get(operation, []),
+                                   *(pattern for rows in generated.values() for pattern in rows)]))
     found = _targets(workspace, patterns)
     if found:
         raise ValueError('Declared generated directory already exists in captured source: '

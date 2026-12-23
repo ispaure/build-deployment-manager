@@ -1,0 +1,193 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""The standard project layout, checked from Git's file lists without running project code.
+
+A project keeps its build steps in ``manager/``, its code in ``src/``, tests in ``tests/``,
+documentation in ``docs/``, shared libraries such as commonUtils in ``vendor/``, private
+machine files in ignored ``local/`` and scratch in ignored ``tmp/``. ``layout.upstream`` in
+``build-project.json`` names the folders and root files of an upstream codebase the project
+keeps as it is; the checks leave those alone and source coverage counts them as deliberately
+not captured.
+
+``check`` returns findings; check-project reports each as a warning, and ``--strict`` fails
+on them. Files are named, never read, except tracked test sources, which are scanned for
+reads of checkout-only files.
+"""
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+
+STANDARD = ('manager', 'src', 'tests', 'docs', 'vendor', 'local', 'tmp')
+SCRATCH = ('tmp', 'local')
+# Tool caches that belong under tmp/: steps get variables that put them there.
+CACHES = ('.pytest_cache', '.ruff_cache', '.mypy_cache', '__pycache__', '.hypothesis', '.tox', '.nox', 'htmlcov')
+# Names that usually hold credentials. They are named, never opened.
+SECRETS = ('*.p8', '*.p12', '*.pfx', '*.mobileprovision', '*.provisionprofile', '*.keychain-db', '*.keystore',
+           '*.jks', '*.pem', '*.key', '.env', '.env.*', '*credentials*', '*Credentials*', 'service-account*.json',
+           'secrets.json', 'secrets.local.*')
+# A test that reads these by path passes in a checkout and fails in a capture, which holds only
+# commands.source; and under tmp/, where captures live, git check-ignore calls every path ignored.
+CHECKOUT_ONLY = re.compile(r"""(?:/\s*|join\([^)\n]*,\s*|open\(\s*)['"]\.git(?:ignore|attributes|modules)?['"/]"""
+                           r'|check-ignore')
+TEST_FILE = re.compile(r'(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$)')
+SCRIPT_SUFFIXES = ('.py', '.sh', '.command', '.zsh', '.bash', '.rb', '.js', '.mjs', '.ps1')
+PLACEHOLDERS = ('{source}/', '{project}/')
+TEST_SCAN_BYTES = 1_000_000
+
+
+def validate(value):
+    """A descriptor's ``layout``: ``{"upstream": [checkout-relative folders or files]}``."""
+    if not isinstance(value, dict) or set(value) - {'upstream'}:
+        raise ValueError('layout holds only "upstream", the upstream folders and files kept as they are.')
+    upstream = value.get('upstream', [])
+    if (not isinstance(upstream, list) or len(set(upstream)) != len(upstream)
+            or any(not isinstance(name, str) or not name.strip('/') or name.startswith('/')
+                   or '..' in PurePosixPath(name).parts or name.strip('/') in STANDARD for name in upstream)):
+        raise ValueError('layout.upstream lists distinct checkout-relative folders or files, '
+                         'other than the standard folders.')
+    return value
+
+
+def upstream(descriptor):
+    return tuple(name.strip('/') for name in (descriptor.get('layout') or {}).get('upstream', []))
+
+
+def within(path, names):
+    return any(path == name or path.startswith(name + '/') for name in names)
+
+
+def _git(root, *arguments):
+    try:
+        found = subprocess.run(['git', '-C', str(root), *arguments], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if found.returncode not in (0, 1):
+        return None
+    return found
+
+
+def _names(found):
+    return [name for name in found.stdout.decode('utf-8', 'surrogateescape').split('\0') if name]
+
+
+def _ignored(root, path):
+    found = _git(root, 'check-ignore', '-q', '--no-index', path)
+    return found is not None and found.returncode == 0
+
+
+def _step_scripts(descriptor):
+    """(operation, step, path, kind, effect) for each project script or ``-m`` package a command step runs."""
+    rows = []
+    for operation, steps in ((descriptor.get('commands') or {}).get('operations') or {}).items():
+        for step in steps if isinstance(steps, list) else ():
+            argv = [str(value) for value in step.get('argv', [])] if isinstance(step, dict) else []
+            for index, value in enumerate(argv[:4]):
+                effect = step.get('effect', 'inherit')
+                if value == '-m' and index + 1 < len(argv):
+                    rows.append((operation, step.get('id', ''), argv[index + 1].split('.')[0], 'module', effect))
+                    break
+                for prefix in PLACEHOLDERS:
+                    value = value.removeprefix(prefix)
+                if '{' in value or value.startswith(('-', '/', '~')) or not value.endswith(SCRIPT_SUFFIXES):
+                    continue
+                rows.append((operation, step.get('id', ''), value, 'script', effect))
+                break
+    return rows
+
+
+def check(root, descriptor):
+    """The layout's findings for the checkout at ``root``: ``[{code, message, paths}]``.
+
+    Returns [] outside a Git work tree, where nothing can be told apart.
+    """
+    root = Path(root)
+    found = _git(root, 'ls-files', '-z')
+    if found is None or found.returncode != 0:
+        return []
+    tracked = _names(found)
+    kept = upstream(descriptor)
+    findings = []
+
+    def report(code, message, paths=()):
+        paths = sorted(paths)
+        findings.append(dict(code=code, message=message + (': ' + ', '.join(paths[:10]) + (', …' if len(paths) > 10
+                                                                                          else '') if paths else ''),
+                             paths=paths[:50]))
+
+    missing = [name + '/' for name in SCRATCH if not _ignored(root, name + '/.layout-probe')]
+    if missing:
+        report('scratch_not_ignored', '.gitignore should ignore the scratch folders', missing)
+    scratch = [path for path in tracked if within(path, SCRATCH)]
+    if scratch:
+        report('tracked_scratch', 'Files under tmp/ or local/ are tracked; keep them out of Git', scratch)
+
+    # Untracked or ignored entries, top level only (one listing each; nothing is walked).
+    loose = set()
+    for extra in (('--others', '--directory'), ('--others', '--ignored', '--exclude-standard', '--directory')):
+        listed = _git(root, 'ls-files', '-z', *extra)
+        if listed is not None and listed.returncode == 0:
+            loose |= {name.rstrip('/').split('/')[0] for name in _names(listed)}
+    top = {path.split('/')[0] for path in tracked}
+    entries = {entry.name for entry in root.iterdir()} if root.is_dir() else set()
+    stray = sorted(name for name in (entries & loose) - top
+                   if not name.startswith('.') and name not in STANDARD and not within(name, kept))
+    if stray:
+        report('stray_folders', 'Untracked or ignored files at the root belong under tmp/ (scratch) or local/ '
+               '(private machine files)', stray)
+    caches = [name for name in CACHES if name in entries]
+    if caches:
+        report('root_caches', 'Tool caches at the root; runs keep them under tmp/, and they can be deleted', caches)
+
+    # Build and delivery logic lives in manager/; a test or smoke step may run the app or its tests.
+    allowed = ('manager', 'vendor', *kept)
+    outside = []
+    for operation, step, path, kind, effect in _step_scripts(descriptor):
+        first = PurePosixPath(path).parts[0] if kind == 'script' else path
+        if kind == 'module' and not (root / first).is_dir():
+            continue  # An installed module, not project code.
+        if kind == 'script' and len(PurePosixPath(path).parts) == 1:
+            first = path
+        if not within(first, (*allowed, *(('src', 'tests') if effect in ('test', 'inspect') else ()))):
+            outside.append(f'{operation} / {step}: {path}')
+    if outside:
+        report('steps_outside_manager', 'Build steps run project code outside manager/ (or vendor/, or '
+               'layout.upstream)', outside)
+
+    candidates = _git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    names = _names(candidates) if candidates is not None and candidates.returncode == 0 else tracked
+    secrets = [path for path in names if not within(path, ('vendor', *kept))
+               and any(fnmatchcase(PurePosixPath(path).name, pattern) for pattern in SECRETS)]
+    if secrets:
+        report('secret_names', 'Files named like credentials are tracked or not ignored; keep secrets in '
+               'protected references outside the repository', secrets)
+
+    shared = sorted({path[:path.index('commonUtils') + len('commonUtils')] for path in tracked
+                     if re.search(r'(^|/)commonUtils(/|$)', path) and not within(path, ('vendor/commonUtils', *kept))})
+    if shared:
+        report('shared_library_location', 'commonUtils belongs at vendor/commonUtils', shared)
+
+    packages = sorted({path.split('/')[0] for path in tracked
+                       if path.count('/') == 1 and path.endswith('/__init__.py')
+                       and path.split('/')[0] not in STANDARD and not within(path, kept)}
+                      | ({'Python'} if 'Python' in top and not within('Python', kept) else set()))
+    if packages:
+        report('python_outside_src', 'Python packages belong in src/ (or manager/ for build steps), '
+               'not at the root or in Python/', [name + '/' for name in packages])
+
+    reads = []
+    for path in tracked:
+        if not TEST_FILE.search(path) or not path.endswith('.py') or within(path, ('vendor', *kept)):
+            continue
+        try:
+            text = (root / path).read_bytes()[:TEST_SCAN_BYTES].decode('utf-8', 'replace')
+        except OSError:
+            continue
+        if CHECKOUT_ONLY.search(text):
+            reads.append(path)
+    if reads:
+        report('checkout_only_reads', 'Tests read .git, .gitignore or .gitattributes, or call git check-ignore. '
+               'A capture holds only commands.source, and under tmp/ every path reads as ignored, so these '
+               'pass in a checkout and fail or pass vacuously in a run', reads)
+    return findings

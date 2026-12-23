@@ -14,6 +14,7 @@ interpreter, with its own dependencies.
 | Lint, test, commit or bump the commonUtils pin | [Contributing](contributing.md) |
 | See known maintenance and performance follow-ups | [Maintenance audit](maintenance-audit.md) |
 | Add a simple command project, settings fields or a guest workload | [Project integration](project-integration.md) |
+| Lay out a project's folders the way check-project expects | [Project layout](project-layout.md) |
 | Connect an adapter or add an optional action | [Adapter contract](adapters.md) |
 | Plan coordinated checks, packages and delivery | [Journey contract](journey-contract.md) |
 | Call the headless engine from Python | [Automation API](automation-api.md) |

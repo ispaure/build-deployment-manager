@@ -62,6 +62,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `adapter_sdk` | API-1 facade that adapters import. |
 | `onboarding` | Scaffolding and staged readiness diagnostics. |
 | `project_tooling` | Project-owned bootstrap status and repair. |
+| `project_layout` | Checks a checkout against the standard project layout from Git's file lists, for check-project; validates `layout.upstream`. |
 | `interpreter_probe` | Local interpreter prerequisite inspection. |
 | `local` | Compatibility import for interpreter probing. |
 | `command_project` | Declarative command projects from `build-project.json`. |

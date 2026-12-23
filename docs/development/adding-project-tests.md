@@ -29,6 +29,9 @@ manager = Path(".").resolve()
 (cd tmp/scratch/onboarding/project && .venv/bin/python -m unittest discover -s tests -v)
 ```
 
+Lay out a new project as [project layout](project-layout.md) describes; its tests
+run from a capture, which holds only `commands.source`.
+
 Use a different run ID if `onboarding/project` already exists. Both standalone
 cases should pass before testing the Manager integration.
 

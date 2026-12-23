@@ -179,6 +179,12 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=None):
                 warnings.append(f"{coverage['uncovered_count']} tracked file(s) are neither captured by "
                                 'commands.source nor listed in commands.excluded: ' + ', '.join(shown)
                                 + (', …' if coverage['uncovered_count'] > len(shown) else ''))
+    from .project_layout import check as check_layout
+    layout = check_layout(bridge.root, bridge.descriptor)
+    if layout:
+        # The standard layout (docs/development/project-layout.md); --strict fails on these too.
+        optional['layout'] = layout
+        warnings.extend('Layout: ' + row['message'] + '.' for row in layout)
     if warnings:
         message += ' Warning: ' + ' '.join(warnings)
     status = ('failed' if any(c['status'] == 'failed' for c in checks) else 'not_checked' if not checks

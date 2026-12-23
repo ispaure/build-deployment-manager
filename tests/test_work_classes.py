@@ -242,6 +242,10 @@ class WorkClassTests(unittest.TestCase):
 
     def test_a_busy_host_caps_the_parallel_tools_a_step_starts(self):
         from build_manager import Phase
+        # A suite run inside a slot on a busy host inherits capped values; start from none.
+        clean = {name: value for name, value in os.environ.items()
+                 if name not in (scheduler.JOBS_ENVIRONMENT, *scheduler.JOB_VARIABLES, 'MAKEFLAGS', 'GRADLE_OPTS')}
+        self.enterContext(mock.patch.dict(os.environ, clean, clear=True))
         self.enterContext(mock.patch.object(scheduler.host_load if hasattr(scheduler, 'host_load') else
                                             __import__('build_manager.host_load').host_load, 'cores', lambda: 16))
         build = Phase('build', ('xcodebuild', '-scheme', 'App', 'build'), '/tmp',

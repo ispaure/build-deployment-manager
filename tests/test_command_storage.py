@@ -595,6 +595,18 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.descriptor.write_text(json.dumps(self.data))
         with self.assertRaisesRegex(ValueError, 'captured source'):
             ProjectBridge(self.registry).make_plan('Build', 'host', 'Local')
+        # Retention limits alone still enrol workspaces, as a project that only runs its tests needs.
+        self.data['command_storage'] = {'keep_completed': 2}
+        self.descriptor.write_text(json.dumps(self.data))
+        limited = ProjectBridge(self.registry)
+        self.assertTrue(limited.supports_action('run_storage_maintenance'))
+        limited.make_plan('Build', 'host', 'Local')
+        for invalid in ({}, {'generated': {}}, {'generated': {'Missing': ['out']}, 'keep_completed': 1}):
+            with self.subTest(policy=invalid):
+                self.data['command_storage'] = invalid
+                self.descriptor.write_text(json.dumps(self.data))
+                with self.assertRaisesRegex(ValueError, 'generated|retention'):
+                    read_project_descriptor(self.root)
         del self.data['command_storage']
         self.descriptor.write_text(json.dumps(self.data))
         plain = ProjectBridge(self.registry)

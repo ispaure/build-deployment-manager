@@ -1,0 +1,138 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""check-project's layout findings, from Git's file lists, and where steps keep tool caches."""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+from build_manager import project_layout
+from build_manager.executor import cache_environment
+
+
+def git(root, *arguments):
+    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *arguments], cwd=root,
+                   check=True, capture_output=True)
+
+
+class ProjectLayoutTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve() / 'project'
+        self.root.mkdir()
+        git(self.root, 'init', '-q')
+
+    def write(self, path, text=''):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def commit(self):
+        git(self.root, 'add', '-A')
+        git(self.root, 'commit', '-qm', 'fixture')
+
+    def codes(self, descriptor=None):
+        return {row['code']: row['paths'] for row in project_layout.check(self.root, descriptor or {})}
+
+    def standard(self):
+        self.write('.gitignore', '/tmp/\n/local/\n/.venv/\n')
+        self.write('manager/build.py', 'print(1)\n')
+        self.write('src/app/__init__.py')
+        self.write('tests/test_app.py', 'import unittest\n')
+        self.write('docs/docs.md', '# Docs\n')
+        self.write('vendor/commonUtils/__init__.py')
+        return dict(commands=dict(source=['manager', 'src'], operations={
+            'Build': [dict(id='build', effect='build', argv=['{project}/.venv/bin/python', 'manager/build.py'])],
+            'Test': [dict(id='smoke', effect='test', argv=['python3', 'src/launch.py'])]}))
+
+    def test_a_standard_checkout_has_no_findings(self):
+        descriptor = self.standard()
+        self.commit()
+        (self.root / 'tmp' / 'build-manager').mkdir(parents=True)
+        (self.root / 'local').mkdir()
+        self.assertEqual(self.codes(descriptor), {})
+
+    def test_each_departure_from_the_layout_is_named(self):
+        descriptor = self.standard()
+        self.write('.gitignore', '/.venv/\n')
+        self.write('tmp/notes.txt', 'tracked scratch')
+        self.write('scripts/release.sh', 'echo\n')
+        self.write('Python/commonUtils/__init__.py')
+        self.write('tool_pkg/__init__.py')
+        self.write('signing/AuthKey_ABC.p8', 'never read')
+        self.write('tests/test_repo.py', 'rules = (ROOT / ".gitignore").read_text()\nassertNotIn(".git", parts)\n')
+        descriptor['commands']['operations']['Release'] = [dict(id='release', effect='build',
+                                                               argv=['bash', '{project}/scripts/release.sh'])]
+        self.commit()
+        (self.root / 'work').mkdir()
+        (self.root / 'work' / 'build.log').write_text('scratch')
+        (self.root / '.pytest_cache').mkdir()
+        codes = self.codes(descriptor)
+        self.assertEqual(codes['scratch_not_ignored'], ['local/', 'tmp/'])
+        self.assertEqual(codes['tracked_scratch'], ['tmp/notes.txt'])
+        self.assertEqual(codes['stray_folders'], ['work'])
+        self.assertEqual(codes['root_caches'], ['.pytest_cache'])
+        self.assertEqual(codes['steps_outside_manager'], ['Release / release: scripts/release.sh'])
+        self.assertEqual(codes['secret_names'], ['signing/AuthKey_ABC.p8'])
+        self.assertEqual(codes['shared_library_location'], ['Python/commonUtils'])
+        self.assertEqual(codes['python_outside_src'], ['Python/', 'tool_pkg/'])
+        self.assertEqual(codes['checkout_only_reads'], ['tests/test_repo.py'])
+
+    def test_upstream_folders_and_root_files_are_left_alone(self):
+        descriptor = self.standard()
+        self.write('engine/__init__.py')
+        self.write('engine/tools/build.sh', 'echo\n')
+        self.write('BUILD.md', '# Upstream\n')
+        descriptor['layout'] = {'upstream': ['engine', 'BUILD.md']}
+        descriptor['commands']['operations']['Engine'] = [dict(id='engine', effect='build',
+                                                              argv=['bash', 'engine/tools/build.sh'])]
+        self.commit()
+        self.assertEqual(self.codes(descriptor), {})
+        project_layout.validate(descriptor['layout'])
+        for wrong in ({'upstream': ['/abs']}, {'upstream': ['../out']}, {'upstream': ['tmp']}, {'other': []},
+                      {'upstream': ['a', 'a']}):
+            with self.assertRaisesRegex(ValueError, 'layout'):
+                project_layout.validate(wrong)
+
+    def test_outside_a_git_work_tree_nothing_is_reported(self):
+        plain = self.root.parent / 'plain'
+        plain.mkdir()
+        self.assertEqual(project_layout.check(plain, {}), [])
+
+    def test_steps_keep_tool_caches_under_the_projects_tmp(self):
+        workspace = self.root / 'tmp' / 'build-manager' / 'runs' / 'prepared-1'
+        self.enterContext(mock.patch.dict(os.environ, {'PYTEST_ADDOPTS': '-q'}))
+        values = cache_environment(workspace)
+        caches = self.root / 'tmp' / 'caches'
+        self.assertEqual(values['PYTHONPYCACHEPREFIX'], str(caches / 'pycache'))
+        self.assertEqual(values['RUFF_CACHE_DIR'], str(caches / 'ruff-cache'))
+        self.assertEqual(shlex.split(values['PYTEST_ADDOPTS']), ['-q', '-o', f'cache_dir={caches / "pytest-cache"}'])
+        os.environ['PYTEST_ADDOPTS'] = '-o cache_dir=/elsewhere'
+        self.assertNotIn('PYTEST_ADDOPTS', cache_environment(workspace))
+        # A run kept outside tmp/build-manager keeps them beside its workspace.
+        other = self.root.parent / 'results' / 'run'
+        self.assertEqual(cache_environment(other)['MYPY_CACHE_DIR'], str(other.parent / 'caches' / 'mypy-cache'))
+
+
+class DescriptorTests(unittest.TestCase):
+    def test_build_project_json_validates_layout_and_project_inputs(self):
+        from build_manager.registry import read_project_descriptor
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            base = dict(schema=1, adapter_api=1, project_id='org.example.layout', name='Layout',
+                        commands=dict(source=['manager'], operations={'Check': [dict(id='check', argv=['true'])]}))
+            (root / 'build-project.json').write_text(json.dumps(dict(base, layout={'upstream': ['/abs']})))
+            with self.assertRaisesRegex(ValueError, 'layout.upstream'):
+                read_project_descriptor(root)
+            base['commands']['project_inputs'] = ['../outside']
+            (root / 'build-project.json').write_text(json.dumps(base))
+            with self.assertRaisesRegex(ValueError, 'project_inputs'):
+                read_project_descriptor(root)
+
+
+if __name__ == '__main__':
+    unittest.main()

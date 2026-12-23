@@ -11,7 +11,6 @@ import re
 
 from .locking import workspace_lock
 from .profiles import load_profile, save_profile
-from .registry import config_directory
 
 PREFIX = 'test-workers:'
 HOST = PREFIX + 'host'
@@ -22,7 +21,8 @@ ENV_RESERVED = 'BUILD_MANAGER_RESERVED_TEST_WORKERS'
 
 
 def resource_directory(directory=None):
-    return Path(directory) if directory is not None else config_directory() / 'resources'
+    from .resources import default_directory
+    return Path(directory) if directory is not None else default_directory()
 
 
 def limits(directory=None):

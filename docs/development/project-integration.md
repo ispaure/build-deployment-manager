@@ -56,9 +56,13 @@ such as regenerating game files or a cache; review and History show it as
 **Update local files**.
 `commands.excluded` optionally lists tracked files a capture leaves out on
 purpose, such as `docs` or `*.md`: a path covers a folder's contents, and
-wildcards match whole paths. `check-project` warns about tracked files outside
-both lists. `build-project.json` and Git's own `.git*` files are always
-excluded.
+wildcards match whole paths. `commands.project_inputs` lists tracked files
+steps read from the live checkout through `{project}`, and `layout.upstream` an
+upstream codebase kept as it is; neither is captured. `check-project` warns
+about tracked files outside all of these. `build-project.json` and Git's own
+`.git*` files are always excluded, so tests in a run can't read `.gitignore`
+or `.gitattributes`. `check-project` also compares the checkout with the
+[project layout](project-layout.md).
 Optional step fields are `cwd` (relative to captured source), `dependencies`,
 `environment`, `timeout`, `artifacts` and `artifact_types`. Artifact paths are
 relative to the generated artifacts directory; `junit` reports provide test cases.
@@ -250,7 +254,11 @@ or CMake's `source/android/app/.cxx`, but never reach into `.git`. A capture
 that already contains any operation's generated path is refused with the paths
 it found, since that scratch would otherwise be copied into every workspace.
 
-Use the exact names from `commands.operations`. Each path starts at the
+Use the exact names from `commands.operations`, or the test route's
+operation (`Test` unless `test_route.operation` names another). `generated`
+is optional: a project that only runs its tests can declare limits alone,
+such as `{"keep_completed": 2}`, and its run workspaces are still retired.
+Each path starts at the
 prepared workspace, where `source/` contains captured inputs and `artifacts/`
 contains declared products. A trailing `*` on a literal final name prefix
 matches immediate children, as with `mkdtemp(prefix="mobile-project-")`.

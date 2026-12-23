@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 
@@ -68,10 +69,21 @@ def run_modules(tests, *, runner=subprocess.run, python=sys.executable, jobs=1, 
     if jobs < 1:
         raise ValueError('Contract jobs must be at least one.')
     tests = Path(tests).resolve()
-    environment = _child_environment(tests)
     modules = _selected(sorted(tests.glob('test*.py')), names)
     if not modules:
         raise ValueError('No manager contract modules discovered.')
+    with TemporaryDirectory(prefix='build-manager-contract-resources-') as resources:
+        environment = _child_environment(tests)
+        if not environment.get('BUILD_MANAGER_RESOURCES'):
+            # Fixtures queue in a line of their own: they never hold this host's slots, and
+            # their timing never depends on how busy the host is (no class is load-gated there).
+            from .scheduler import configure
+            configure(directory=resources, admission={'heavy': []})
+            environment['BUILD_MANAGER_RESOURCES'] = resources
+        return _run(modules, tests, environment, runner, python, jobs)
+
+
+def _run(modules, tests, environment, runner, python, jobs):
 
     def command(module):
         return [python, '-m', 'unittest', 'discover', '-s', str(tests), '-p', module.name, '-v']

@@ -32,8 +32,9 @@ def normalize(descriptor):
     relative(descriptor.get('results', 'test-results/build-manager'))
     spec = descriptor['commands']
     if not isinstance(spec, dict) or not {'source', 'operations'} <= set(spec) <= {'source', 'operations', 'excluded',
-                                                                                 'include_ignored'}:
-        raise ValueError('Commands require source and operations, with optional excluded and include_ignored.')
+                                                                                 'include_ignored', 'project_inputs'}:
+        raise ValueError('Commands require source and operations, with optional excluded, project_inputs and '
+                         'include_ignored.')
     if type(spec.get('include_ignored', False)) is not bool:
         raise ValueError('commands.include_ignored must be true or false.')
     if not isinstance(spec['source'], list):
@@ -42,6 +43,10 @@ def normalize(descriptor):
     if not isinstance(excluded, list) or any(not isinstance(value, str) or not value or value.startswith('/')
                                              or '..' in value.split('/') for value in excluded):
         raise ValueError('commands.excluded lists checkout-relative paths or wildcard patterns.')
+    inputs = spec.get('project_inputs', [])
+    if not isinstance(inputs, list) or any(not isinstance(value, str) or not value.strip('/') or value.startswith('/')
+                                           or '..' in value.split('/') for value in inputs):
+        raise ValueError('commands.project_inputs lists checkout-relative paths steps read from {project}.')
     for name in spec['source']:
         relative(name)
         if name == '.' or any(p in {'.git', '.venv', 'test-results', '__pycache__'} for p in PurePosixPath(name).parts):
@@ -84,7 +89,9 @@ def normalize(descriptor):
         Plan(descriptor['name'], name, {}, tuple(phases), 'workspace')
     if 'command_storage' in descriptor:
         from .command_storage import validate_policy
-        validate_policy(descriptor['command_storage'], operations)
+        route = descriptor.get('test_route') or {}
+        validate_policy(descriptor['command_storage'], operations,
+                        tests=(route.get('operation', 'Test'),) if route else ())
     from .credentials import reject_secrets
     reject_secrets(spec)
     from .command_settings import entries
@@ -133,8 +140,10 @@ def source_coverage(root, descriptor):
     """Tracked files, submodules included, that commands.source does not capture.
 
     ``commands.excluded`` names files a capture deliberately leaves out, such as docs, as
-    checkout-relative paths (a folder covers its contents) or wildcard patterns. Returns None
-    when the checkout is not a Git work tree.
+    checkout-relative paths (a folder covers its contents) or wildcard patterns.
+    ``commands.project_inputs`` names files steps read from the live checkout through
+    ``{project}``, and ``layout.upstream`` an upstream codebase kept as it is: neither is
+    captured, and neither counts as uncovered. Returns None when the checkout is not a Git work tree.
     """
     import subprocess
     from fnmatch import fnmatchcase
@@ -147,7 +156,9 @@ def source_coverage(root, descriptor):
         return None
     spec = descriptor['commands']
     source = [name.rstrip('/') for name in spec['source']]
-    excluded = [value.rstrip('/') for value in (*ALWAYS_EXCLUDED, *spec.get('excluded', []))]
+    from .project_layout import upstream
+    excluded = [value.rstrip('/') for value in (*ALWAYS_EXCLUDED, *spec.get('excluded', []),
+                                                *spec.get('project_inputs', []), *upstream(descriptor))]
 
     def covered(path, names, *, patterns=False):
         return any(path == name or path.startswith(name + '/')
