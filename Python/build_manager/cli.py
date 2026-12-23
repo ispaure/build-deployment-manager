@@ -162,6 +162,8 @@ def parser_for_cli():
     check.add_argument('--strict', action='store_true',
                        help='Exit 1 unless the status is passed: warnings and not_checked fail too')
     sub.add_parser('where', help='Show which Manager source and interpreter this build-manager command runs')
+    queue = sub.add_parser('queue', help='Show the host load, each work class\'s slots and waiting line, and booted simulators')
+    queue.add_argument('--no-devices', action='store_false', dest='devices', help='Leave out booted simulators')
     reap = sub.add_parser('reap', help='Shut down booted simulators nothing has used past their idle timeout')
     reap.add_argument('--dry-run', action='store_true', default=None,
                       help='List what would be shut down, and shut nothing down')
@@ -372,6 +374,9 @@ def execute(args, api):
         from .scheduler import slot
         return slot(args.work_class, args.slot_command, wait=args.wait, hold=args.hold, project=args.project,
                     priority=args.priority)
+    if command == 'queue':
+        from .scheduler import overview
+        return dict(overview(devices=args.devices), status='passed')
     if command == 'reap':
         from .idle_reaper import run as reap_now
         return reap_now(dry_run=args.dry_run)

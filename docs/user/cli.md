@@ -226,6 +226,20 @@ only simulators in the ledger, and NAME must match the record. Take the device
 type and runtime identifiers from `xcrun simctl list devicetypes` and
 `xcrun simctl list runtimes`.
 
+## See what's queued
+
+```bash
+build-manager queue
+```
+
+This shows the host's load state (`quiet`, `normal` or `busy`) and, for each
+work class, its capacity, how many jobs it admits now, which projects hold its
+slots and who's waiting, with their priorities and wait times. It also lists
+booted simulators with why each is kept, or `due:` when the next reaper pass
+will shut it down. Looking changes nothing; `--no-devices` leaves the
+simulators out. A slot held by a run on a Manager from before the waiting line
+shows its project as `unknown`.
+
 ## Shut down idle simulators
 
 ```bash

@@ -132,12 +132,16 @@ def _pool_lock(record):
     return pool_directory() / (hashlib.sha256(key.encode()).hexdigest()[:24] + f'.{slot}.lock')
 
 
-def reap(directory=None, *, dry_run=None, now=None, run=subprocess.run, owners=None, lock=None, event=None):
-    """One pass: shut down simulators idle past their timeout; return what it did and kept."""
+def reap(directory=None, *, dry_run=None, now=None, run=subprocess.run, owners=None, lock=None, event=None,
+         look_only=False):
+    """One pass: shut down simulators idle past their timeout; return what it did and kept.
+
+    ``look_only`` shuts nothing down and leaves every idle clock as it was.
+    """
     from contextlib import ExitStack
     from .locking import workspace_lock
     rules = settings(directory)
-    dry = rules['dry_run'] if dry_run is None else dry_run
+    dry = (rules['dry_run'] if dry_run is None else dry_run) or look_only
     now = time.time() if now is None else now
     folder = _directory(directory)
     state_path = folder / STATE
@@ -196,6 +200,8 @@ def reap(directory=None, *, dry_run=None, now=None, run=subprocess.run, owners=N
             result['shutdown'].append(entry)
             if event:
                 event(('Would shut down ' if dry else 'Shut down ') + f'{name} ({udid}): {entry["reason"]}.')
+    if look_only:
+        return result
     folder.mkdir(parents=True, exist_ok=True)
     save_profile(state_path, dict(last_pass=now, idle_since={key: value for key, value in idle_since.items()
                                                              if key in seen}),

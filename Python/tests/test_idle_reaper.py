@@ -102,6 +102,14 @@ class IdleReaperTests(unittest.TestCase):
         self.assertFalse((self.directory / idle_reaper.LOG).exists())
         self.assertEqual(len(self.reap(91, dry_run=False)['shutdown']), 4)
 
+    def test_looking_only_reports_without_shutting_down_or_starting_idle_clocks(self):
+        self.reap(0)
+        state = (self.directory / idle_reaper.STATE).read_text()
+        looked = self.reap(90, look_only=True)
+        self.assertEqual(len(looked['shutdown']), 4)
+        self.assertEqual(self.host.shutdowns, [])
+        self.assertEqual((self.directory / idle_reaper.STATE).read_text(), state)
+
     def test_settings_are_checked_and_ps_elapsed_times_parse(self):
         with self.assertRaisesRegex(ValueError, 'idle minutes'):
             scheduler.configure(directory=self.directory, reaper={'shared_minutes': 0})

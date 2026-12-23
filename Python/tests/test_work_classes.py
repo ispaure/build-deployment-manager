@@ -45,6 +45,16 @@ class WorkClassTests(unittest.TestCase):
         self.assertEqual(json.loads(process.stdout.readline())['work_class'], name)
         return process
 
+    def test_the_queue_overview_names_each_held_slots_project_and_the_hosts_state(self):
+        scheduler.configure({'io': 2}, self.directory)
+        self.holder('io')
+        shown = scheduler.overview(self.directory, devices=False)
+        self.assertEqual(shown['host']['mode'], 'normal')
+        io = next(row for row in shown['classes'] if row['name'] == 'io')
+        self.assertEqual((io['capacity'], io['allowed_now'], io['running'], io['waiting']),
+                         (2, 2, [dict(slot=0, project='ad-hoc')], []))
+        self.assertNotIn('simulators', shown)
+
     def test_capacities_default_from_the_core_count_and_saved_ones_override_some(self):
         self.assertEqual(scheduler.default_capacities(8)['compile'], 1)
         self.assertEqual(scheduler.default_capacities(24)['compile'], 2)

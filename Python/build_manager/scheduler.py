@@ -330,3 +330,46 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
         return dict(status='busy', work_class=name, capacity=capacity,
                     message=f'No {name} slot freed within {wait:g} s; all {capacity} stayed in use.')
     return dict(status='passed' if code == 0 else 'failed', exit_code=code, work_class=name, capacity=capacity)
+
+
+def overview(directory=None, *, devices=True):
+    """What ``build-manager queue`` shows: the host's state, each class's slots and line, and booted devices."""
+    import hashlib
+    from contextlib import ExitStack
+    from .locking import workspace_lock
+    from .profiles import load_profile
+    from . import work_queue
+    slots = HostResourceSlots(directory)
+    settings = machine_settings(directory)
+    allowed = limits(directory)
+    classes = []
+    slots.directory.mkdir(parents=True, exist_ok=True)
+    with workspace_lock(slots.directory / 'configuration.lock'):
+        state = host_state(directory)
+        for name in CLASSES:
+            ceiling = requirement(name, directory)[1][resource(name)]
+            key = hashlib.sha256(resource(name).encode()).hexdigest()
+            running = []
+            for slot in range(ceiling):
+                try:
+                    with ExitStack() as probe:
+                        probe.enter_context(workspace_lock(slots.directory / f'{key}.{slot}.lock'))
+                except RuntimeError:
+                    holder = load_profile(slots.directory / f'{key}.{slot}.holder.json') or {}
+                    running.append(dict(slot=slot, project=holder.get('project') or 'unknown'))
+            limit = allowed(resource(name))
+            classes.append(dict(name=name, capacity=settings['capacities'][name],
+                                allowed_now=settings['capacities'][name] if limit is None else limit,
+                                running=running))
+    waiting = work_queue.waiting(directory)
+    for row in classes:
+        row['waiting'] = [dict(project=ticket['project'], priority=ticket['priority'],
+                               waited_seconds=ticket['waited_seconds']) for ticket in waiting
+                          if ticket['class'] == row['name']]
+    result = dict(host=state, classes=classes)
+    if devices:
+        from .idle_reaper import reap
+        found = reap(directory, look_only=True)
+        result['simulators'] = sorted(found['kept'] + [dict(row, reason='due: ' + row['reason'])
+                                                       for row in found['shutdown']], key=lambda row: row['name'])
+    return result
