@@ -518,6 +518,7 @@ never by a project or game that uses them.
 | Helper | Command | What it does |
 | --- | --- | --- |
 | `packaging.zip_app(app, archive, store=False)` | `packaging zip-app APP ARCHIVE [--store]` or `--find-in FOLDER` | Zips an .app with the .app as the top level, without resource forks, extended attributes or quarantine flags, and refuses an archive that would hold AppleDouble `._` sidecars, which break unpacking on a device. |
+| `build_info.revision(root)`, `build_info.write(output, kind, bundle_id=, **facts)` | `build_info revision`, `build_info write OUTPUT KIND [--bundle-id ID] [--fact K=V]` | Names the revision a build came from: the plan's captured one inside a run, `git describe` only in a real checkout, else `unknown`, never the live checkout around a capture. `write` stamps it in `build-info-KIND.json` with the time and other facts. |
 
 ### Concurrent operations
 
