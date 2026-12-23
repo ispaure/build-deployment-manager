@@ -292,9 +292,12 @@ def parser_for_cli():
         command = sub.add_parser(name, help={
             'status': 'Read a compact retained outcome', 'logs': 'Read a bounded step log tail',
             'review': 'Verify prepared artifacts and obtain delivery review identities'}[name])
-        command.add_argument('output', type=Path, help='Run directory')
         if name == 'status':
+            command.add_argument('output', type=Path, nargs='?', help='Run directory; or use --project')
+            command.add_argument('--project', help="Show this project's latest run instead of a run directory")
             command.add_argument('--full', action='store_true', help='Return complete result.json evidence')
+        else:
+            command.add_argument('output', type=Path, help='Run directory')
         if name == 'logs':
             from .infrastructure_recovery import RECOVERY_LOGS
             command.add_argument('--step', required=True)
@@ -447,6 +450,13 @@ def execute(args, api):
         return api.cancel_run(args.output, expected_identity=args.expect_identity,
             expected_attempt=args.expect_attempt, confirmed=args.confirm)
     if command == 'status':
+        if (args.output is None) == (args.project is None):
+            raise ArgumentError('Status needs a run directory or --project, not both.')
+        if args.project is not None:
+            runs = api.history(args.project, limit=1)['runs']
+            if not runs:
+                raise ValueError('This project has no saved runs.')
+            args.output = Path(runs[0]['path']).parent
         return read_status(args.output, full=args.full)
     if command == 'logs':
         return read_logs(args.output, args.step, tail_lines=args.tail_lines,

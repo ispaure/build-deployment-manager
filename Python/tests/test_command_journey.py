@@ -275,6 +275,29 @@ class TestFlightCommandTests(unittest.TestCase):
         self.assertEqual(list(linked.values()), [[{'type': 'builds', 'id': 'build-1'}]] * 2)
         self.assertEqual([call.args[1] for call in api.request.call_args_list if call.args[0] == 'POST'], list(linked))
 
+    def test_apple_refusing_an_internal_group_link_is_a_recorded_warning(self):
+        api = mock.Mock()
+        linked = {'/v1/betaGroups/friends/relationships/builds': []}
+
+        def request(method, path, **kwargs):
+            if path.endswith('/buildBetaDetail'):
+                return {'data': {'attributes': {'externalBuildState': 'IN_BETA_TESTING'}}}
+            if method == 'POST' and 'devs' in path:
+                raise RuntimeError('App Store Connect HTTP 422: Cannot add internal group to a build.')
+            if method == 'POST':
+                linked[path].extend(kwargs['body']['data'])
+            return {'data': list(linked.get(path, []))}
+
+        api.request.side_effect = request
+        result = testflight.distribute(api, 'build-1', 'friends', '', internal_group_id='devs')
+        self.assertEqual(result['warnings'], ['Internal group not linked: App Store Connect HTTP 422: '
+                                              'Cannot add internal group to a build.'])
+        # The external group, or any other refusal, still fails the delivery.
+        api.request.side_effect = lambda method, path, **kwargs: (_ for _ in ()).throw(
+            RuntimeError('App Store Connect HTTP 422: Cannot add build.')) if method == 'POST' else {'data': []}
+        with self.assertRaisesRegex(RuntimeError, 'Cannot add build'):
+            testflight.distribute(api, 'build-2', 'friends', '', internal_group_id='devs')
+
     def test_an_internal_group_with_every_build_is_not_linked_again(self):
         external = {'id': 'friends', 'attributes': {'name': 'Friends', 'isInternalGroup': False}}
         internal = {'id': 'devs', 'attributes': {'name': 'Devs', 'isInternalGroup': True, 'hasAccessToAllBuilds': True}}

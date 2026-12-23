@@ -229,6 +229,9 @@ print(json.dumps(dict(schema=1, result=result)))
         self.assertEqual(self.invoke('logs', output, '--step', 'check')['text'], 'project child')
         self.assertEqual(self.invoke('status', output)['counts'], {'passed': 1})
         self.assertEqual(self.invoke('history', '--project', key)['runs'][0]['status'], 'passed')
+        # Like history, status can name a project: its latest run.
+        self.assertEqual(self.invoke('status', '--project', key), self.invoke('status', output))
+        self.invoke('status', output, '--project', key, code=2)
 
     def test_run_without_output_writes_a_fresh_run_into_project_results(self):
         root, key = self.fixture_project()

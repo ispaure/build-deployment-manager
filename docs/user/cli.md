@@ -68,7 +68,8 @@ build-manager history --project REGISTRATION_ID --limit 20   # 1 to 100 runs
 ```
 
 Read `status` and its `failed_tests` sample first. For complete structured
-evidence, use `status --full`. Logs default to 40 lines and 16 KiB, with limits
+evidence, use `status --full`. `status --project PROJECT` reads that project's
+latest run instead of a run folder. Logs default to 40 lines and 16 KiB, with limits
 of 1,000 lines and 64 KiB. If the step retried after infrastructure recovery,
 the default log is the final attempt. Use `--recovery-log first`, `diagnose`,
 `repair`, `readiness` or `second` for a captured earlier attempt or check.

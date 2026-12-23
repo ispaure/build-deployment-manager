@@ -34,6 +34,11 @@ External Testing** and copy the group’s displayed name. Add it to the App Stor
 test” text are on this TestFlight page.
 [Apple external testing groups](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers)
 
+An internal group set to get every build receives each processed build from
+Apple, which refuses an explicit add. The Manager skips that add when Apple's
+listing marks the group, and records Apple's refusal as a warning in the
+delivery receipt otherwise. Either way the run finishes as delivered.
+
 ## Firebase
 
 In Firebase Console, choose the project and open **Project settings → General →

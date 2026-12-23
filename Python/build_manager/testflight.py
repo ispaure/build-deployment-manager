@@ -99,14 +99,24 @@ def distribute(api, build_id, group_id, notes, *, internal_group_id=None):
             api.request('POST', '/v1/betaBuildLocalizations', body={'data': {
                 'type': 'betaBuildLocalizations', 'attributes': {'locale': 'en-US', 'whatsNew': notes},
                 'relationships': {'build': {'data': {'type': 'builds', 'id': build_id}}}}})
+    warnings = []
     for recipient in filter(None, (group_id, internal_group_id)):
         path = f'/v1/betaGroups/{recipient}/relationships/builds'
         if not includes(api, path, build_id):
-            api.request('POST', path, body={'data': [{'type': 'builds', 'id': build_id}]})
+            try:
+                api.request('POST', path, body={'data': [{'type': 'builds', 'id': build_id}]})
+            except RuntimeError as error:
+                # Apple refuses to link an internal group that already gets every build, even
+                # when its listing omits hasAccessToAllBuilds. The build is in TestFlight either
+                # way, so record the refusal instead of leaving the delivery unknown.
+                if recipient != internal_group_id or not str(error).startswith('App Store Connect HTTP 422'):
+                    raise
+                warnings.append('Internal group not linked: ' + str(error)[:300])
+                continue
             if not includes(api, path, build_id):
                 raise RuntimeError('Apple has not confirmed the TestFlight group assignment. Reconcile this build before retrying.')
     state = api.request('GET', f'/v1/builds/{build_id}/buildBetaDetail')['data']['attributes']
-    result = dict(external_state=state['externalBuildState'])
+    result = dict(external_state=state['externalBuildState'], **({'warnings': warnings} if warnings else {}))
     if state['externalBuildState'] == 'READY_FOR_BETA_SUBMISSION':
         try:
             api.request('POST', '/v1/betaAppReviewSubmissions', body={'data': {
@@ -155,6 +165,8 @@ def deliver(args):
     attempt.unlink()
     recipients = ' and '.join(group_names)
     print(f"Build {identity['build']} is in TestFlight for {recipients} ({record['external_state']}).", flush=True)
+    for warning in record.get('warnings', ()):
+        print('Warning: ' + warning, flush=True)
 
 
 def main(argv=None):
