@@ -156,6 +156,19 @@ def phase_environment(phase):
     return environment
 
 
+def declared_artifact_name(source):
+    """The name a project declared for an artifact: its path under the prepared ``artifacts``
+    folder (command projects declare names relative to it), else its file name. The copy in
+    the run is stored as ``<step>-<index><suffix>``; ``artifacts/index.json`` maps the two."""
+    source = Path(source)
+    for depth, parent in enumerate(source.parents):
+        if depth >= 4:
+            break
+        if parent.name == 'artifacts':
+            return source.relative_to(parent).as_posix()
+    return source.name
+
+
 def launch_phase_process(phase, environment, launch=None):
     """Start the phase command in its own process group, recording launch intent and outcome."""
     if launch is not None:
@@ -540,6 +553,7 @@ class Executor:
             copy_artifact(source, destination)
             cancelled = self.cancelled.is_set if not phase.always else lambda: False
             row['artifacts'].append(dict(path=str(destination), original_path=str(source.resolve()), kind=kind,
+                                         name=declared_artifact_name(source),
                                          sha256=file_sha256(destination, cancelled=cancelled)))
             if kind == 'junit':
                 try:

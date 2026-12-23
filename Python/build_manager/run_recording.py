@@ -39,6 +39,29 @@ def sanitized_report(value, redact):
     return value
 
 
+ARTIFACT_INDEX = 'index.json'
+
+
+def artifact_index(report):
+    """Each retained artifact's declared name, step and stored file, for scripts and docs.
+
+    ``by_name`` maps a declared name to its stored file when only one step produced it.
+    """
+    from pathlib import PurePath
+    rows, names = [], {}
+    for phase in report.get('phases') or ():
+        for artifact in phase.get('artifacts') or ():
+            if not isinstance(artifact, dict) or not isinstance(artifact.get('path'), str):
+                continue
+            name = artifact.get('name') or PurePath(artifact.get('original_path') or artifact['path']).name
+            file = PurePath(artifact['path']).name
+            rows.append(dict(step=phase.get('id'), name=name, file=file, kind=artifact.get('kind', 'file'),
+                             sha256=artifact.get('sha256')))
+            names.setdefault(name, set()).add(file)
+    return dict(schema=1, artifacts=rows,
+                by_name={name: next(iter(files)) for name, files in sorted(names.items()) if len(files) == 1})
+
+
 class RunRecorder:
     def __init__(self, output, report: RunReport, secret_environment, *, resume=False,
                  clock=time.monotonic):
@@ -53,7 +76,11 @@ class RunRecorder:
 
     def save(self):
         redact = Redactor(os.environ.get(name) for name in self.secret_environment)
-        save_json(self.output / 'result.json', sanitized_report(self.report, redact))
+        report = sanitized_report(self.report, redact)
+        save_json(self.output / 'result.json', report)
+        index = artifact_index(report)
+        if index['artifacts']:
+            save_json(self.output / 'artifacts' / ARTIFACT_INDEX, index)
 
     def record_attempt_completion(self, *, retry_failed=True):
         elapsed = self.clock() - self.attempt_started_monotonic

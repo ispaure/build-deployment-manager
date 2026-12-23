@@ -283,6 +283,9 @@ def _saved_run(project, workspace, output, identity, *, discard_payload=False):
                 else:
                     _verify_retained(copy)
         if discard_payload:
+            # The run's own index of its artifacts is part of the saved run, not a foreign file.
+            from .run_recording import ARTIFACT_INDEX
+            expected_copies.add(output / 'artifacts' / ARTIFACT_INDEX)
             for folder, expected in zip(_payload_paths(workspace, output)[1:], (expected_originals, expected_copies)):
                 _plain(folder)
                 if folder.exists() and set(folder.iterdir()) - expected:

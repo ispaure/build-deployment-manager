@@ -104,6 +104,15 @@ the transport must still drain stdout and deliver subsequent complete lines
 from the same execution. Use `status --full` or the retained `result.json`
 to recover authoritative evidence after an interruption.
 
+A run stores each step's artifacts in `<run>/artifacts/` as
+`<step>-<index><suffix>`, for example `build-simulator-0.zip`, so two steps
+can declare the same name. Each artifact row in `result.json` records its
+declared `name`: its path under the prepared `artifacts` folder for command
+projects, else its file name. `<run>/artifacts/index.json` lists every
+artifact's `step`, `name`, stored `file`, `kind` and `sha256`. Its `by_name`
+maps each declared name produced by a single step to its file. History shows
+the declared names.
+
 `run_plan(..., preset=NAME)`, the run module's `--preset NAME` and
 `build-manager start --preset NAME` record the preset name in a new run's
 `result.json` as `preset`; it is descriptive only and never changes execution.

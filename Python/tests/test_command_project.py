@@ -45,6 +45,14 @@ class CommandProjectTests(unittest.TestCase):
         result = Executor().run(plan, self.root / 'run')
         self.assertEqual(result['status'], 'passed', result)
         self.assertEqual(Path(plan.phases[0].artifacts[0]).read_text(), 'before')
+        # The run stores step-numbered copies; the index maps each declared name to its copy.
+        artifact = result['phases'][0]['artifacts'][0]
+        self.assertEqual(artifact['name'], 'result.txt')
+        index = json.loads((self.root / 'run/artifacts/index.json').read_text())
+        stored = Path(artifact['path']).name
+        self.assertEqual(index['by_name'], {'result.txt': stored})
+        self.assertEqual(index['artifacts'][0]['step'], plan.phases[0].id)
+        self.assertEqual((self.root / 'run/artifacts' / stored).read_text(), 'before')
         self.assertEqual(bridge.settings_view(), {})
         self.assertEqual(probe_adapter(self.registry)['stage'], 'adapter_loaded')
 

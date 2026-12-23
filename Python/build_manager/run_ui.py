@@ -938,7 +938,7 @@ class RunView(QWidget):
         for key, fact in self.facts.items():
             for artifact in fact.get('artifacts', ()):
                 path = artifact['path']
-                name = PurePath(artifact.get('original_path') or path).name
+                name = artifact.get('name') or PurePath(artifact.get('original_path') or path).name
                 row = QTreeWidgetItem([name, self.artifact_status(path), self.artifact_location(path)])
                 row.setIcon(0, self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
                 row.setToolTip(0, 'SHA-256: ' + artifact.get('sha256', 'Not recorded'))
@@ -1108,7 +1108,8 @@ class RunView(QWidget):
         if fact.get('log'):
             lines.append('Log in results folder: ' + str(fact['log']))
         for artifact in fact.get('artifacts', []):
-            lines += ['Artifact: ' + artifact['path'], 'SHA-256: ' + artifact['sha256']]
+            lines += ['Artifact: ' + (artifact['name'] + ' · ' if artifact.get('name') else '') + artifact['path'],
+                      'SHA-256: ' + artifact['sha256']]
         grouped = self.results_workspace.flow
         if grouped.has_group_scope():
             lines += ['', grouped.group_context()]
