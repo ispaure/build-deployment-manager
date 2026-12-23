@@ -52,7 +52,7 @@ class HostToolsTests(unittest.TestCase):
         with mock.patch.object(Path, 'home', return_value=self.temp / 'home'), \
              mock.patch.object(firebase_tools, 'install_node') as install, \
              mock.patch.object(host_tools.Rust, 'install') as rust:
-            self.assertEqual(host_tools.environment(dict(PATH='/usr/bin')), {})
+            self.assertEqual(host_tools.environment(dict(PATH='/usr/bin')), host_tools.HOMEBREW)
             report = host_tools.status()
             self.assertEqual((report['ready'], report['tools']['node']['repair'], report['tools']['rust']['repair']),
                              (False, True, True))
@@ -176,7 +176,7 @@ class HostToolsTests(unittest.TestCase):
         self.assertEqual(set(tools['broken']), {'ccache'})
         row = tools['broken']['ccache']
         self.assertTrue(row['bypassed'])
-        self.assertIn('Library not loaded', row['message'])
+        self.assertIn('missing libfmt.11.dylib', row['message'])
         self.assertEqual(row['repair'], 'brew upgrade ccache, or brew reinstall ccache if it is already current')
         self.assertIn('bypassed it', host_tools.broken_warning(tools))
         with mock.patch.dict(os.environ, {'PATH': brew}):

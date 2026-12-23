@@ -42,6 +42,30 @@ class DeclaredHostToolTests(unittest.TestCase):
     def use(self, tool):
         return mock.patch.object(host_tools, 'MANAGED', (tool,))
 
+    def test_a_declared_host_tool_that_cannot_load_a_library_fails_before_the_step_names_the_fix(self):
+        folder = Path(self.enterContext(TemporaryDirectory())) / 'Cellar' / 'ffmpeg' / '7.1_4' / 'bin'
+        folder.mkdir(parents=True)
+        tool = folder / 'ffmpeg'
+        tool.write_text('#!/bin/sh\necho "dyld[42]: Library not loaded: /opt/homebrew/opt/jpeg-xl/lib/libjxl.0.11.dylib" >&2\n'
+                        'exit 134\n')
+        tool.chmod(0o755)
+        self.enterContext(mock.patch.dict(os.environ, PATH=str(folder)))
+        with self.assertRaisesRegex(RuntimeError, r'Homebrew ffmpeg is broken: missing libjxl\.0\.11\.dylib; '
+                                                  r'run `brew upgrade ffmpeg'):
+            host_tools.ensure(['ffmpeg'])
+        tool.write_text('#!/bin/sh\necho "ffmpeg version 9.1"\n')
+        host_tools._probes.clear()
+        self.assertEqual(host_tools.ensure(['ffmpeg']), [])
+        os.environ['PATH'] = str(folder.parent)
+        with self.assertRaisesRegex(RuntimeError, 'declares ffmpeg in host_tools, but no ffmpeg is on PATH'):
+            host_tools.ensure(['ffmpeg'])
+        with self.assertRaisesRegex(ValueError, 'checked on this Mac'):
+            host_tools.validate_declared(['ffprobe'])
+
+    def test_steps_never_let_homebrew_update_itself_or_upgrade_shared_formulae(self):
+        added = host_tools.environment({'PATH': '/usr/bin'})
+        self.assertEqual((added['HOMEBREW_NO_AUTO_UPDATE'], added['HOMEBREW_NO_INSTALL_UPGRADE']), ('1', '1'))
+
     def test_a_missing_pin_installs_once_and_a_ready_one_stays_quiet(self):
         tool, notes = FakeTool(self.temp / 'tools'), []
         with self.use(tool):
@@ -68,7 +92,7 @@ class DeclaredHostToolTests(unittest.TestCase):
         with self.use(tampered), self.assertRaisesRegex(RuntimeError, 'checksum. The download was discarded'):
             host_tools.ensure(['rust'])
         self.assertFalse(tampered.ready())
-        with self.assertRaisesRegex(ValueError, 'distinct Manager-installed tools'):
+        with self.assertRaisesRegex(ValueError, 'host_tools must list distinct tools'):
             host_tools.validate_declared(['rust', 'gcc'])
         with self.assertRaisesRegex(ValueError, 'distinct'):
             host_tools.validate_declared(['rust', 'rust'])

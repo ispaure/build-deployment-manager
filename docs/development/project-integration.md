@@ -405,6 +405,16 @@ A project whose steps run the Manager's pinned Node or Rust lists them in
 newly pinned one before its steps, verified against its pinned checksum; see
 [adapters](adapters.md) for what each tool provides.
 
+`host_tools` can also name tools a project uses from this Mac's PATH:
+`ccache`, `cmake`, `ninja`, `pkg-config` and `ffmpeg`. The Manager doesn't
+install these. Before each step it checks that they start, and fails the step
+early with the fix when one doesn't, for example `Homebrew ffmpeg is broken:
+missing libjxl.0.11.dylib; run `brew upgrade ffmpeg``. That happens when a
+Homebrew upgrade replaced a library the tool was built against. A broken
+`ccache` is bypassed instead of failing the step. Every step runs with
+`HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_INSTALL_UPGRADE=1`, so a
+`brew install` inside a step never upgrades formulae that other tools share.
+
 ### Work classes
 
 Each step queues for a host-wide slot of its work class, shared with every

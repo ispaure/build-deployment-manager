@@ -23,6 +23,7 @@ unchanged goes first on PATH, and ``CCACHE_DISABLE=1`` is set, so builds use the
 from functools import lru_cache
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -154,11 +155,33 @@ INSTALL_WAIT_SECONDS = 1800
 
 
 def validate_declared(value):
-    """Check a descriptor's host_tools: distinct names of tools the Manager pins and installs."""
+    """Check a descriptor's host_tools: distinct names of tools the Manager installs (its pins) or
+    probes on the host's PATH before each step (BUILD_TOOLS)."""
+    allowed = (*NAMES, *BUILD_TOOLS)
     if (not isinstance(value, list) or any(not isinstance(name, str) for name in value)
-            or len(set(value)) != len(value) or not set(value) <= set(NAMES)):
-        raise ValueError('host_tools must list distinct Manager-installed tools: ' + ', '.join(NAMES) + '.')
+            or len(set(value)) != len(value) or not set(value) <= set(allowed)):
+        raise ValueError('host_tools must list distinct tools: ' + ', '.join(NAMES) + ' (installed by the Manager) or '
+                         + ', '.join(BUILD_TOOLS) + ' (checked on this Mac).')
     return value
+
+
+def require_host(names, path=None):
+    """Fail before a step runs when a declared host tool is missing or cannot start.
+
+    A broken ccache is bypassed rather than fatal (see environment).
+    """
+    path = os.environ.get('PATH', '') if path is None else path
+    tools = build_tools(path)
+    for name in names:
+        if name not in BUILD_TOOLS:
+            continue
+        row = tools.get(name)
+        if row is None:
+            raise RuntimeError(f'This project declares {name} in host_tools, but no {name} is on PATH. '
+                               f'Install it, for example with brew install {name}.')
+        if row['broken'] and name != 'ccache':
+            source = 'Homebrew ' if 'Cellar' in Path(os.path.realpath(row['path'])).parts else ''
+            raise RuntimeError(f'{source}{name} is broken: {row["message"]}; run `{row["repair"]}`.')
 
 
 def ensure(names, report=lambda message: None):
@@ -172,8 +195,11 @@ def ensure(names, report=lambda message: None):
     from .locking import workspace_lock, WorkspaceBusy
     tools = {tool.name: tool for tool in MANAGED}
     validate_declared(list(names))
+    require_host(names)
     installed = []
     for name in names:
+        if name not in tools:
+            continue  # Probed above, not installed.
         tool = tools[name]
         if tool.ready():
             continue
@@ -246,7 +272,11 @@ def _system_java_home():
     return found.stdout.strip() if found.returncode == 0 else None
 
 
-BUILD_TOOLS = ('ccache', 'cmake', 'ninja', 'pkg-config')
+BUILD_TOOLS = ('ccache', 'cmake', 'ninja', 'pkg-config', 'ffmpeg')
+# A Homebrew binary whose dependency an upgrade replaced fails to load with this dyld message.
+MISSING_LIBRARY = re.compile(r'Library not loaded: (\S+)')
+# Steps never let a brew install update Homebrew or upgrade other formulae that host tools share.
+HOMEBREW = {'HOMEBREW_NO_AUTO_UPDATE': '1', 'HOMEBREW_NO_INSTALL_UPGRADE': '1'}
 PROBE_SECONDS = 5
 PROBE_LIFETIME = 300
 _probes = {}
@@ -274,8 +304,11 @@ def probe(executable):
     try:
         found = subprocess.run([key, '--version'], capture_output=True, text=True, timeout=PROBE_SECONDS,
                                stdin=subprocess.DEVNULL)
+        output = found.stderr or found.stdout
+        missing = MISSING_LIBRARY.search(output or '')
         problem = '' if found.returncode == 0 else (
-            next((line.strip() for line in (found.stderr or found.stdout).splitlines() if line.strip()), '')
+            f'missing {Path(missing.group(1)).name}' if missing else
+            next((line.strip() for line in output.splitlines() if line.strip()), '')
             or f'--version exited with status {found.returncode}')
     except subprocess.TimeoutExpired:
         problem = f'--version did not answer within {PROBE_SECONDS} s'
@@ -330,7 +363,7 @@ def environment(base):
     The Manager's pinned tools come first on PATH and set their own variables; the host's SDK
     and JDK settings win over the standard folders.
     """
-    added = {}
+    added = dict(HOMEBREW)
     entries = [entry for entry in base.get('PATH', '').split(os.pathsep) if entry]
     folders = []
     for tool in MANAGED:
