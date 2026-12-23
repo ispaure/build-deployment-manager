@@ -80,6 +80,24 @@ one `compile` job (two on 16 or more cores), two `metal-check`, two
 
 A change applies to the next job that queues; jobs holding slots keep them.
 
+Admission to the heavy classes, `compile` and `metal-check` by default,
+also follows the load. Once the one-minute load reaches 1.25 per core, or
+macOS reports memory pressure, a heavy class admits only one job, until the
+load falls back to 0.75 per core. At 0.35 per core or less, it admits one more
+than its capacity. The two busy thresholds keep admission from flapping. Running
+jobs are never stopped; only new ones wait. Change any of these under
+`admission`:
+
+```json
+{ "admission": { "heavy": ["compile", "metal-check"], "busy_load_per_core": 1.25,
+                 "calm_load_per_core": 0.75, "quiet_load_per_core": 0.35,
+                 "quiet_extra": 1, "memory_pressure": true } }
+```
+
+Waiting jobs say why, for example `2 running, 1 allowed now`. Every process
+shares one load reading, taken at most every 5 seconds and kept in
+`resources/scheduler-state.json`.
+
 ## Back up and recover
 
 Close the Manager before backing up or editing JSON. Copy `configuration/`

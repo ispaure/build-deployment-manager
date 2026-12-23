@@ -23,8 +23,12 @@ class HostResourceSlots:
 
     @contextmanager
     def acquire(self,requirements,capacities,*,cancelled,timeout,event=lambda value:None,cleanup=False,
-                cancel_before_admission=True, validate=lambda: None):
+                cancel_before_admission=True, validate=lambda: None, limits=None):
         """Admit cleanup despite cancellation; whole-plan locks may guard that cleanup.
+
+        ``limits(name)`` may return how many of a resource's ``capacity`` slots may be held
+        right now, such as fewer while the host is busy; it runs under the configuration
+        lock, and admission counts every held slot, not only the low-numbered ones.
 
         A timeout of None waits until cancellation: a phase queued behind slots its
         own plan or another run holds is not running, so the wait is not its budget.
@@ -58,13 +62,29 @@ class HostResourceSlots:
                             raise ValueError('Resource capacity changed; explicitly reconcile idle host configuration: '+name)
                         if not saved or 'name' not in saved or saved.get('capacity')!=capacity:
                             save_profile(path,{'name':name,'capacity':capacity},allowed={'name','capacity'})
-                        acquired=0
-                        for slot in range(capacity):
-                            try:held.enter_context(workspace_lock(self.directory/f'{key}.{slot}.lock'))
-                            except RuntimeError:continue
-                            acquired+=1
-                            if acquired==amount:break
-                        if acquired<amount:raise RuntimeError('Waiting for resource: '+name)
+                        limit=limits(name) if limits else None
+                        if limit is None:
+                            acquired=0
+                            for slot in range(capacity):
+                                try:held.enter_context(workspace_lock(self.directory/f'{key}.{slot}.lock'))
+                                except RuntimeError:continue
+                                acquired+=1
+                                if acquired==amount:break
+                            if acquired<amount:raise RuntimeError('Waiting for resource: '+name)
+                        else:
+                            free=[]
+                            for slot in range(capacity):
+                                probe=ExitStack()
+                                try:probe.enter_context(workspace_lock(self.directory/f'{key}.{slot}.lock'))
+                                except RuntimeError:continue
+                                free.append(probe)
+                            busy=capacity-len(free)
+                            for probe in free[amount:]:probe.close()
+                            if len(free)<amount or busy+amount>limit:
+                                for probe in free[:amount]:probe.close()
+                                raise RuntimeError(f'Waiting for resource: {name} ({busy} running, '
+                                                   f'{limit} allowed now)')
+                            for probe in free[:amount]:held.enter_context(probe)
                 break
             except RuntimeError as error:
                 held.close()

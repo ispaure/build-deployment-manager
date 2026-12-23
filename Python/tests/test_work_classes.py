@@ -15,6 +15,7 @@ from unittest import mock
 
 from build_manager import scheduler
 
+HOST_STATE = scheduler.host_state
 HOLD = ('import sys;sys.path[:0]={path!r};from build_manager import scheduler;'
         'scheduler.slot({name!r},hold=True,directory={directory!r})')
 
@@ -26,6 +27,9 @@ class WorkClassTests(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop(scheduler.SLOT_ENVIRONMENT, None)
         os.environ.pop(scheduler.HELD_ENVIRONMENT, None)
+        # A steady host, so capacities are the configured ones; admission has its own tests.
+        self.state = dict(mode='normal', load_per_core=0.5, pressure=1)
+        self.enterContext(mock.patch.object(scheduler, 'host_state', lambda *args, **kwargs: self.state))
 
     def holder(self, name='compile'):
         """Another process holding one slot of ``name``; closing its stdin releases it."""
@@ -63,7 +67,7 @@ class WorkClassTests(unittest.TestCase):
         busy = scheduler.slot('compile', run, wait=0.3, directory=self.directory, message=notes.append)
         self.assertEqual(busy['status'], 'busy')
         self.assertFalse(marker.exists())
-        self.assertIn('all 1 are in use', notes[0])
+        self.assertIn('1 running, 1 allowed now', notes[0])
         # Another class, or a class with room, is not held up.
         self.assertEqual(scheduler.slot('io', ['true'], wait=0, directory=self.directory)['status'], 'passed')
         holder.kill()
@@ -83,6 +87,44 @@ class WorkClassTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {scheduler.HELD_ENVIRONMENT: 'compile'}):
             self.assertEqual(scheduler.slot('compile', ['true'], wait=0, directory=self.directory)['status'],
                              'passed')
+
+    def test_a_busy_host_admits_one_heavy_job_and_a_quiet_one_admits_an_extra(self):
+        scheduler.configure({'compile': 2, 'io': 1}, self.directory)
+        self.holder()
+        self.state = dict(mode='busy', load_per_core=2.0, pressure=1)
+        self.assertEqual(scheduler.slot('compile', ['true'], wait=0, directory=self.directory)['status'], 'busy')
+        # io is not a heavy class, so load does not limit it.
+        self.assertEqual(scheduler.slot('io', ['true'], wait=0, directory=self.directory)['status'], 'passed')
+        self.state = dict(mode='normal', load_per_core=1.0, pressure=1)
+        self.assertEqual(scheduler.slot('compile', ['true'], wait=0, directory=self.directory)['status'], 'passed')
+        self.holder()
+        self.assertEqual(scheduler.slot('compile', ['true'], wait=0, directory=self.directory)['status'], 'busy')
+        self.state = dict(mode='quiet', load_per_core=0.1, pressure=1)
+        self.assertEqual(scheduler.slot('compile', ['true'], wait=0, directory=self.directory)['status'], 'passed')
+
+    def test_busy_starts_and_ends_at_different_loads_and_memory_pressure_counts(self):
+        self.enterContext(mock.patch.object(scheduler, 'host_state', HOST_STATE))
+        self.enterContext(mock.patch('build_manager.host_load.cores', return_value=10))
+        now = [1000.0]
+
+        def state(load, pressure=1):
+            now[0] += 10
+            return scheduler.host_state(self.directory, load=lambda: load, pressure=lambda: pressure,
+                                        clock=lambda: now[0])['mode']
+        self.assertEqual(state(9.0), 'normal')
+        self.assertEqual(state(13.0), 'busy')
+        self.assertEqual(state(9.0), 'busy')  # Above calm (7.5): still busy.
+        self.assertEqual(state(7.0), 'normal')
+        self.assertEqual(state(3.0), 'quiet')
+        self.assertEqual(state(3.0, pressure=2), 'busy')
+        # Samples are shared for a few seconds rather than taken on every admission probe.
+        first = scheduler.host_state(self.directory, load=lambda: 50.0, pressure=lambda: 1, clock=lambda: now[0])
+        self.assertEqual(first['mode'], 'busy')
+        with self.assertRaisesRegex(ValueError, 'quiet <= calm < busy'):
+            scheduler.configure(directory=self.directory, admission={'calm_load_per_core': 2.0})
+        settings = scheduler.configure(directory=self.directory, admission={'quiet_extra': 0})
+        self.assertEqual(settings['admission']['busy_load_per_core'], 1.25)
+        self.assertEqual(scheduler.requirement('compile', self.directory)[1], {'class:compile': 2})
 
     def test_a_nested_request_never_waits_on_a_slot_an_ancestor_holds(self):
         # slot --class metal-check -- build-manager run, whose compile step runs slot --class metal-check.

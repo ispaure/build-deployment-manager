@@ -97,28 +97,53 @@ def settings_path(directory=None):
     return HostResourceSlots(directory).directory / SETTINGS
 
 
+# Load-aware admission for the heavy classes. Busy starts at busy_load_per_core and ends only once
+# the load falls to calm_load_per_core, so admission does not flap; while busy, a heavy class
+# admits one job. At or under quiet_load_per_core it admits quiet_extra more than its capacity.
+DEFAULT_ADMISSION = dict(heavy=['compile', 'metal-check'], busy_load_per_core=1.25, calm_load_per_core=0.75,
+                         quiet_load_per_core=0.35, quiet_extra=1, memory_pressure=True)
+STATE = 'scheduler-state.json'
+SAMPLE_SECONDS = 5.0
+
+
 def validate(values):
-    if not isinstance(values, dict) or set(values) - {'capacities'}:
-        raise ValueError('scheduler.json holds only "capacities".')
+    if not isinstance(values, dict) or set(values) - {'capacities', 'admission'}:
+        raise ValueError('scheduler.json holds only "capacities" and "admission".')
     capacities = values.get('capacities', {})
     if (not isinstance(capacities, dict) or set(capacities) - set(CLASSES)
             or any(type(value) is not int or not 1 <= value <= 64 for value in capacities.values())):
         raise ValueError('Scheduler capacities are whole numbers 1–64 for the classes ' + ', '.join(CLASSES) + '.')
+    admission = values.get('admission', {})
+    if not isinstance(admission, dict) or set(admission) - set(DEFAULT_ADMISSION):
+        raise ValueError('Scheduler admission keys are ' + ', '.join(DEFAULT_ADMISSION) + '.')
+    merged = {**DEFAULT_ADMISSION, **admission}
+    loads = [merged[key] for key in ('quiet_load_per_core', 'calm_load_per_core', 'busy_load_per_core')]
+    if (not isinstance(merged['heavy'], list) or not set(merged['heavy']) <= set(CLASSES)
+            or any(type(value) not in (int, float) or not 0 < value <= 64 for value in loads)
+            or not loads[0] <= loads[1] < loads[2]
+            or type(merged['quiet_extra']) is not int or not 0 <= merged['quiet_extra'] <= 16
+            or type(merged['memory_pressure']) is not bool):
+        raise ValueError('Scheduler admission needs heavy classes, loads per core with quiet <= calm < busy, '
+                         'quiet_extra 0–16 and memory_pressure true or false.')
     return values
 
 
 def machine_settings(directory=None):
-    """The machine's class capacities: the saved ones over the defaults for this core count."""
+    """The machine's class capacities and admission rules: saved values over the defaults."""
     saved = validate(load_profile(settings_path(directory)) or {})
-    return dict(capacities={**default_capacities(), **saved.get('capacities', {})})
+    return dict(capacities={**default_capacities(), **saved.get('capacities', {})},
+                admission={**DEFAULT_ADMISSION, **saved.get('admission', {})})
 
 
-def configure(capacities, directory=None):
-    """Save capacities for some classes; the others keep their defaults."""
-    values = validate(dict(capacities=dict(capacities)))
+def configure(capacities=None, directory=None, *, admission=None):
+    """Save capacities or admission rules for some keys; the others keep their saved or default values."""
     path = settings_path(directory)
+    saved = load_profile(path) or {}
+    values = dict(capacities={**saved.get('capacities', {}), **dict(capacities or {})},
+                  admission={**saved.get('admission', {}), **dict(admission or {})})
+    validate(values)
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_profile(path, values, allowed={'capacities'})
+    save_profile(path, values, allowed={'capacities', 'admission'})
     return machine_settings(directory)
 
 
@@ -129,9 +154,71 @@ def resource(name):
 
 
 def requirement(name, directory=None):
-    """The (requirements, capacities) a job of class ``name`` acquires from HostResourceSlots."""
+    """The (requirements, capacities) a job of class ``name`` acquires: the most it may ever hold."""
+    settings = machine_settings(directory)
+    ceiling = settings['capacities'][name]
+    if name in settings['admission']['heavy']:
+        ceiling = min(64, ceiling + settings['admission']['quiet_extra'])
     key = resource(name)
-    return {key: 1}, {key: machine_settings(directory)['capacities'][name]}
+    return {key: 1}, {key: ceiling}
+
+
+def memory_pressure():
+    """macOS's memory pressure level: 1 normal, 2 warning, 4 critical; 0 where it is unknown."""
+    if sys.platform != 'darwin':
+        return 0
+    try:
+        found = subprocess.run(['sysctl', '-n', 'kern.memorystatus_vm_pressure_level'], capture_output=True,
+                               text=True, timeout=5)
+        return int(found.stdout.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
+def host_state(directory=None, *, load=None, pressure=memory_pressure, clock=None):
+    """``{mode, load_per_core, pressure}``: mode is busy, normal or quiet, with busy's hysteresis.
+
+    Samples at most every SAMPLE_SECONDS; the state is shared by every process through
+    ``scheduler-state.json``, so each sees the same mode. Call under the configuration lock.
+    """
+    import time
+    from . import host_load
+    clock = clock or time.time
+    path = HostResourceSlots(directory).directory / STATE
+    saved = load_profile(path) or {}
+    now = clock()
+    if saved.get('sampled', 0) + SAMPLE_SECONDS > now >= saved.get('sampled', 0):
+        return dict(mode=saved['mode'], load_per_core=saved['load_per_core'], pressure=saved['pressure'])
+    rules = machine_settings(directory)['admission']
+    value = (load or host_load.load)()
+    per_core = round(value / host_load.cores(), 2) if value is not None else 0.0
+    level = pressure() if rules['memory_pressure'] else 0
+    was_busy = saved.get('mode') == 'busy'
+    if per_core >= rules['busy_load_per_core'] or level >= 2 or was_busy and per_core > rules['calm_load_per_core']:
+        mode = 'busy'
+    elif per_core <= rules['quiet_load_per_core']:
+        mode = 'quiet'
+    else:
+        mode = 'normal'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_profile(path, dict(mode=mode, load_per_core=per_core, pressure=level, sampled=now),
+                 allowed={'mode', 'load_per_core', 'pressure', 'sampled'})
+    return dict(mode=mode, load_per_core=per_core, pressure=level)
+
+
+def limits(directory=None, **sampling):
+    """For HostResourceSlots.acquire: how many slots of a heavy class may be held right now."""
+    def allowed(name):
+        if not name.startswith(ELASTIC):
+            return None
+        work_class = name[len(ELASTIC):]
+        settings = machine_settings(directory)
+        if work_class not in settings['admission']['heavy']:
+            return None
+        base = settings['capacities'][work_class]
+        mode = host_state(directory, **sampling)['mode']
+        return 1 if mode == 'busy' else base + settings['admission']['quiet_extra'] if mode == 'quiet' else base
+    return allowed
 
 
 def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None, stdout=None,
@@ -161,9 +248,12 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
 
     def queued(value):
         if value.get('type') == 'waiting':
-            message(f'Waiting for a {name} slot: all {capacity} are in use.')
+            reason = value.get('reason', '')
+            detail = reason[reason.index('(') + 1:-1] if '(' in reason else f'all {capacity} are in use'
+            message(f'Waiting for a {name} slot: {detail}.')
     try:
-        with slots.acquire(requirements, capacities, cancelled=Event(), timeout=wait, event=queued):
+        with slots.acquire(requirements, capacities, cancelled=Event(), timeout=wait, event=queued,
+                           limits=limits(directory)):
             if hold:
                 output = stdout or sys.stdout
                 output.write(json.dumps(dict(work_class=name, capacity=capacity, held=True)) + '\n')
