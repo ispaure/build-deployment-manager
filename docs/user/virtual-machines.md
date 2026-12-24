@@ -26,7 +26,9 @@ folder in the guest; the next preparation removes older idle ones and keeps
 the two newest. An expanding disk does not shrink by itself: shut the guest
 down and run Parallels' **Reclaim disk space** to give freed space back to this
 Mac. Keep the recorded media and private setup
-files if you need to recreate the guest later.
+files if you need to recreate the guest later. A file in `VM/media` can be a
+symlink, for example into a backed-up `local/` folder: the Manager reads the image
+through it and verifies its SHA-256 as usual.
 
 **Shut down** has the guest's own system shut it down cleanly, then waits up to
 5 minutes for Parallels to report it stopped. A Linux or Windows guest with guest

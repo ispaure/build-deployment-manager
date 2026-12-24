@@ -55,7 +55,7 @@ class ProjectInitTests(unittest.TestCase):
         result = init(self.root, 'Tool', 'org.example.tool', package='tool')
         self.assertIn('docs/docs.md', result['kept'])
         self.assertEqual((self.root / 'docs' / 'docs.md').read_text(), '# Mine\n')
-        self.assertEqual((self.root / '.gitignore').read_text(), '/build/\ntmp/\n/local/\n')
+        self.assertEqual((self.root / '.gitignore').read_text(), '/build/\ntmp/\n/local\n')
         self.assertTrue(any('submodule' in step for step in result['next']))
         again = init(self.root, 'Tool', 'org.example.tool', package='tool')
         self.assertEqual((again['status'], again['created']), ('unchanged', []))

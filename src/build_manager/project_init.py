@@ -18,10 +18,10 @@ PACKAGE = re.compile(r'[a-z_][a-z0-9_]*')
 # The commonUtils parts the Manager's build helpers load from a project's own copy.
 SHARED_PARTS = ('__init__.py', 'LICENSE.md', 'filesystem', 'persistence', 'runtime')
 GITIGNORE = '''# Everything temporary or generated: Manager runs, caches, evidence, scratch
-/tmp/
+/tmp
 
-# Files for this machine only, never committed
-/local/
+# Files for this machine only, never committed (a folder, or a link to one kept elsewhere)
+/local
 
 # The project environment
 .venv/
@@ -236,7 +236,7 @@ def init(root, name, project_id, kind='python', package=None, argv=None):
     else:
         text = ignore.read_text(encoding='utf-8')
         lines = {line.strip() for line in text.splitlines()}
-        missing = [f'/{folder}/' for folder in SCRATCH if not {f'/{folder}/', f'{folder}/', f'/{folder}'} & lines]
+        missing = [f'/{folder}' for folder in SCRATCH if not {f'/{folder}/', f'{folder}/', f'/{folder}'} & lines]
         if missing:
             with ignore.open('a', encoding='utf-8') as stream:
                 stream.write(('' if not text or text.endswith('\n') else '\n') + '\n'.join(missing) + '\n')

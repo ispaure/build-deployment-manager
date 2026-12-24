@@ -229,7 +229,9 @@ def check(root, descriptor):
                                                                                           else '') if paths else ''),
                              paths=paths[:50]))
 
-    missing = [name + '/' for name in SCRATCH if not _ignored(root, name + '/.layout-probe')]
+    # Git won't look past a symlink, so a scratch folder kept elsewhere (a link) is asked about as itself.
+    missing = [name + '/' for name in SCRATCH
+               if not _ignored(root, name if (Path(root) / name).is_symlink() else name + '/.layout-probe')]
     if missing:
         report('scratch_not_ignored', '.gitignore should ignore the scratch folders', missing)
     scratch = [path for path in tracked if within(path, SCRATCH)]

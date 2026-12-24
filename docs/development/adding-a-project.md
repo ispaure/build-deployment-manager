@@ -4,8 +4,8 @@
 [project layout](project-layout.md)) and writes a `build-project.json` that
 passes `check-project --strict`. It only writes files that are missing. It
 never overwrites a file, runs Git or a project command, or downloads
-anything. The one change it makes to an existing file is adding `/tmp/` and
-`/local/` to `.gitignore`.
+anything. The one change it makes to an existing file is adding `/tmp` and
+`/local` to `.gitignore`.
 
 ## A Python project
 

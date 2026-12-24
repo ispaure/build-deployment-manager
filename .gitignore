@@ -8,6 +8,8 @@ test-results/
 dist/
 build/
 /VM/
+# Large files kept in a backed-up folder through a link, such as the VM install images
+/local
 
 # Regenerable developer caches and host/editor metadata.
 .ruff_cache/

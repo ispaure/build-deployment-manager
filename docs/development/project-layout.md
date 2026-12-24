@@ -20,6 +20,7 @@ A project that uses several languages can split `src/` into `src/python/`,
 `src/swift/` and so on. A project environment such as `.venv/` stays at the
 root and is ignored. Secrets never live in the repository: settings hold
 protected references, and `local/` holds what must stay on this machine.
+`local/` can be a symlink to a folder kept elsewhere, such as a backed-up one.
 
 ## Upstream code
 
@@ -59,7 +60,7 @@ folder as they skip `vendor/`.
 
 | Finding | Fix |
 | --- | --- |
-| `tmp/` or `local/` not ignored | Add `/tmp/` and `/local/` to `.gitignore`. |
+| `tmp/` or `local/` not ignored | Add `/tmp` and `/local` to `.gitignore`. Without a trailing slash they also match a folder kept elsewhere through a symlink. |
 | Files tracked under `tmp/` or `local/` | Remove them from Git. |
 | Untracked or ignored folders at the root | Move scratch to `tmp/` and machine files to `local/`. |
 | Tool caches at the root, such as `.pytest_cache` | Delete them; runs keep caches under `tmp/caches/`. |

@@ -85,6 +85,18 @@ class ProjectLayoutTests(unittest.TestCase):
         descriptor['commands']['source'] += ['.gitignore', 'docs/.gitattributes']
         self.assertEqual(self.codes(descriptor)['git_files_in_source'], ['.gitignore', 'docs/.gitattributes'])
 
+    def test_a_local_folder_kept_elsewhere_through_a_link_needs_a_pattern_without_the_slash(self):
+        descriptor = self.standard()
+        self.write('.gitignore', '/tmp/\n/local/\n')  # a trailing slash matches only a real folder
+        self.commit()
+        elsewhere = self.root.parent / (self.root.name + '-kept')
+        elsewhere.mkdir()
+        self.addCleanup(elsewhere.rmdir)
+        (self.root / 'local').symlink_to(elsewhere)
+        self.assertEqual(self.codes(descriptor).get('scratch_not_ignored'), ['local/'])
+        self.write('.gitignore', '/tmp/\n/local\n')
+        self.assertEqual(self.codes(descriptor), {})
+
     def test_upstream_folders_and_root_files_are_left_alone(self):
         descriptor = self.standard()
         self.write('engine/__init__.py')
