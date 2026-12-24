@@ -56,20 +56,20 @@ class DescribeTests(unittest.TestCase):
     def test_a_step_in_line_shows_its_class_place_and_wait(self):
         line = queue(ticket('build-device', 4), ticket('build-device', 1, project='Other'))
         text, detail = describe(running(BUILD), line, NOW)
-        self.assertEqual(text, 'Waiting for compile · 4th in line · 6 min')
+        self.assertEqual(text, '4th in line · compile slot · 6 min')
         self.assertIn('2 running, 2 allowed now', detail)
         self.assertEqual(describe(running(BUILD), queue(ticket('build-device', 1)), NOW)[0],
-                         'Waiting for compile · next · 6 min')
+                         'Next in line · compile slot · 6 min')
         self.assertEqual(describe(running(BUILD), queue(ticket('build-device', None, reason='Game allows 1 at once')),
-                                  NOW)[0], 'Waiting for compile · project limit · 6 min')
+                                  NOW)[0], 'Held by project limit · compile slot · 6 min')
         # One step runs while another waits: the running one leads, the wait is counted.
         both = describe(running(BUILD, INSTALL), queue(ticket(INSTALL['id'], 2, work_class='device')), NOW)
         self.assertEqual(both[0], 'Build · 3 min · 1 waiting')
-        self.assertIn('Waiting for device · 2nd in line', both[1])
+        self.assertIn('2nd in line · device slot', both[1])
 
     def test_a_busy_mac_is_named_as_what_holds_the_line(self):
         text, detail = describe(running(BUILD), queue(ticket('build-device', 1), mode='busy', allowed=1), NOW)
-        self.assertEqual(text, 'Waiting for compile · next · Mac busy · 6 min')
+        self.assertEqual(text, 'Next in line · compile slot · Mac busy · 6 min')
         self.assertIn('1 of 2 allowed now because the Mac is busy', detail)
 
     def test_a_run_between_steps_or_starting_says_so(self):
@@ -129,7 +129,7 @@ class RecordTests(unittest.TestCase):
         line = queue(ticket('build-device', 3), ticket('build-device', 1, project='Other'))
         with mock.patch('build_manager.scheduler.queue_snapshot', return_value=line):
             activity = api.read_status(folder)['activity']
-        self.assertTrue(activity['text'].startswith('Waiting for compile · 3rd in line'))
+        self.assertTrue(activity['text'].startswith('3rd in line · compile slot'))
         self.assertEqual(activity['waiting'], [{'class': 'compile', 'step': 'build-device', 'position': 3,
                                                 'reason': '2 running, 2 allowed now', 'waited_seconds': 360}])
 
@@ -188,8 +188,11 @@ class HomeRowTests(unittest.TestCase):
             home.update_items()
             rows = {home.projects.item(i).data(NAME_COLUMN, Qt.ItemDataRole.UserRole): home.projects.item(i)
                     for i in range(home.projects.count())}
-            self.assertEqual(rows['waiting'].text(RESULT_COLUMN), 'Waiting for compile · 4th in line · Mac busy · 6 min')
+            self.assertEqual(rows['waiting'].text(RESULT_COLUMN), '4th in line · compile slot · Mac busy · 6 min')
             self.assertIn('1 of 2 allowed now because the Mac is busy', rows['waiting'].toolTip(RESULT_COLUMN))
+            from build_manager.home_ui import DOT_COLOURS
+            self.assertEqual(home.dots[DOT_COLOURS[None]].cacheKey(), rows['waiting'].icon(RESULT_COLUMN).cacheKey())
+            self.assertEqual(home.dots[DOT_COLOURS['failed']].cacheKey(), rows['failed'].icon(RESULT_COLUMN).cacheKey())
             self.assertEqual(rows['failed'].text(RESULT_COLUMN), 'Failed · The signed app does not check out.')
             self.assertIn('Step build-device', rows['failed'].toolTip(RESULT_COLUMN))
             self.assertEqual(rows['review'].text(RESULT_COLUMN), 'Needs approval')

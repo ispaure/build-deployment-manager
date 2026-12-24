@@ -40,6 +40,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `test_workers` | Opt-in test worker reservations. |
 | `locking` | Workspace lock policy over commonUtils locks. |
 | `run_recording` | `result.json` persistence and attempt timing. |
+| `run_activity` | Headless words for what a run does now: its step and time, its place in the host line, or why it failed. |
 | `run_state` | Phase facts and event buffering for live and retained runs. |
 | `event_stream` | Versioned inventory event transport for CLI, API and UI. |
 | `cancellation` | Run-local cooperative cancellation requests. |

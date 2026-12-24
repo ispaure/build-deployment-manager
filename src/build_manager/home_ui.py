@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderVi
                                QVBoxLayout, QWidget)
 
 from .history_ui import RunHistoryView
-from .run_activity import compact, describe
+from .run_activity import compact, describe, waiting_only
 from .ui_components import HeadingLabel, style_button
 
 OUTCOMES = {'passed': 'Completed', 'awaiting_review': 'Needs approval', 'unknown': 'Unknown outcome',
@@ -150,15 +150,18 @@ class ProjectList(QTreeWidget):
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         header = self.header()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(NAME_COLUMN, QHeaderView.ResizeMode.Stretch)
-        for column in (SUCCESS_COLUMN, RESULT_COLUMN):
+        # Names and times fit their text; Last run takes the rest and elides what a working
+        # run says about itself, which its tooltip gives whole.
+        header.setStretchLastSection(True)
+        for column in (NAME_COLUMN, SUCCESS_COLUMN):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(RESULT_COLUMN, QHeaderView.ResizeMode.Stretch)
+        self.setTextElideMode(Qt.TextElideMode.ElideRight)
         header.setSortIndicatorShown(True)
         self.setSortingEnabled(True)
         self.sortByColumn(SUCCESS_COLUMN, Qt.SortOrder.DescendingOrder)
         self.headerItem().setToolTip(SUCCESS_COLUMN, 'How long ago the newest completed run started')
-        self.headerItem().setToolTip(RESULT_COLUMN, 'Whether the newest run completed')
+        self.headerItem().setToolTip(RESULT_COLUMN, 'Whether the newest run completed, or what it is doing now')
 
     def count(self):
         return self.topLevelItemCount()
@@ -563,7 +566,8 @@ class HomeView(QWidget):
                             '\n'.join(part for part in (' · '.join(part for part in (
                                 rows[0].get('operation', ''), ago(rows[0].get('started_at', ''))) if part), detail)
                                 if part) if rows else '')
-            colour = DOT_COLOURS.get(state, DOT_COLOURS[None])
+            # A run whose steps all wait in the host line is grey, not the blue of working.
+            colour = DOT_COLOURS[None] if detail and waiting_only(rows[0], self.queue) else DOT_COLOURS.get(state, DOT_COLOURS[None])
             if colour not in self.dots:
                 self.dots[colour] = dot(colour)
             item.setIcon(RESULT_COLUMN, self.dots[colour])

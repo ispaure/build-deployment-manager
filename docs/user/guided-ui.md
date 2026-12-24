@@ -13,9 +13,9 @@ run started; **Never** before the first) and **Last run** (whether its newest ru
 completed, or what it's doing while it works). A working run shows its step and
 how long it has run, such as `Build · 3 min` or `Install on iPhone Duo · 1 min`.
 A run waiting for a shared slot shows its class and place in the host-wide line,
-such as `Waiting for compile · 4th in line · 6 min` (`next` when it goes next,
-`project limit` when only the project's own limit holds it back). `Mac busy` means
-the host's load allows fewer slots than the class has. A failed run shows a short
+such as `4th in line · compile slot · 6 min` (`Next in line` when it goes next,
+`Held by project limit` when only the project's own limit holds it back), with a
+grey dot. `Mac busy` means the host's load allows fewer slots than the class has. A failed run shows a short
 reason, such as `Failed · The signed app does not check out…`. Hover over it for
 every step, each wait's reason and the whole failure message. Runs started from
 the command line or another Manager window show the same, from the run's own

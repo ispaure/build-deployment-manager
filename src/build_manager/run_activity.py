@@ -40,6 +40,13 @@ def compact(text):
     return text if len(text) <= LIMIT else text[:LIMIT - 1].rstrip() + '…'
 
 
+def waiting_only(row, queue):
+    """Whether every step the run has going is waiting in the host line."""
+    steps = {step['id'] for step in row.get('steps') or ()}
+    lined = {ticket.get('step') for ticket in (queue or {}).get('tickets', ()) if ticket.get('project') == row.get('project')}
+    return bool(steps) and steps <= lined
+
+
 def describe(row, queue=None, now=None):
     """(text, detail) for a run row: what it waits for or runs now, or why it failed.
 
@@ -98,9 +105,10 @@ def held_back(ticket, queue):
 
 
 def wait_text(ticket, queue):
+    # The place leads, so a narrow list still shows it when the rest is elided.
     place = ticket.get('position')
-    parts = [f"Waiting for {ticket.get('class')}",
-             'next' if place == 1 else f'{ordinal(place)} in line' if place else 'project limit']
+    parts = ['Next in line' if place == 1 else f'{ordinal(place)} in line' if place else 'Held by project limit',
+             f"{ticket.get('class')} slot"]
     if held_back(ticket, queue):
         parts.append('Mac busy')
     parts.append(minutes(ticket.get('waited_seconds')))
