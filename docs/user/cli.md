@@ -318,6 +318,11 @@ runs those plans. Workload execution and native acceptance are separate steps.
 The status is `passed`, `passed_with_warnings`, `not_checked` (no plan was
 prepared, so the build procedure is unchecked) or `failed`. Only `failed` exits
 1, unless `--strict` is given, which exits 1 for anything but `passed`.
+A project that declares Apple signing and ships through TestFlight or the App
+Store gets `apple_distribution`. This is `signing check-profiles --distribution`
+for each of its bundles, iOS and tvOS. A bundle without an installed App Store
+profile is a warning naming the two fixes, so it shows before a release run.
+Nothing is created or downloaded.
 For a command project it also checks each operation's executables. An operation
 whose executable is missing is listed in `unavailable`, with its executables in
 `missing` and each operation's state in `operations`, while the project stays

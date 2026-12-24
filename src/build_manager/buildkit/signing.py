@@ -158,6 +158,15 @@ def manager_values(directory=None):
                 problems=[], source='Manager general setting' if team else 'none')
 
 
+def missing_store_profiles(bundle_ids):
+    """The sentence for bundles without an installed App Store profile, naming both fixes."""
+    return ('No installed App Store profile for ' + ', '.join(bundle_ids) + '. Either export with automatic '
+            'signing, which creates it with the stored App Store Connect key '
+            '(signing export-options OUTPUT.plist --automatic, with the xcodebuild-args key arguments on the '
+            'export), or download it once in Xcode › Settings › Accounts › Download Manual Profiles, or from '
+            'the Apple Developer site, and build again.')
+
+
 def require_ready(signing):
     if signing['problems']:
         raise SigningError('Apple signing is not ready: ' + '; '.join(signing['problems']))
@@ -236,8 +245,7 @@ def xcodebuild_arguments(signing, *, distribution=False, platform=None):
     if distribution:
         missing = [row['bundle_id'] for row in rows if not row['distribution_profile']]
         if missing:
-            raise SigningError('No installed App Store profile for ' + ', '.join(missing) + '. Download it in '
-                               'Xcode or let an automatic export create it (export-options --automatic).')
+            raise SigningError(missing_store_profiles(missing))
         argv += ['CODE_SIGN_STYLE=Manual', 'CODE_SIGN_IDENTITY=' + CERTIFICATES['distribution']]
     else:
         argv += ['-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', *signing['authentication'],
@@ -268,7 +276,7 @@ def export_options(signing, *, automatic=False, method='app-store-connect', plat
                 for row in bundles(signing, platform or signing.get('platform') or 'ios')}
     missing = [bundle for bundle, uuid in profiles.items() if not uuid]
     if missing:
-        raise SigningError('No installed App Store profile for ' + ', '.join(missing) + '.')
+        raise SigningError(missing_store_profiles(missing))
     options.update(signingStyle='manual', signingCertificate=CERTIFICATES['distribution'],
                    provisioningProfiles=profiles)
     return options
@@ -489,7 +497,8 @@ def resign(package, output, signing, *, distribution=False, extra=None, devices=
     def profile_for(row):
         uuid = row['distribution_profile'] if distribution else row['profile']
         if not uuid:
-            raise SigningError(f'No {"App Store" if distribution else "development"} profile for {row["bundle_id"]}.')
+            raise SigningError(missing_store_profiles([row['bundle_id']]) if distribution
+                               else f'No development profile for {row["bundle_id"]}.')
         path, data = find_profile(uuid, home=home, run=run)
         expected = 'app-store' if distribution else 'development'
         if kind(data) != expected:
@@ -575,7 +584,8 @@ def check_profiles(signing, *, distribution=False, devices=(), platform=None, ho
                      expires='', covered=[], missing=[], identity_sha1='', problems=[])
         try:
             if not uuid:
-                raise SigningError(f'No {"App Store" if distribution else "development"} profile is resolved.')
+                raise SigningError(missing_store_profiles([row['bundle_id']]) if distribution
+                                   else 'No development profile is resolved.')
             _, data = find_profile(uuid, home=home, run=run)
         except SigningError as error:
             facts['problems'].append(str(error))

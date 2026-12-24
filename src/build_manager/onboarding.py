@@ -4,6 +4,7 @@
 """Explicit scaffolding and staged readiness diagnostics; never runs a workload."""
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -185,12 +186,46 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=None):
         # The standard layout (docs/development/project-layout.md); --strict fails on these too.
         optional['layout'] = layout
         warnings.extend('Layout: ' + row['message'] + '.' for row in layout)
+    distribution = distribution_profiles(bridge)
+    if distribution is not None:
+        # Before a release run: the App Store profiles a TestFlight export signs with.
+        optional['apple_distribution'] = distribution
+        warnings.extend('Distribution signing: ' + problem for problem in distribution['problems'])
     if warnings:
         message += ' Warning: ' + ' '.join(warnings)
     status = ('failed' if any(c['status'] == 'failed' for c in checks) else 'not_checked' if not checks
               else 'passed_with_warnings' if warnings else 'passed')
     return dict(stage='adapter_loaded', status=status, settings_fields=len(rows), plans=checks,
                 workloads_executed=False, warnings=warnings, **optional, message=message)
+
+
+RELEASE_PROVIDERS = {'testflight', 'app-store'}
+
+
+def releases_to_app_store(descriptor, operations=()):
+    """Whether a project ships through TestFlight or the App Store: a destination or an operation says so."""
+    destinations = (descriptor.get('journey') or {}).get('destinations') or {}
+    if any(isinstance(row, dict) and row.get('provider') in RELEASE_PROVIDERS for row in destinations.values()):
+        return True
+    return any(re.search(r'testflight|app store', name, re.I) for name in operations)
+
+
+def distribution_profiles(bridge):
+    """`signing check-profiles --distribution` for a project that ships to TestFlight; None otherwise."""
+    from . import apple_signing
+    from .buildkit import signing
+    operations = {operation for target in bridge.platforms for operation in bridge.operations_for(target)}
+    if not apple_signing.spec(bridge.descriptor) or not releases_to_app_store(bridge.descriptor, operations):
+        return None
+    values = signing.values(apple_signing.build_values(bridge.descriptor, bridge.settings_profile_path(),
+                                                       refresh=False))
+    platforms = ['ios'] + (['tvos'] if any(row.get('platform') == 'tvos' for row in values['targets']) else [])
+    report = dict(bundles=[], problems=[])
+    for platform in platforms:
+        found = signing.check_profiles(values, distribution=True, platform=platform)
+        report['bundles'] += found['bundles']
+        report['problems'] += found['problems']
+    return report
 
 
 def discard_command_preparation(bridge, plan):
