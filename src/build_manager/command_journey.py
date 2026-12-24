@@ -27,6 +27,9 @@ import shutil
 import sys
 
 from .models import Phase, Plan
+from .device_install import INSTALL_BUDGET, NOT_INSTALLED, UNLOCK_WAIT
+
+DEVICE_INSTALL_BUDGET = INSTALL_BUDGET + UNLOCK_WAIT  # copies plus one wait for an unlock
 
 MANAGER_SOURCE = Path(__file__).resolve().parents[1]
 PROVIDERS = {
@@ -197,8 +200,11 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
                                   kind='connection', label='Connect to ' + label, section='delivery')
                     receipt = receipts / (suffix + '.json')
                     opening = ('--open',) if device in opens.get(row['recipient_field'], ()) else ()
+                    # The budget leaves room to wait for a locked or sleeping device (device_install).
                     install = Phase('install-' + suffix, (*tool, 'install', platform, '--device', device, '--package',
-                                    artifact, '--receipt', str(receipt), *expected, *opening), str(snapshot), timeout=900,
+                                    artifact, '--receipt', str(receipt), *expected, *opening,
+                                    '--budget', str(DEVICE_INSTALL_BUDGET)), str(snapshot),
+                                    timeout=DEVICE_INSTALL_BUDGET + 60, not_performed_exit_codes=(NOT_INSTALLED,),
                                     dependencies=(*needs, ready.id), environment=manager, effect='deploy',
                                     kind='device', approval_required=False, artifacts=(str(receipt),),
                                     resources={f'device:{platform}:{device}': 1}, label='Install on ' + label,

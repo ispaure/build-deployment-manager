@@ -132,6 +132,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `deployment_commands` | Interactive project deployment commands. |
 | `retained_delivery` | Fresh delivery from retained inputs. |
 | `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`; `reconcile` settles an install whose outcome is unknown. |
+| `device_notice` | Marker lines a device install prints when a locked or unreachable device must be unlocked or woken; parsed into `waiting_for_device` events. |
 | `reconcilers` | The Manager's `reconcile` callback for `resume --reconcile` and History: settles unknown device installs, refuses other steps. |
 | `device_inventory` | Devices tab data: catalog devices, verified installs from saved runs, captured-source comparisons and read-only reachability. |
 | `device_retry` | Reviewed device reinstallation. |

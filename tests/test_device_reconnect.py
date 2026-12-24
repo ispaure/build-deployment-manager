@@ -57,12 +57,15 @@ class ReconnectTests(unittest.TestCase):
         with mock.patch('build_manager.apple_devices.device_json', side_effect=fake), \
                 mock.patch.object(device_install, 'ios_ready', side_effect=ready) as readiness, \
                 mock.patch.object(device_install, 'ios_installed', return_value=installed) as listed, \
+                mock.patch.object(device_install, 'device_name', return_value='YAGI-IPAD'), \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as output, \
                 mock.patch('sys.stderr', new_callable=io.StringIO) as errors:
             try:
                 result = device_install.coredevice_install(DEVICE, APP, IDENTITY, previous,
                                                            clock=clock, sleep=clock.sleep)
             except Exception as error:
                 result = error
+        self.output = output.getvalue()
         return result, calls, readiness, listed, errors.getvalue()
 
     def test_a_dropped_install_is_copied_again_after_the_device_reconnects(self):
@@ -73,6 +76,7 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(readiness.call_count, 2)
         self.assertEqual(listed.call_count, 2)
         self.assertIn('attempt 3 of 3', errors)
+        self.assertEqual(self.output, '')  # Back at once: nobody is asked to do anything.
 
     def test_an_app_that_arrived_before_the_drop_is_not_copied_again(self):
         result, calls, _, _, errors = self.install([failure(TUNNEL)], installed=dict(IDENTITY, url=NEW),
@@ -142,6 +146,9 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertGreater(readiness.call_count, 10)
         listed.assert_not_called()
+        # Asked once to wake it, however long it stays away.
+        self.assertEqual(self.output.count('Unlock YAGI-IPAD to continue the install: it is asleep'), 1)
+        self.assertEqual(self.output.count('"kind": "waiting_for_device"'), 1)
 
 
 class KeptErrorTests(unittest.TestCase):

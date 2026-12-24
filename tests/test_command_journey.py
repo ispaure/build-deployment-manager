@@ -109,6 +109,12 @@ class CommandJourneyTests(unittest.TestCase):
         install = phases[installs[0]]
         self.assertEqual((install.effect, install.approval_required), ('deploy', False))
         self.assertIn('--bundle-id', install.argv)
+        # Room to wait for a locked or sleeping device, and an exit that proves nothing was installed.
+        budget = int(install.argv[install.argv.index('--budget') + 1])
+        self.assertEqual(budget, device_install.INSTALL_BUDGET + device_install.UNLOCK_WAIT)
+        self.assertEqual(install.timeout, budget + 60)
+        self.assertEqual(tuple(install.not_performed_exit_codes), (device_install.NOT_INSTALLED,))
+        self.assertEqual(phases[install.dependencies[-1]].timeout, 90)  # Connecting still fails fast.
         self.assertEqual(install.environment['PYTHONPATH'], str(Path(device_install.__file__).parents[1]))
         self.assertEqual(json.loads(phases['compile'].environment['BUILD_MANAGER_IOS_DEVICES']), json.loads(DEVICES))
         upload = phases['upload-testflight']
@@ -179,7 +185,7 @@ class DeviceInstallTests(unittest.TestCase):
                     device_install.install('android', 'f5f78ef1', package, receipt)
 
     def test_install_opens_the_app_only_when_asked_and_survives_a_failed_open(self):
-        def fake(device, package, identity):
+        def fake(device, package, identity, **options):
             yield dict(platform='ios', bundleIdentifier='org.example')
             yield dict(installed=dict(bundleIdentifier='org.example'))
 
@@ -214,7 +220,7 @@ class DeviceInstallTests(unittest.TestCase):
                         read_device_catalog(path)
 
     def test_failed_install_leaves_an_unknown_attempt(self):
-        def failing(device, package, identity):
+        def failing(device, package, identity, **options):
             yield dict(platform='ios')
             raise RuntimeError('device went away')
 

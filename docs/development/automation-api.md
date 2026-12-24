@@ -233,6 +233,9 @@ retained prerequisite bytes and engine changes keep their existing guards.
 Explicit `approval_identities` remains supported for clients retaining review
 digests. The compact report's additive `continuation` object exposes completed,
 pending, failed and unknown actions plus suggested command argument arrays.
+Its additive `device_actions` list names each device install that ended with
+nothing installed because the device was locked or away: `step`, `device`,
+`udid`, `reason`, `action` and resume `next_actions` (see [the CLI](../user/cli.md#locked-or-sleeping-devices)).
 These are guidance, not authorization. A successful independent delivery leaves
 other failed required branches and the overall failed status unchanged.
 

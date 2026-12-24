@@ -1327,6 +1327,11 @@ class ManagerPanel(QWidget):
                     self.session.current_phase = event['phase'] + ': ' + self.redact(reason)
                     self.update_phase(dict(id=event['phase'], status='waiting_resource',
                                            reason=self.redact(reason), resource=self.redact(resource)), defer=True)
+            elif event.get('type') == 'waiting_for_device':
+                # Shown in this window only: no desktop notification, popup or sound.
+                action = self.redact(str(event.get('action') or 'Unlock the device') + ' to continue the install.')
+                self.session.current_phase = str(event.get('phase', '')) + ': ' + action
+                self.status.setText(action)
             elif event.get('type') == 'phase':
                 # Merge snapshots reconstructed from this read before
                 # redaction and model updates on the GUI thread.

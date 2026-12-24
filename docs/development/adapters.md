@@ -105,6 +105,15 @@ most 30 minutes. The first attempt's log is kept as `<step>.starved.log`, and
 the retried result records it under `starved_retry`. Other effects are never
 retried. Windows has no load average, so its steps record none.
 
+Device install phases (`effect='deploy'`, `kind='device'`) may declare
+`not_performed_exit_codes`. When the started command exits with one of them,
+its own tool has proved that the device took nothing, for example because it
+stayed locked. The step is then recorded as `failed` with `retryable` and
+`not_performed`, not as `unknown`. It runs again on resume, and `retry-device`
+offers it with a warning that nothing was installed. Any other failure of a
+started external step stays `unknown`. No other phase may declare the field,
+and an empty value is omitted from plan serialization.
+
 ### Storage actions
 
 Adapters that declare `storage_inventory` report explicitly owned entries using

@@ -200,3 +200,73 @@ class HomeRowTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+WAIT = dict(device='YAGI-IPAD', action='Unlock YAGI-IPAD and keep it awake', reason='not_unlocked_recently',
+            since=ago(minutes=4))
+
+
+class DeviceWaitTests(unittest.TestCase):
+    """A step waiting for someone to unlock a device says so first, and its dot asks for attention."""
+
+    def test_a_step_waiting_for_an_unlock_leads_with_the_device(self):
+        from build_manager.run_activity import waiting_for_device
+        waiting = dict(INSTALL, device_wait=WAIT)
+        text, detail = describe(running(BUILD, waiting), queue(), NOW)
+        self.assertEqual(text, 'Waiting for unlock · YAGI-IPAD · 4 min +1')
+        self.assertIn('Install on iPhone Duo · install-ios-device-1-iPhone-Duo · 1 min '
+                      '(Unlock YAGI-IPAD and keep it awake to continue the install)', detail)
+        self.assertTrue(waiting_for_device(running(BUILD, waiting)))
+        self.assertFalse(waiting_for_device(running(BUILD, INSTALL)))
+        self.assertFalse(waiting_for_device(dict(running(waiting), status='failed')))
+        self.assertEqual(describe(running(INSTALL), queue(), NOW)[0], 'Install on iPhone Duo · 1 min')
+
+    def test_the_saved_wait_reaches_status_and_the_project_list(self):
+        from build_manager import api
+        with TemporaryDirectory() as temp:
+            folder = Path(temp) / 'run'
+            folder.mkdir()
+            (folder / 'result.json').write_text(json.dumps(dict(schema=1, status='running', project='Game',
+                started_at=ago(minutes=5), phases=[dict(id='install-1', status='running', started_at=ago(minutes=5),
+                                                        device_wait=WAIT)])))
+            (folder / 'plan.json').write_text(json.dumps(dict(phases=[dict(id='install-1', label='Install on iPad')])))
+            with mock.patch('build_manager.scheduler.queue_snapshot', return_value=queue()):
+                activity = api.read_status(folder)['activity']
+        self.assertTrue(activity['text'].startswith('Waiting for unlock · YAGI-IPAD · '))  # elapsed on the real clock
+        self.assertEqual(activity['devices'], [dict(step='install-1', **WAIT)])
+
+
+class SavedDeviceWaitTests(unittest.TestCase):
+    """The executor puts a running step's wait on its saved row, and takes it off when the device is back."""
+
+    def test_waiting_and_ready_notices_set_and_clear_the_saved_wait(self):
+        from types import SimpleNamespace
+        from build_manager.executor import Executor
+        executor = Executor()
+        saves = []
+        recorder = SimpleNamespace(save=lambda: saves.append(1))
+        rows = {'install-1': dict(id='install-1', status='running'), 'done': dict(id='done', status='passed')}
+        phase = SimpleNamespace(id='install-1')
+        events = []
+        notice = dict(kind='waiting_for_device', device='YAGI-IPAD', udid='UDID-1', reason='not_unlocked_recently',
+                      action='Unlock YAGI-IPAD and keep it awake', wait_seconds=600)
+        executor.device_notice(phase, {}, notice, events.append)
+        executor.save_device_waits(rows, recorder)
+        self.assertEqual(rows['install-1']['device_wait']['device'], 'YAGI-IPAD')
+        self.assertEqual(rows['install-1']['device_wait']['action'], 'Unlock YAGI-IPAD and keep it awake')
+        self.assertEqual((len(saves), [event['type'] for event in events]), (1, ['waiting_for_device']))
+        executor.save_device_waits(rows, recorder)  # nothing new: no extra save
+        self.assertEqual(len(saves), 1)
+        executor.device_notice(phase, {}, dict(notice, kind='device_ready', wait_seconds=0), events.append)
+        executor.save_device_waits(rows, recorder)
+        self.assertNotIn('device_wait', rows['install-1'])
+        self.assertEqual(len(saves), 2)
+        # Waiting again later saves the wait again, but announces the device only once per run.
+        executor.device_notice(phase, {}, notice, events.append)
+        executor.save_device_waits(rows, recorder)
+        self.assertIn('device_wait', rows['install-1'])
+        self.assertEqual([event['type'] for event in events], ['waiting_for_device'])
+        # A notice for a step that is no longer running changes nothing.
+        executor.device_notice(SimpleNamespace(id='done'), {}, notice, events.append)
+        executor.save_device_waits(rows, recorder)
+        self.assertNotIn('device_wait', rows['done'])

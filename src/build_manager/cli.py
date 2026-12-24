@@ -399,6 +399,10 @@ def parser_for_cli():
         command.add_argument('--events', action='store_true', help='Stream JSONL events before the final result')
         command.add_argument('--event-format', choices=EVENT_FORMATS, default='snapshot',
                              help='With --events, choose snapshot events or versioned compact test inventories')
+        command.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
+                             help='How long an iPhone or iPad install waits for someone to unlock or wake a '
+                                  'device that refused it (0-3600; default 0: return at once with a resumable '
+                                  'step and the device in device_actions)')
     resume.add_argument('--no-retry-failed', action='store_true', help='Keep failed checks and blocked steps; continue independently ready work only')
     resume.add_argument('--approval-identity', action='append', default=[], help='Reviewed pending STEP=SHA256 from review')
     resume.add_argument('--approve-step', action='append', default=[], metavar='STEP',
@@ -643,6 +647,11 @@ def execute(args, api):
     if command in ('run', 'resume', 'start'):
         if args.event_format != 'snapshot' and not args.events:
             raise ArgumentError('--event-format compact requires --events.')
+        from .device_notice import MAX_WAIT, WAIT_ENVIRONMENT
+        if not 0 <= args.device_wait <= MAX_WAIT:
+            raise ArgumentError('--device-wait takes 0 to ' + str(MAX_WAIT) + ' seconds.')
+        # Install steps inherit it; the CLI never blocks long on a locked device unless asked.
+        os.environ[WAIT_ENVIRONMENT] = str(args.device_wait)
         if command == 'start':
             if args.authorize_deliveries and not args.confirm:
                 raise ValueError('Authorizing delivery at start requires --confirm.')

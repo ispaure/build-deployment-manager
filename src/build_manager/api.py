@@ -424,7 +424,35 @@ def summarize_run_report(report, run_directory):
                 phases=phases, output=str(run_directory),
                 report=str(run_directory / 'result.json'), retired=bool(report.get('retirement')),
                 storage_maintenance=report.get('storage_maintenance'),
-                continuation=continuation_guidance(report, run_directory))
+                continuation=continuation_guidance(report, run_directory),
+                device_actions=device_actions(report, run_directory))
+
+
+def device_actions(report, run_directory):
+    """What a person must do with a device before its install can run, and how to continue after.
+
+    One entry per install step that ended with nothing installed because its
+    device was locked or away. ``next_actions`` are exact CLI argv to resume the
+    run once the person says the device is unlocked.
+    """
+    if report.get('retirement') or report.get('status') in {'queued', 'running'}:
+        return []
+    output = str(Path(run_directory).resolve())
+    resume = ['build-manager', 'resume', output, '--confirm']
+    if report.get('plan_identity'):
+        resume += ['--expect-identity', report['plan_identity']]
+    actions = []
+    for row in report['phases']:
+        notice = row.get('device_notice')
+        if row.get('status') != 'failed' or not row.get('not_performed') or not isinstance(notice, dict):
+            continue
+        actions.append(dict(step=row['id'], device=notice.get('device'), udid=notice.get('udid'),
+                            reason=notice.get('reason'), action=notice.get('action'), next_actions=[
+            dict(id='resume-after-unlock', label='Retry the install now that the device is unlocked',
+                 argv=resume),
+            dict(id='resume-and-wait', label='Retry the install and wait up to 10 minutes for the unlock',
+                 argv=[*resume, '--device-wait', '600'])]))
+    return actions
 
 
 def summarize(report, output):
@@ -444,8 +472,9 @@ def read_status(output, *, full=False):
 
 
 def run_activity(report, output):
-    """What the Home list shows for this run: {text, detail, waiting}. waiting lists the run's
-    places in the host-wide line, {class, step, position, reason, waited_seconds}."""
+    """What the Home list shows for this run: {text, detail, waiting} and, while a step waits for
+    an unlock, devices. waiting lists the run's places in the host-wide line, {class, step,
+    position, reason, waited_seconds}."""
     from .history import progress
     from .run_activity import describe
     row = dict(status=report['status'], started_at=str(report.get('started_at', '')), **progress(report, output))
@@ -460,7 +489,10 @@ def run_activity(report, output):
     ids = {step['id'] for step in row.get('steps', ())}
     waiting = [{key: ticket.get(key) for key in ('class', 'step', 'position', 'reason', 'waited_seconds')}
                for ticket in queue.get('tickets', ()) if ticket.get('project') == row['project'] and ticket.get('step') in ids]
-    return dict(text=text, detail=detail, waiting=waiting)
+    # Steps waiting for someone to unlock or wake a device: {step, device, action, reason, since}.
+    devices = [dict(step=step['id'], **step['device_wait']) for step in row.get('steps', ())
+               if isinstance(step.get('device_wait'), dict)]
+    return dict(text=text, detail=detail, waiting=waiting, **({'devices': devices} if devices else {}))
 
 
 def maintenance_hint(descriptor):

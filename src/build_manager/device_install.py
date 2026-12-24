@@ -6,7 +6,7 @@
 Planned device steps run this module with ``python -m build_manager.device_install``:
 
     ready ios --device UDID                    # exit 75 while the device is unreachable
-    install ios --device UDID --package app.zip|app.ipa|App.app --receipt r.json [--bundle-id ID]
+    install ios --device UDID --package app.zip|app.ipa|App.app --receipt r.json [--bundle-id ID] [--budget S]
     ready tvos --device UDID
     install tvos --device UDID --package app.zip --receipt r.json [--bundle-id ID]
     ready android --device SERIAL
@@ -22,6 +22,17 @@ re-signing or downgrading, and reads the installed identity back. An attempt
 record precedes every install, so an interrupted one is reconciled, not repeated.
 Within one step, an install whose Wi-Fi connection drops is checked on the
 device once it reconnects and copied again only if it did not arrive.
+
+Every install is tried first, locked or not: a locked iPhone often still takes
+network installs. Only when devicectl refuses one because the device has not
+been unlocked recently, or the device drops off the network, does the step say
+which device to unlock (one notice per device, as a marker line for the
+Manager's events and CLI result) and wait, as long as BUILD_MANAGER_DEVICE_WAIT
+allows (the CLI's --device-wait, 0 by default; the full 10 minutes in the
+Manager window), trying again when the device looks ready. If the wait runs out
+before anything was installed, the step exits NOT_INSTALLED (76) and removes its
+attempt record, so the planned step ends as failed and may run again rather
+than as an unknown outcome.
 """
 import argparse
 import json
@@ -39,21 +50,39 @@ import zipfile
 from commonUtils.runtime.streams import file_sha256
 
 UNAVAILABLE = 75
+NOT_INSTALLED = 76  # the install step ended before anything was installed; it may run again
 # devicectl's words when the Wi-Fi tunnel to a device drops mid-install.
 DROPPED = ('RemotePairingError', 'Connection invalid', 'IXRemoteErrorDomain error 6',
            'NWError error 60', 'tunnel connection failed', 'tunnel handshake',
            'disconnected immediately after connecting', 'CoreDeviceError error 4000',
            'XPC connection to remoteService was unavailable')
 VERIFY_ATTEMPTS = 3  # reads of the installed app after a successful install
+# devicectl's words when a device refuses a network install until someone unlocks it.
+# These also name RemotePairingError, so they are checked before DROPPED.
+LOCKED = ('CoreDeviceError error 10003', 'RemotePairingError error 1016',
+          'has not been unlocked recently', 'device was still locked')
 INSTALL_ATTEMPTS = 3
-INSTALL_BUDGET = 840  # seconds; the planned install step stops at 900
+INSTALL_BUDGET = 840  # seconds; plans without --budget stop the install step at 900
 RETRY_ROOM = 150  # at least this long left to reconnect and copy again
 RECONNECT_POLL = 5
+UNLOCK_WAIT = 600  # the wait for an unlock in Manager window runs; the CLI waits 0 unless asked
+UNLOCK_POLL = 15
 DEVICE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}')
+
+# What a device that refused an install needs, as ios_lock_check reports it (a hint only).
+READY = 'ready'
+LOCKED_STATE = 'locked'  # locked long enough that it refuses network installs
+NOT_UNLOCKED_SINCE_BOOT = 'not-unlocked-since-boot'
+UNREACHABLE = 'unreachable'  # asleep, off Wi-Fi or turned off
+RETRY = 'retry'  # reachable but still reporting locked; tried again on a timer
 
 
 class DeviceUnavailable(RuntimeError):
     """The device is not reachable yet; the step may be retried."""
+
+
+class NotInstalled(RuntimeError):
+    """The device stayed locked or away, and nothing was installed; the step may run again."""
 
 
 def write_json(path, data):
@@ -196,10 +225,16 @@ def ios_installed(device, bundle_id, transport='coredevice'):
     return matches[0] if len(matches) == 1 else None
 
 
+def refused(error):
+    """Whether devicectl refused the install because the device must be unlocked first."""
+    text = getattr(error, 'stderr', None)
+    return isinstance(text, str) and any(marker in text for marker in LOCKED)
+
+
 def dropped(error):
     """Whether devicectl failed because the device's connection dropped, not because of the app."""
     text = getattr(error, 'stderr', None)
-    return isinstance(text, str) and any(marker in text for marker in DROPPED)
+    return isinstance(text, str) and not refused(error) and any(marker in text for marker in DROPPED)
 
 
 def matches(installed, expected):
@@ -273,44 +308,229 @@ def verified_listing(device, bundle_id, transport, *, clock=time.monotonic, slee
                                'confirm it; reconcile this step to check it again.')
 
 
-def reconnected(device, deadline, clock, sleep):
-    """Wait, within the deadline, until the device is reachable again."""
+def reconnected(device, deadline, clock, sleep, notices=None):
+    """Wait, within the deadline, until the device is reachable again.
+
+    A device that is not back at the first check is announced once (wake it).
+    """
     while True:
         sleep(RECONNECT_POLL)
         try:
             ios_ready(device)
+            if notices is not None:
+                notices.ready(device)
             return True
         except DeviceUnavailable:
+            if notices is not None:
+                notices.waiting(device, UNREACHABLE, int(max(0, deadline - clock())))
             if clock() + RECONNECT_POLL > deadline:
                 return False
 
 
-def coredevice_install(device, app, expected, previous=UNREAD, *, clock=time.monotonic, sleep=time.sleep):
+# Locked, asleep or away ----------------------------------------------------
+# Apple does not say how long "unlocked recently" lasts, and a locked iPhone
+# often still takes network installs while a locked iPad refuses them with
+# CoreDeviceError 10003 / RemotePairingError 1016. So every install is tried
+# first; the device's lock state is read only after it refused, and only as a hint.
+
+WHY = {
+    LOCKED_STATE: 'it has been locked too long to accept installs over the network.',
+    NOT_UNLOCKED_SINCE_BOOT: 'it restarted and has not been unlocked since.',
+    UNREACHABLE: 'it is asleep, off Wi-Fi or turned off. Wake it on the same network as this Mac, '
+                 'or connect it by USB.',
+}
+REASON = {LOCKED_STATE: 'not_unlocked_recently', NOT_UNLOCKED_SINCE_BOOT: 'not_unlocked_since_boot',
+          UNREACHABLE: 'unreachable'}
+ACTION = {LOCKED_STATE: 'Unlock {name} and keep it awake',
+          NOT_UNLOCKED_SINCE_BOOT: 'Unlock {name}; it restarted and has not been unlocked since',
+          UNREACHABLE: 'Wake and unlock {name}, and keep it on the same Wi-Fi network as this Mac'}
+GAVE_UP = {
+    LOCKED_STATE: '{name} stayed locked, and it refuses installs over the network until it is unlocked.',
+    NOT_UNLOCKED_SINCE_BOOT: '{name} has not been unlocked since it restarted, so apps cannot be installed on it.',
+    UNREACHABLE: '{name} could not be reached: it is asleep, off Wi-Fi or turned off.',
+}
+LOCKED_RETRY = 60  # a reachable device whose lockState still says locked is tried again this often
+
+
+class Notices:
+    """What one install step tells the person and the Manager about its device.
+
+    One waiting notice per device, never one per retry: a plain line on the
+    step's output, and a marker line (device_notice) that the executor turns
+    into a ``waiting_for_device`` event and a CLI result entry. Marker lines also
+    say when a device that was waited for is tried again (``device_ready``) and
+    when it is waited for again, so the saved run shows a wait only while there
+    is one. No desktop notification, popup or sound, in the CLI or the Manager window.
+    """
+
+    def __init__(self):
+        self.announced = set()
+        self.waiting_now = {}  # device: the state it is waited for in
+
+    @staticmethod
+    def _line(kind, device, state, name, wait_seconds=0):
+        from .device_notice import notice_line
+        print(notice_line(kind, device=name, udid=device, reason=REASON[state],
+                          action=ACTION[state].format(name=name), wait_seconds=int(wait_seconds)), flush=True)
+
+    def waiting(self, device, state, wait_seconds, name=None):
+        if device in self.waiting_now:
+            return
+        self.waiting_now[device] = state
+        name = name or device_name(device)
+        if device not in self.announced:
+            self.announced.add(device)
+            then = (' Waiting up to ' + minutes(wait_seconds) + '.' if wait_seconds >= 1 else
+                    ' Not waiting in this run; unlock it, then resume the run.')
+            print('Unlock ' + name + ' to continue the install: ' + WHY[state] + then, flush=True)
+        self._line('waiting_for_device', device, state, name, wait_seconds)
+
+    def not_ready(self, device, state, name=None):
+        self.waiting_now.pop(device, None)
+        self._line('device_not_ready', device, state, name or device_name(device))
+
+    def ready(self, device, name=None):
+        """The waited-for device is back and is being tried again (only after a waiting notice)."""
+        if device in self.waiting_now:
+            self._line('device_ready', device, self.waiting_now.pop(device), name or device_name(device))
+
+
+def minutes(seconds):
+    count = max(1, round(seconds / 60))
+    return str(count) + ' minute' + ('s' if count != 1 else '')
+
+
+def device_name(device):
+    """The device's own name from CoreDevice, or its ID when it is not listed."""
+    try:
+        row = ios_match(ios_devices(), device)
+    except (DeviceUnavailable, ValueError):
+        row = None
+    name = ((row or {}).get('deviceProperties') or {}).get('name')
+    return name if isinstance(name, str) and name.strip() else device
+
+
+def ios_lock_state(device):
+    """devicectl's passcodeRequired and unlockedSinceBoot for the device, or None when unreadable."""
+    from .apple_devices import device_json
+    try:
+        state = device_json(['device', 'info', 'lockState', '--device', device], timeout=30)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+    values = {key: state.get(key) for key in ('passcodeRequired', 'unlockedSinceBoot')}
+    return values if all(isinstance(value, bool) for value in values.values()) else None
+
+
+def ios_lock_check(device):
+    """(state, name) after devicectl refused an install: a hint of what the device needs.
+
+    The state is READY (reachable and unlocked), LOCKED_STATE, NOT_UNLOCKED_SINCE_BOOT
+    or UNREACHABLE (not listed, tunnel unavailable, not booted, or no lock state).
+    """
+    try:
+        row = ios_match(ios_devices(), device)
+    except DeviceUnavailable:
+        return UNREACHABLE, device
+    name = ((row or {}).get('deviceProperties') or {}).get('name')
+    name = name if isinstance(name, str) and name.strip() else device
+    if row is None or (row.get('connectionProperties') or {}).get('tunnelState') == 'unavailable':
+        return UNREACHABLE, name
+    try:
+        ios_ready(device, row)
+    except DeviceUnavailable:
+        return UNREACHABLE, name
+    lock = ios_lock_state(device)
+    if lock is None:
+        return UNREACHABLE, name
+    if not lock['unlockedSinceBoot']:
+        return NOT_UNLOCKED_SINCE_BOOT, name
+    return (LOCKED_STATE if lock['passcodeRequired'] else READY), name
+
+
+def wait_for_unlock(device, limit, state, name, *, clock=time.monotonic, sleep=time.sleep):
+    """Poll every UNLOCK_POLL seconds until the device should be tried again, or the limit passes.
+
+    lockState is only a hint: a reachable device is tried again once it reports
+    unlocked, and every LOCKED_RETRY seconds even when it does not. An unreachable
+    one is not tried. Returns (READY, name) once unlocked, (RETRY, name) when it is time to
+    try a device that still reports locked, or the state it was last in when the limit passes.
+    """
+    tried = clock()
+    while clock() + UNLOCK_POLL <= limit:
+        sleep(UNLOCK_POLL)
+        state, name = ios_lock_check(device)
+        if state == READY:
+            return READY, name
+        if state != UNREACHABLE and clock() - tried >= LOCKED_RETRY:
+            return RETRY, name  # still says locked: try anyway, but it is still waited for
+    return state, name
+
+
+def gave_up(state, name, waited):
+    action = 'Wake and unlock it' if state == UNREACHABLE else 'Unlock it'
+    return (GAVE_UP[state].format(name=name) + (' Waited ' + minutes(waited) + ';' if waited >= 30 else '') +
+            ' Nothing was installed. ' + action + ', then resume the run or retry the install.')
+
+
+def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None, notices=None,
+                       clock=time.monotonic, sleep=time.sleep):
     """Install over CoreDevice, picking up again when the connection drops part way.
 
     Wi-Fi tunnels to iPhones and iPads drop now and then during a long copy. The
     same bytes are installed in place, so after a drop the device is asked
     whether the app arrived anyway and, if not, the install runs again, within
-    the time the planned step allows. The app counts as arrived only when its
-    version matches and it is a new installation (see replaced): installing the
-    same bytes again keeps the app's data, so when in doubt it is copied again.
-    Any other failure is reported at once.
+    the time the planned step allows (the deadline, on the given clock). The app
+    counts as arrived only when its version matches and it is a new installation
+    (see replaced): installing the same bytes again keeps the app's data, so when
+    in doubt it is copied again.
+
+    A device that refuses the install until it is unlocked is not a drop. The
+    step says once which device to unlock, waits as long as BUILD_MANAGER_DEVICE_WAIT
+    allows (the full UNLOCK_WAIT when unset), and tries again when the device
+    looks ready. If it stays locked, NotInstalled says so, unless an earlier
+    interrupted copy left the outcome unclear. Any other failure is reported at once.
     """
     from .apple_devices import device_json
-    started = clock()
-    for attempt in range(1, INSTALL_ATTEMPTS + 1):
-        remaining = started + INSTALL_BUDGET - clock()
+    from .device_notice import device_wait
+    deadline = clock() + INSTALL_BUDGET if deadline is None else deadline
+    notices = notices or Notices()
+    copies = drops = 0
+    unclear = False  # an interrupted copy whose result could not be read back
+    waiting_since = limit = None  # the wait for an unlock, from the first refusal
+    while True:
+        copies += 1
+        remaining = deadline - clock()
         try:
             device_json(['device', 'install', 'app', '--device', device, str(app)],
                         timeout=int(min(600, remaining)), keep_errors=True)
-            return attempt
+            return copies
         except subprocess.CalledProcessError as error:
-            left = started + INSTALL_BUDGET - clock()
-            if attempt == INSTALL_ATTEMPTS or not dropped(error) or left < RETRY_ROOM:
+            if refused(error):
+                state, name = ios_lock_check(device)
+                state = LOCKED_STATE if state == READY else state  # it just refused for that reason
+                if limit is None:
+                    waiting_since = clock()
+                    limit = max(waiting_since, min(waiting_since + device_wait(os.environ, UNLOCK_WAIT),
+                                                   deadline - RETRY_ROOM))
+                notices.waiting(device, state, max(0, limit - clock()), name)
+                state, name = wait_for_unlock(device, limit, state, name, clock=clock, sleep=sleep)
+                if state in (READY, RETRY):
+                    print('Trying the install on ' + name + ' again.', flush=True)
+                    if state == READY:  # unlocked: the copy that follows is no longer a wait
+                        notices.ready(device, name)
+                    continue
+                notices.not_ready(device, state, name)
+                if unclear:
+                    raise RuntimeError(GAVE_UP[state].format(name=name) + ' An earlier copy was interrupted; '
+                                       'check whether the app was installed before retrying.') from error
+                raise NotInstalled(gave_up(state, name, clock() - waiting_since)) from error
+            left = deadline - clock()
+            drops += 1
+            if drops == INSTALL_ATTEMPTS or not dropped(error) or left < RETRY_ROOM:
                 raise
         print('The connection to ' + device + ' dropped during the install; waiting for it to come back.',
               file=sys.stderr, flush=True)
-        if not reconnected(device, started + INSTALL_BUDGET - RETRY_ROOM, clock, sleep):
+        if not reconnected(device, deadline - RETRY_ROOM, clock, sleep, notices):
             raise RuntimeError('The connection to ' + device + ' dropped during the install and did not '
                                     'come back; check whether the app was installed before retrying.')
         try:
@@ -318,10 +538,10 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, clock=time.mon
             if matches(installed, expected) and replaced(installed, previous):
                 print('The app had finished installing on ' + device + ' before the connection dropped.',
                       file=sys.stderr, flush=True)
-                return attempt
+                return copies
         except (OSError, RuntimeError, subprocess.SubprocessError):
-            pass  # Unreadable after the drop: installing the same bytes again is safe.
-        print('Installing on ' + device + ' again (attempt ' + str(attempt + 1) + ' of ' +
+            unclear = True  # Installing the same bytes again is still safe.
+        print('Installing on ' + device + ' again (attempt ' + str(drops + 1) + ' of ' +
               str(INSTALL_ATTEMPTS) + ').', file=sys.stderr, flush=True)
 
 
@@ -335,7 +555,10 @@ def tvos_ready(device):
     return ios_ready(device, row)
 
 
-def ios_install(device, package, bundle_id=None, *, platform='ios'):
+def ios_install(device, package, bundle_id=None, *, platform='ios', deadline=None, notices=None,
+                clock=time.monotonic, sleep=time.sleep):
+    # Never held back for being locked: a locked device often takes the install.
+    deadline = clock() + INSTALL_BUDGET if deadline is None else deadline
     transport, row = ('coredevice', tvos_ready(device)) if platform == 'tvos' else ios_transport(device)
     with TemporaryDirectory(prefix='build-manager-install-') as directory:
         app = extract_app(package, directory)
@@ -354,7 +577,8 @@ def ios_install(device, package, bundle_id=None, *, platform='ios'):
             from . import legacy_ios
             legacy_ios.install(device, app)
         else:
-            coredevice_install(device, app, expected, previous)
+            coredevice_install(device, app, expected, previous, deadline=deadline, notices=notices,
+                               clock=clock, sleep=sleep)
     installed = verified_listing(device, expected['bundleIdentifier'], transport)
     if installed is None or any(installed.get(key) != value for key, value in expected.items()):
         raise RuntimeError('The installed app differs from the prepared package; installation is unverified.')
@@ -486,21 +710,32 @@ def android_open(device, package_name):
 
 # Commands ----------------------------------------------------------------
 
-def install(platform, device, package, receipt, identity=None, open_app=False):
+def install(platform, device, package, receipt, identity=None, open_app=False, budget=INSTALL_BUDGET):
+    deadline = time.monotonic() + budget
+    notices = Notices()
     device, package, receipt = checked_device(device), Path(package), Path(receipt)
     attempt = receipt.with_name(receipt.stem + '.attempt.json')
     if receipt.exists() or attempt.exists():
         raise ValueError('Reconcile the recorded installation on ' + device + ' before retrying.')
-    if platform == 'tvos':
-        steps = ios_install(device, package, identity, platform='tvos')
+    if platform == 'android':
+        steps = android_install(device, package, identity)
     else:
-        steps = (ios_install if platform == 'ios' else android_install)(device, package, identity)
+        steps = ios_install(device, package, identity, platform=platform, deadline=deadline, notices=notices)
     # The first yield follows every read-only check; record the attempt before installing.
-    prepared = next(steps)
+    try:
+        prepared = next(steps)
+    except DeviceUnavailable as error:
+        if platform != 'android':
+            notices.not_ready(device, UNREACHABLE)
+        raise NotInstalled(str(error) + ' Nothing was installed.') from error
     record = dict(schema=1, device=device, package=str(package), package_sha256=file_sha256(package), **prepared,
                   operation=os.environ.get('BUILD_MANAGER_OPERATION_ID'))
     write_json(attempt, dict(record, status='unknown'))
-    record.update(next(steps))
+    try:
+        record.update(next(steps))
+    except NotInstalled:
+        attempt.unlink()  # The device refused every copy: nothing to reconcile before the next try.
+        raise
     write_json(receipt, dict(record, status='installed'))
     attempt.unlink()
     print('Installed on ' + device + '.', flush=True)
@@ -574,6 +809,9 @@ def arguments_parser():
     parser.add_argument('--bundle-id', help='Expected iOS bundle ID')
     parser.add_argument('--package-name', help='Expected Android package name')
     parser.add_argument('--open', action='store_true', help='Open the app once it is installed and verified')
+    parser.add_argument('--budget', type=int, default=INSTALL_BUDGET,
+                        help='Seconds the install may take, waits for an unlock included; '
+                             'keep it under the planned step timeout')
     return parser
 
 
@@ -592,16 +830,25 @@ def main(argv=None):
         print(json.dumps(reconcile(args.platform, device, args.package, args.receipt, identity)), flush=True)
         return 0
     install(args.platform, device, args.package, args.receipt,
-            args.package_name if args.platform == 'android' else args.bundle_id, open_app=args.open)
+            args.package_name if args.platform == 'android' else args.bundle_id, open_app=args.open,
+            budget=args.budget)
     return 0
 
 
-if __name__ == '__main__':
+def command(argv=None):
+    """Run main() and turn its failures into the planned step's exit codes."""
     try:
-        raise SystemExit(main())
+        return main(argv)
     except DeviceUnavailable as error:
         print(str(error), file=sys.stderr)
-        raise SystemExit(UNAVAILABLE)
+        return UNAVAILABLE
+    except NotInstalled as error:
+        print(str(error), file=sys.stderr)
+        return NOT_INSTALLED
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
-        raise SystemExit(1)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(command())

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderVi
                                QVBoxLayout, QWidget)
 
 from .history_ui import RunHistoryView
-from .run_activity import compact, describe, waiting_only
+from .run_activity import compact, describe, waiting_for_device, waiting_only
 from .ui_components import HeadingLabel, style_button
 
 OUTCOMES = {'passed': 'Completed', 'awaiting_review': 'Needs approval', 'unknown': 'Unknown outcome',
@@ -567,7 +567,10 @@ class HomeView(QWidget):
                                 rows[0].get('operation', ''), ago(rows[0].get('started_at', ''))) if part), detail)
                                 if part) if rows else '')
             # A run whose steps all wait in the host line is grey, not the blue of working.
-            colour = DOT_COLOURS[None] if detail and waiting_only(rows[0], self.queue) else DOT_COLOURS.get(state, DOT_COLOURS[None])
+            # One that waits for someone to unlock a device is amber, like a run that needs approval.
+            colour = (DOT_COLOURS['awaiting_review'] if rows and waiting_for_device(rows[0]) else
+                      DOT_COLOURS[None] if detail and waiting_only(rows[0], self.queue) else
+                      DOT_COLOURS.get(state, DOT_COLOURS[None]))
             if colour not in self.dots:
                 self.dots[colour] = dot(colour)
             item.setIcon(RESULT_COLUMN, self.dots[colour])

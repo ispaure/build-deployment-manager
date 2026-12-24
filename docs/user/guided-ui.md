@@ -15,7 +15,11 @@ how long it has run, such as `Build · 3 min` or `Install on iPhone Duo · 1 min
 A run waiting for a shared slot shows its class and place in the host-wide line,
 such as `4th in line · compile slot · 6 min` (`Next in line` when it goes next,
 `Held by project limit` when only the project's own limit holds it back), with a
-grey dot. `Mac busy` means the host's load allows fewer slots than the class has. A failed run shows a short
+grey dot. `Mac busy` means the host's load allows fewer slots than the class has.
+An install waiting for someone to unlock or wake its iPhone or iPad leads with
+that, such as `Waiting for unlock · YAGI-IPAD · 4 min`, with an amber dot, and
+the tooltip says what to do. It goes back to the step's own words once the
+device is tried again. A failed run shows a short
 reason, such as `Failed · The signed app does not check out…`. Hover over it for
 every step, each wait's reason and the whole failure message. Runs started from
 the command line or another Manager window show the same, from the run's own

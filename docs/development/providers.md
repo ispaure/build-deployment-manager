@@ -31,9 +31,50 @@ leaves it on the raised `CalledProcessError`, so the caller can tell why it fail
 the device's connection dropped (`RemotePairingError`, `Connection invalid`, a
 network timeout), it waits for the device to come back. It reads the installed
 app and stops if the prepared identity is already there. Otherwise it installs the
-same bytes again: at most three copies within the planned 900-second step, and
-none starts with less than 150 seconds left. Any other failure ends the step at
+same bytes again: at most three copies within the step's budget, and none
+starts with less than 150 seconds left. Any other failure ends the step at
 once, and its attempt record stays as before.
+
+A refusal because the device is locked is not a drop, even though its text
+also names `RemotePairingError`: `CoreDeviceError error 10003` /
+`RemotePairingError error 1016` ("has not been unlocked recently"). Every
+install is tried first; nothing reads the lock state before an attempt, since
+a locked device often still takes installs. After a refusal, `ios_lock_check`
+reads `list devices` (listed, tunnel not `unavailable`, booted) and `device
+info lockState` (`passcodeRequired`, `unlockedSinceBoot`) as a hint. The
+classes are `ready`, `locked` (reason `not_unlocked_recently`),
+`not-unlocked-since-boot` (`not_unlocked_since_boot`) and `unreachable`
+(asleep, off Wi-Fi or off).
+
+`wait_for_unlock` polls every 15 seconds. It tries again once the device
+reports unlocked, or every 60 seconds while it is reachable but reports locked.
+An unreachable device is not tried. The wait starts at the first refusal and
+lasts `BUILD_MANAGER_DEVICE_WAIT` seconds. The CLI sets that from
+`--device-wait` (default 0). Unset, as in Manager window runs, it is the full
+`UNLOCK_WAIT` (600). It never runs past the point that leaves 150 seconds to
+copy. A dropped connection whose device doesn't come right back is announced
+the same way, as `unreachable`, while the existing reconnect wait runs.
+
+`Notices` speaks once per device: a plain line on the step's output, and a
+`device_notice` marker line (`@@BUILD_MANAGER_DEVICE@@` plus JSON: `kind`
+`waiting_for_device` or `device_not_ready`, `device`, `udid`, `reason`,
+`action`, `wait_seconds`). The step starts no process of its own for this: no
+desktop notification, popup or sound. The executor keeps marker lines out of
+the log. It stores the latest one on the step's record as `device_notice` and
+emits `{"type": "waiting_for_device", ...}` once per device per run.
+
+When a wait runs out, `NotInstalled` names the class and says nothing was
+installed. If the attempt record already exists, `install` removes it, and
+the command exits `NOT_INSTALLED` (76). A device that is unreachable before
+the attempt record (`DeviceUnavailable`) ends the same way, with a
+`device_not_ready` notice. If an earlier copy dropped and the device couldn't
+say whether the app arrived, the outcome stays uncertain: a plain failure,
+recorded as unknown.
+
+Journey install steps pass `--budget 1440` (840 seconds of copies plus one
+10-minute wait), use a 1500-second timeout and declare
+`not_performed_exit_codes=(76,)`. Plans made before this have no `--budget`
+and keep the 840-second budget inside their 900-second timeout.
 
 The module uses only the standard library. NOLF copies it from the explicitly
 supplied Manager checkout into a fresh workspace for retained delivery.

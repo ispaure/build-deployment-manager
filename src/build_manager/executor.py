@@ -13,7 +13,7 @@ import signal
 import shutil
 import subprocess
 import sys
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from uuid import uuid4
 import time
 
@@ -302,6 +302,11 @@ class Executor:
         self.resource_directory = resource_directory
         self.evidence_directory = evidence_directory
         self.project = None
+        # Devices whose install already asked someone to unlock or wake them in this run.
+        self.announced_devices = set()
+        self.device_lock = Lock()
+        # Latest device notice per running step (None once it goes on), for the saved report.
+        self.live_device_notices = {}
 
     def run(self, plan, output, *, confirmed=False, resume=False, approvals=(), reconcile=None, engine_review=None, retry_failed=True,
             preset=None):
@@ -560,6 +565,7 @@ class Executor:
                                 running[pool.submit(execute,phase)]=(phase,effect)
                         if running:
                             done,_=wait(running,timeout=.05,return_when=FIRST_COMPLETED)
+                            self.save_device_waits(rows, recorder)
                             for future in done:
                                 phase, effect = running.pop(future)
                                 row = future.result()
@@ -580,7 +586,11 @@ class Executor:
                                     pending.append(phase)
                                 elif phase.id in retry_history:
                                     row.update(retry_count=len(retry_history[phase.id]), retry_attempts=retry_history[phase.id])
-                                if (effect in EXTERNAL and row['status'] != 'passed'
+                                if (row['status'] == 'failed' and row.get('exit_code') in phase.not_performed_exit_codes
+                                        and row.get('launch_state') == 'started'):
+                                    # The step's own tool proved the device took nothing: retry, not reconcile.
+                                    row.update(retryable=True, not_performed=True)
+                                elif (effect in EXTERNAL and row['status'] != 'passed'
                                         and row.get('launch_state') != 'not_started'):
                                     row['status'] = 'unknown'
                                 rows[phase.id] = row
@@ -668,6 +678,36 @@ class Executor:
                             f'{len(skipped)} test(s) skipped, and this step does not allow '
                             + ('these skips' if phase.expected_skips else 'skips')
                             + (': ' + '; '.join(reasons[:5]) if reasons else '.')))
+
+    def device_notice(self, phase, row, notice, emit):
+        """Keep a device install's latest notice on its record; announce each device once per run."""
+        row['device_notice'] = notice
+        with self.device_lock:
+            first = notice['kind'] == 'waiting_for_device' and notice['udid'] not in self.announced_devices
+            self.announced_devices.add(notice['udid'])
+            self.live_device_notices[phase.id] = notice if notice['kind'] == 'waiting_for_device' else None
+        if first:
+            emit(dict(type='waiting_for_device', phase=phase.id, device=notice['device'], udid=notice['udid'],
+                      reason=notice['reason'], action=notice['action'], wait_seconds=notice['wait_seconds']))
+
+    def save_device_waits(self, rows, recorder):
+        """Put each running step's wait for a device on its saved row, so History and the
+        project list can say which device to unlock while the step waits."""
+        with self.device_lock:
+            notices, self.live_device_notices = self.live_device_notices, {}
+        changed = False
+        for step, notice in notices.items():
+            row = rows.get(step)
+            if not row or row.get('status') != 'running':
+                continue
+            if notice is None:
+                changed = row.pop('device_wait', None) is not None or changed
+            else:
+                row['device_wait'] = dict(device=notice['device'], action=notice['action'],
+                                          reason=notice['reason'], since=timestamp())
+                changed = True
+        if changed:
+            recorder.save()
 
     def run_phase(self, phase, output, secret_environment, *, event=None, launch=None):
         emit = self.event if event is None else event
@@ -814,6 +854,7 @@ class Executor:
             reader = Thread(target=read, daemon=True)
             reader.start()
             from .test_progress import parse_test_progress
+            from .device_notice import parse_device_notice
             finished = False
             # Preserve the child's CRLF rather than translating it a second
             # time on Windows (which would produce CRCRLF/blank log lines).
@@ -856,6 +897,11 @@ class Executor:
                     progress = parse_test_progress(line)
                     if progress is not None:
                         stream_progress(sanitized_report(progress, report_redactor))
+                        continue
+                    notice = parse_device_notice(line)
+                    if notice is not None:
+                        self.device_notice(phase, row, {key: redact(value) if isinstance(value, str) else value
+                                                        for key, value in notice.items()}, emit)
                         continue
                     line = redact(line)
                     stream.write(line)

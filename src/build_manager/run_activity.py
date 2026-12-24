@@ -75,9 +75,20 @@ def describe(row, queue=None, now=None):
         lines.append(wait_line(ticket, queue))
     for step in active:
         seconds = since(step.get('started_at'), now)
+        wait = device_wait(step)
         lines.append(' · '.join(part for part in (step.get('label') or step['id'], step['id'] if step.get('label') else '',
-                                                   minutes(seconds) if seconds is not None else '') if part))
-    if active:
+                                                   minutes(seconds) if seconds is not None else '') if part)
+                     + (f" ({wait['action']} to continue the install)" if wait else ''))
+    devices = [step for step in active if device_wait(step)]
+    if devices:
+        # Someone has to act: that leads, ahead of steps that are only busy.
+        step = devices[0]
+        wait = device_wait(step)
+        seconds = since(wait.get('since'), now)
+        text = 'Waiting for unlock · ' + str(wait.get('device') or step.get('label') or step['id'])
+        text += f' · {minutes(seconds)}' if seconds is not None else ''
+        text += f' +{len(active) - 1}' if len(active) > 1 else ''
+    elif active:
         step = active[0]
         seconds = since(step.get('started_at'), now)
         text = (step.get('label') or step['id']) + (f' +{len(active) - 1}' if len(active) > 1 else '')
@@ -93,6 +104,17 @@ def describe(row, queue=None, now=None):
         text = ('Starting' if status == 'queued' else 'Between steps') + (
             f' · {minutes(elapsed)} in' if elapsed is not None else '')
     return text, '\n'.join(lines)
+
+
+def device_wait(step):
+    """The device a running step waits for someone to unlock or wake, or None."""
+    wait = step.get('device_wait')
+    return wait if isinstance(wait, dict) and wait.get('action') else None
+
+
+def waiting_for_device(row):
+    """Whether a running run has a step waiting for someone to unlock or wake a device."""
+    return row.get('status') in {'running', 'queued'} and any(device_wait(step) for step in row.get('steps') or ())
 
 
 def held_back(ticket, queue):

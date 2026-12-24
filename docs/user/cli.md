@@ -87,7 +87,9 @@ says what the Projects list shows. `text` is the short line (its step and time,
 its class and place in line, or `Failed ·` and a reason), and `detail` has every
 step and reason. `waiting` lists the run's places in the host-wide line:
 `class`, `step`, `position` (1 goes next; `null` while only the project's own
-limit holds it back), `reason` and `waited_seconds`. Logs default to 40 lines and 16 KiB, with limits
+limit holds it back), `reason` and `waited_seconds`. While an install waits for
+someone to unlock or wake its device, `devices` lists `step`, `device`, `action`,
+`reason` and `since`, and `text` leads with `Waiting for unlock`. Logs default to 40 lines and 16 KiB, with limits
 of 1,000 lines and 64 KiB. If the step retried after infrastructure recovery,
 the default log is the final attempt. Use `--recovery-log first`, `diagnose`,
 `repair`, `readiness` or `second` for a captured earlier attempt or check.
@@ -421,5 +423,30 @@ is set. An unexpected internal failure uses `error.code: internal_error`,
 logs `[CRT]` and prints its traceback. Set `BUILD_MANAGER_TRACEBACK=1` to
 include tracebacks for ordinary request failures too. The command line never
 opens windows; error popups belong to the desktop app.
+
+### Locked or sleeping devices
+
+An iPhone or iPad install is always tried first, locked or not. If the device
+refuses because it has not been unlocked recently, or it is asleep or off
+Wi-Fi, `start`, `run` and `resume` don't wait by default. The step fails at
+once with nothing installed, and the result lists each such device in
+`device_actions`:
+
+```json
+{"device_actions": [{"step": "install-ios-device-2-YAGI-IPAD", "device": "YAGI-IPAD",
+  "udid": "00008027-001511563611002E", "reason": "not_unlocked_recently",
+  "action": "Unlock YAGI-IPAD and keep it awake",
+  "next_actions": [
+    {"id": "resume-after-unlock", "argv": ["build-manager", "resume", "RUN", "--confirm", "--expect-identity", "SHA256"]},
+    {"id": "resume-and-wait", "argv": ["build-manager", "resume", "RUN", "--confirm", "--expect-identity", "SHA256", "--device-wait", "600"]}]}]}
+```
+
+`reason` is `not_unlocked_recently`, `not_unlocked_since_boot` or
+`unreachable`. Ask the person to do `action`, then run a `next_actions` argv.
+With `--events`, a `{"type": "waiting_for_device", ...}` event with the same
+fields (plus `phase` and `wait_seconds`) arrives once per device per run. Pass
+`--device-wait SECONDS` (at most 3600) to wait for the unlock instead. The step
+then tries again when the device looks ready. The command line never raises a
+desktop notification, popup or sound for this.
 
 [User guide](user.md)

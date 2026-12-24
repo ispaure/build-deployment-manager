@@ -46,6 +46,53 @@ for within the same step. The Manager checks whether the app arrived and copies
 it again only if it did not, so a brief drop needs no retry. A device that stays
 away, or an install that fails for another reason, still ends the step.
 
+### Locked or sleeping iPhones and iPads
+
+An iPhone or iPad that has been locked for a while can refuse installs over
+Wi-Fi until someone unlocks it. Xcode reports "The device has not been unlocked
+recently". Apple does not say how long "recently" lasts, and a locked device
+often still accepts installs: a locked iPhone may take four in a row while a
+locked iPad refuses. So the Manager never holds an install back because a
+device is locked. It always tries the install first.
+
+Only when the device refuses for that reason, or drops off the network, does
+the step say which device needs attention, once per device per run:
+
+- The step's output says, for example, **Unlock YAGI-IPAD to continue the
+  install:** followed by the reason (locked too long, not unlocked since it
+  restarted, or asleep, off Wi-Fi or turned off).
+- In the Manager window, the run's status line shows what to do. There is no
+  desktop notification, popup or sound.
+- The step waits up to 10 minutes. It checks the device every 15 seconds and
+  tries again as soon as the device reports unlocked, or about once a minute
+  while it is reachable but still reports locked, since that report is only a
+  hint. A device that is asleep or off Wi-Fi is not tried until it is back. A
+  refusal doesn't use up one of the three copies allowed for dropped
+  connections.
+
+From the command line (`build-manager start`, `run` or `resume`), the step
+doesn't wait unless asked. It ends at once, and the result's `device_actions`
+names the device, the reason and the exact `resume` command to run once
+someone has unlocked it (see [the CLI](cli.md#locked-or-sleeping-devices)).
+Pass `--device-wait SECONDS` to wait as the window does.
+
+If the device is still locked or away when the wait ends, the step fails and
+says which problem it was and that nothing was installed. It doesn't end as an
+unknown outcome, so there is nothing to reconcile. Unlock or wake the device,
+then use **Retry device install…** or **Retry unfinished steps…**. An install
+whose outcome was already unclear, such as a dropped copy that the device
+could not confirm, still ends as **Unknown outcome**.
+
+To check this by hand, lock an iPad that is connected over Wi-Fi and wait until
+it refuses installs. That can take several minutes; leaving it locked
+overnight is a sure way. Start a delivery to it from the Manager window and
+wait for **Unlock … to continue the install** in the status line, then unlock
+the iPad. The install should go ahead within about 15 seconds. To check the
+timeout, leave the iPad locked. After 10 minutes the step should fail with
+"stayed locked … Nothing was installed", and **Retry device install…** should
+offer the step. A locked iPhone that still accepts installs should install
+with no message at all.
+
 If the project supports **Retry device install…**, review a separate attempt for
 the same app and recipient after checking the original outcome. For supported
 Android retries, enter the current Wireless debugging IP and port, or leave the

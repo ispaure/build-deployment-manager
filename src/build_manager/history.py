@@ -103,7 +103,8 @@ def progress(report, directory):
         except (OSError, ValueError, TypeError, AttributeError):
             pass
         facts['steps'] = [dict(id=row['id'], label=labels.get(row['id'], ''), status=row['status'],
-                               started_at=str(row.get('started_at') or ''))
+                               started_at=str(row.get('started_at') or ''),
+                               **({'device_wait': row['device_wait']} if isinstance(row.get('device_wait'), dict) else {}))
                           for row in phases if row['status'] in {'running', 'retrying'}]
     elif report['status'] == 'failed':
         failed = next((row for row in phases if row['status'] in {'failed', 'timeout', 'error'}), None)

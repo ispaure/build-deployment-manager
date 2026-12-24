@@ -67,6 +67,7 @@ class Phase:
     test_files: tuple[str, ...] = ()
     retry_exit_codes: tuple[int, ...] = ()
     retry_delay: float = 30
+    not_performed_exit_codes: tuple[int, ...] = ()
     reuse_key: str = ''
     approval_required: bool = True
     reuse_probe: tuple[str, ...] = ()
@@ -100,6 +101,10 @@ class Phase:
                 type(self.retry_delay) not in (int, float) or not .1 <= self.retry_delay <= 3600 or
                 (self.retry_exit_codes and (self.effect != 'inspect' or self.always))):
             raise ValueError('Only inspection steps can retry declared temporary exit codes with a bounded delay.')
+        if (not isinstance(self.not_performed_exit_codes, (tuple, list)) or
+                any(type(code) is not int or not 1 <= code <= 255 for code in self.not_performed_exit_codes) or
+                (self.not_performed_exit_codes and (self.effect != 'deploy' or self.kind != 'device'))):
+            raise ValueError('Only device install steps can declare exit codes that prove nothing was installed.')
         if (not isinstance(self.test_files, (tuple, list)) or len(self.test_files) > 20000 or
                 any(not isinstance(name, str) or not name or len(name) > 1000 for name in self.test_files)):
             raise ValueError('Test file inventory must contain bounded names declared by the project.')
@@ -196,6 +201,8 @@ class Plan:
             if not phase['retry_exit_codes']:
                 phase.pop('retry_exit_codes')
                 phase.pop('retry_delay')
+            if not phase['not_performed_exit_codes']:
+                phase.pop('not_performed_exit_codes')
             for key in ('label', 'description', 'section', 'test_files', 'reuse_key'):
                 if not phase[key]:
                     phase.pop(key)

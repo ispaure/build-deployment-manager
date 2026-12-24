@@ -42,8 +42,14 @@ def failed_connections(plan, phase, states):
             and states.get(dependency.id) in {'failed', 'timeout'}}
 
 
+def not_installed(row):
+    """A device install that ended before the device took anything (it stayed locked or away)."""
+    return bool(row and row.get('status') == 'failed' and row.get('not_performed'))
+
+
 def candidates(plan, report):
     states = {row['id']: row['status'] for row in report['phases']}
+    refused = {row['id'] for row in report['phases'] if not_installed(row)}
     if report['status'] not in {'unknown', 'failed', 'cancelled'}:
         return []
     result = []
@@ -52,7 +58,7 @@ def candidates(plan, report):
                 or not all(path in phase.argv for path in phase.artifacts)):
             continue
         connections = failed_connections(plan, phase, states)
-        if states.get(phase.id) != 'unknown' and not connections:
+        if states.get(phase.id) != 'unknown' and not connections and phase.id not in refused:
             continue
         needed = transitive_dependency_ids(plan, phase.id) - connections
         if all(states.get(key) == 'passed' for key in needed):
@@ -101,8 +107,12 @@ def prepare(output, step, *, authorized=False, connection=None):
         artifact_types={paths.get(key, key): value for key, value in phase.artifact_types.items()},
         approval_required=not authorized, label='Explicit retry: ' + (phase.label or phase.id))
     connection_failed = len(rows) < len(transitive_dependency_ids(plan, step))
+    _, report = load_run(Path(output).resolve() / 'result.json')
+    refused = any(row['id'] == step and not_installed(row) for row in report['phases'])
     warning = ('The device connection failed before installation. Retry uses the same prepared app and verifies the same recipient.'
                if connection_failed else
+               'The device stayed locked or out of reach, and nothing was installed. Retry uses the same prepared app '
+               'and verifies the same recipient.' if refused else
                'The earlier install may have completed. This explicitly requests another installation of the same prepared app; its unknown outcome remains unchanged.')
     return Plan(plan.project, 'Explicit device install retry', plan.source, (verify, retry), str(workspace),
         backend=plan.backend, effect='deploy', secret_environment=plan.secret_environment,
