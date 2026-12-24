@@ -53,16 +53,37 @@ def _read_json(path):
 
 
 def receipt_identity(receipt):
-    """(app id, version, build) from any project's install receipt."""
-    installed = receipt.get('installed') if isinstance(receipt.get('installed'), dict) else {}
+    """(app id, version, build) from any project's install receipt.
+
+    The identity read back from the device sits under ``installed`` or
+    ``installed_identity``; flat receipts carry it at the top level, the build
+    under ``bundleVersion``, ``versionCode``, ``build_number`` or ``build``.
+    """
+    installed = next((receipt[key] for key in ('installed', 'installed_identity')
+                      if isinstance(receipt.get(key), dict)), {})
     source = receipt.get('source') if isinstance(receipt.get('source'), dict) else {}
     app = (installed.get('bundleIdentifier') or receipt.get('bundleIdentifier') or receipt.get('bundle_id')
            or installed.get('packageName') or receipt.get('packageName') or receipt.get('package_name') or '')
     version = (installed.get('version') or receipt.get('version') or installed.get('versionName')
                or receipt.get('versionName') or source.get('app_version') or '')
     build = (installed.get('bundleVersion') or receipt.get('bundleVersion') or installed.get('versionCode')
-             or receipt.get('versionCode') or receipt.get('build_number') or '')
+             or receipt.get('versionCode') or receipt.get('build_number') or receipt.get('build') or '')
     return str(app), str(version), str(build)
+
+
+def recorded_install(receipt, device):
+    """Whether a passed install step's receipt records this install on ``device``.
+
+    A receipt saying ``"status": "installed"`` does. One with no status at all
+    does too when it names the device and the app, as plain receipts from
+    project tooling do: the step that wrote it passed. Any other status, another
+    device or no app does not.
+    """
+    if not isinstance(receipt, dict) or receipt.get('device', device) != device:
+        return False
+    if 'status' in receipt:
+        return receipt['status'] == 'installed'
+    return receipt.get('device') == device and bool(receipt_identity(receipt)[0])
 
 
 def _source_fingerprint(source):
@@ -118,8 +139,9 @@ def run_installs(result_path, project, row=None, *, build_history=None):
         if not device or not receipt_path or phase.get('effect') != 'deploy' or phase.get('id') not in passed:
             continue
         kept = folder / 'device-installs' / (str(phase['id']) + '.json')
-        receipt = _read_json(kept) if kept.is_file() else _read_json(receipt_path)
-        if not receipt or receipt.get('status') != 'installed' or receipt.get('device', device) != device:
+        receipt = (_read_json(kept) if kept.is_file() else _read_json(receipt_path)
+                   or _retained_receipt(passed[phase['id']], receipt_path, folder))
+        if not recorded_install(receipt, device):
             continue
         moment = receipt.get('installed_at') or passed[phase['id']].get('finished_at')
         if not moment:
@@ -142,6 +164,26 @@ def run_installs(result_path, project, row=None, *, build_history=None):
                              installed_at=installed_at, run=str(result_path),
                              operation=(row or {}).get('operation') or result.get('operation', '')))
     return installs
+
+
+def _retained_receipt(result, receipt_path, folder):
+    """The run's own artifacts copy of a receipt whose prepared original is gone, or None.
+
+    A receipt the step declared as an artifact is copied into the run's ``artifacts/``
+    and recorded with its ``original_path``; only a copy inside this run folder counts.
+    """
+    for artifact in result.get('artifacts') or ():
+        if not isinstance(artifact, dict) or artifact.get('original_path') != receipt_path:
+            continue
+        path = Path(str(artifact.get('path') or ''))
+        try:
+            path.resolve().relative_to(folder.resolve())
+        except (OSError, ValueError):
+            continue
+        receipt = _read_json(path)
+        if receipt is not None:
+            return receipt
+    return None
 
 
 def _utc(moment, *, fallback=None):

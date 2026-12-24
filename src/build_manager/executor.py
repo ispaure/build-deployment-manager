@@ -99,7 +99,8 @@ def keep_install_receipt(phase, output):
     """Keep a passed device install's receipt with the run.
 
     Install receipts are written into the prepared workspace, which retention
-    removes; the copy in ``device-installs/`` is what the Devices page reads.
+    removes; the copy in ``device-installs/`` is what the Devices page reads. A
+    receipt counts when device_inventory.recorded_install says so.
     """
     if phase.effect != 'deploy':
         return
@@ -111,11 +112,13 @@ def keep_install_receipt(phase, output):
         if receipt.stat().st_size > 1_000_000:
             return
         data = json.loads(receipt.read_text(encoding='utf-8'))
-        if not isinstance(data, dict) or data.get('status') != 'installed':
+        device = argv[argv.index('--device') + 1]
+        from .device_inventory import recorded_install
+        if not recorded_install(data, device):
             return
         from .profiles import save_json
         folder = Path(output) / 'device-installs'
-        save_json(folder / (phase.id + '.json'), dict(data, device=data.get('device') or argv[argv.index('--device') + 1],
+        save_json(folder / (phase.id + '.json'), dict(data, device=data.get('device') or device,
                                                       installed_at=timestamp()))
     except (IndexError, OSError, UnicodeError, ValueError):
         pass  # the install itself passed; only the Devices page loses this record

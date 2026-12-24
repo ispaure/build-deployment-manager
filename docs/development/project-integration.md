@@ -294,8 +294,16 @@ reports, and do not block retention. When a `deploy` step that names
 `--device ID --receipt PATH` passes and its receipt says `"status": "installed"`,
 the executor copies that receipt into the run folder's `device-installs/`, so
 the **Devices** tab keeps the record after retention removes the workspace.
-Project install helpers get the same record by following that convention and
-writing `package_sha256`, the app identifier and its version in the receipt.
+A receipt with no `status` at all counts too when it names the same `device`
+and the app (`bundleIdentifier` or `bundle_id`, `packageName` or `package_name`);
+any other status, or another device, does not. For a run without that copy, the
+tab reads the prepared receipt, then the run's own `artifacts/` copy of it when
+the step declared the receipt as an artifact. Project install helpers get the
+same record by following that convention and writing `"status": "installed"`,
+`package_sha256`, the app identifier, its version and its build. The tab reads
+the identity read back from the device under `installed` or `installed_identity`
+first, then top-level keys; the build may be `bundleVersion`, `versionCode`,
+`build_number` or `build`.
 The **Devices** tab uses the saved plan's `source.files_sha256` map to compare
 captured files for different packages of the same app and platform. Command
 projects already record this map. An adapter can supply it as project-relative

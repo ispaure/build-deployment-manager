@@ -140,6 +140,63 @@ class RunInstallTests(unittest.TestCase):
         android = dict(installed=dict(packageName='io.example', versionName='1.4', versionCode=14))
         self.assertEqual(receipt_identity(android), ('io.example', '1.4', '14'))
 
+    def test_a_read_back_identity_and_a_plain_build_key_are_read(self):
+        # Read back from the device, under installed_identity: its build wins over the source's version alone.
+        nested = dict(bundle_id='io.example.mobile', source=dict(app_version='0.3.0'),
+                      installed_identity=dict(bundleIdentifier='io.example.mobile', version='0.3.1',
+                                              bundleVersion='202610254'))
+        self.assertEqual(receipt_identity(nested), ('io.example.mobile', '0.3.1', '202610254'))
+        flat = dict(device=DUO, bundle_id='io.example.game', version='0.4.7', build='43')
+        self.assertEqual(receipt_identity(flat), ('io.example.game', '0.4.7', '43'))
+
+    def test_a_receipt_without_a_status_counts_only_when_it_names_the_device_and_the_app(self):
+        from build_manager.device_inventory import recorded_install
+        flat = dict(device=DUO, bundle_id='io.example.game', version='0.4.7', build='43')
+        self.assertTrue(recorded_install(flat, DUO))
+        self.assertTrue(recorded_install(receipt(DUO, 'a'), DUO))
+        for refused in (dict(flat, device=IPAD), dict(flat, status='skipped'), dict(device=DUO, version='1'),
+                        {k: v for k, v in flat.items() if k != 'device'}, None, []):
+            with self.subTest(receipt=refused):
+                self.assertFalse(recorded_install(refused, DUO))
+        # A Manager receipt that says installed may leave the device implicit.
+        self.assertTrue(recorded_install({k: v for k, v in receipt(DUO, 'a').items() if k != 'device'}, DUO))
+
+    def test_an_install_whose_prepared_receipt_is_gone_is_read_from_the_runs_artifacts_copy(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / 'run'
+            gone = root / 'prepared-1/artifacts/install-ios-device.json'
+            other = root / 'prepared-1/artifacts/install-ios-device-2.json'
+            write(run / 'plan.json', dict(phases=[install_phase('install-ios-device', DUO, gone),
+                                                  install_phase('install-ios-device-2', IPAD, other)]))
+            copy = write(run / 'artifacts/install-ios-device-0.json',
+                         dict(device=DUO, bundle_id='io.example.game', version='0.4.7', build='43'))
+            outside = write(root / 'elsewhere/install-ios-device-2-0.json',
+                            dict(device=IPAD, bundle_id='io.example.game', version='0.4.7', build='43'))
+            write(run / 'result.json', dict(phases=[
+                dict(id='install-ios-device', status='passed', finished_at='2026-12-24T04:38:08+00:00',
+                     artifacts=[dict(path=str(copy), original_path=str(gone), kind='file')]),
+                # A recorded copy outside the run folder is not this run's evidence.
+                dict(id='install-ios-device-2', status='passed', finished_at='2026-12-24T04:40:00+00:00',
+                     artifacts=[dict(path=str(outside), original_path=str(other), kind='file')])]))
+            rows = run_installs(run / 'result.json', 'Example')
+        self.assertEqual([(row['device'], row['app'], row['version'], row['build'], row['installed_at']) for row in rows],
+                         [(DUO, 'io.example.game', '0.4.7', '43', '2026-12-24T04:38:08+00:00')])
+
+    def test_executor_keeps_a_plain_receipt_that_names_the_device_and_app(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = write(root / 'workspace/plain.json', dict(device=DUO, bundle_id='io.example.game',
+                                                                version='0.4.7', build='43'))
+            phase = SimpleNamespace(id='install-ios-device', effect='deploy',
+                                    argv=['tool', 'install', '--device', DUO, '--receipt', str(source)])
+            keep_install_receipt(phase, root / 'run')
+            kept = json.loads((root / 'run/device-installs/install-ios-device.json').read_text(encoding='utf-8'))
+            self.assertEqual((kept['device'], kept['build']), (DUO, '43'))
+            write(source, dict(device=IPAD, bundle_id='io.example.game'))  # another device: not kept
+            keep_install_receipt(SimpleNamespace(id='other', effect='deploy', argv=phase.argv), root / 'run')
+            self.assertFalse((root / 'run/device-installs/other.json').exists())
+
     def test_executor_keeps_a_passed_install_receipt_with_the_run(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
