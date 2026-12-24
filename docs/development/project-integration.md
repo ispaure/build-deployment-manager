@@ -873,6 +873,26 @@ for the app and for each bundle. `--entitlements FILE` adds
 keys the profile must also grant, such as `aps-environment`. A bundle that
 `apple_signing` doesn't declare is refused.
 
+One identity signs every build. Of the keychain's valid identities of the right
+kind (Apple Development, Apple Distribution or Developer ID Application), the
+helper takes those whose certificate belongs to the team, and of those the most
+recently issued. With a profile, only the certificates the profile lists count.
+Team membership comes from the certificate's subject OU, because an Apple
+Development certificate is named with the person's ID, not the team's. Xcode's
+automatic signing picks the same identity, so every install shares one
+certificate and one expiry. A new certificate is used as soon as it is in the
+keychain. Signing is always by SHA-1, never by name, so two identities with one
+name are never ambiguous.
+
+`check-profiles` reports a profile that doesn't list the newest certificate,
+with the fix. For an Xcode-managed profile, a build with `xcodebuild-args`
+regenerates it, and so does the Manager's refresh before a run, which treats such
+a profile as stale. A hand-made profile has to be edited on the Apple Developer
+site. Until then, `resign` signs with the newest certificate the profile does
+list. `verify` accepts an Xcode-managed development profile that Xcode
+regenerated mid-build, as `--automatic` does, because only Xcode embeds one other
+than the profile it was given.
+
 Verification checks:
 - The signature.
 - Each bundle's embedded profile: kind, team, app ID and expiry, and it must

@@ -332,30 +332,104 @@ def identities(*, run=subprocess.run):
     return IDENTITY.findall(result.stdout or '')
 
 
-def identity(profile=None, *, purpose='development', team='', run=subprocess.run):
-    """(sha1, name) of the identity to sign with.
+def _der(data, start):
+    """(tag, content start, content end) of the DER element at ``start``."""
+    tag, length, at = data[start], data[start + 1], start + 2
+    if length & 0x80:
+        count = length & 0x7F
+        length, at = int.from_bytes(data[at:at + count], 'big'), at + count
+    return tag, at, at + length
 
-    With a profile: the keychain identity whose certificate the profile names. Without one,
-    the only identity of that ``purpose`` (development, distribution or developer-id); several
-    are ambiguous, so name the profile instead.
+
+def _children(data, start, end):
+    while start < end:
+        tag, inner, after = _der(data, start)
+        yield tag, inner, after
+        start = after
+
+
+def certificate_facts(der):
+    """{'team': subject OU, 'issued': notBefore} of a DER certificate; {} when it cannot be read."""
+    try:
+        _, inner, end = _der(der, 0)
+        _, tbs, tbs_end = _der(der, inner)
+        fields = [field for field in _children(der, tbs, tbs_end) if field[0] != 0xA0]  # skip [0] version
+        _, validity, validity_end = fields[3]
+        tag, first, first_end = next(_children(der, validity, validity_end))
+        text = der[first:first_end].decode()
+        issued = datetime.datetime.strptime(('20' + text if tag == 0x17 else text)[:14], '%Y%m%d%H%M%S')
+        team = ''
+        _, subject, subject_end = fields[4]
+        for _, rdn, rdn_end in _children(der, subject, subject_end):
+            for _, pair, pair_end in _children(der, rdn, rdn_end):
+                (_, oid, oid_end), (_, value, value_end) = list(_children(der, pair, pair_end))[:2]
+                if der[oid:oid_end] == bytes([0x55, 0x04, 0x0B]):  # 2.5.4.11, organizational unit
+                    team = der[value:value_end].decode(errors='replace')
+        return dict(team=team, issued=issued.replace(tzinfo=datetime.timezone.utc))
+    except (IndexError, ValueError, StopIteration, UnicodeDecodeError):
+        return {}
+
+
+def keychain_certificates(*, run=subprocess.run):
+    """{sha1: certificate_facts} for the certificates in the keychain search list."""
+    import base64
+    result = run(['/usr/bin/security', 'find-certificate', '-a', '-Z', '-p'], capture_output=True, text=True,
+                 check=False)
+    found = {}
+    for sha1, body in re.findall(r'SHA-1 hash: ([0-9A-F]{40})\s+-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----',
+                                 result.stdout or '', re.S):
+        try:
+            found[sha1] = certificate_facts(base64.b64decode(''.join(body.split())))
+        except ValueError:
+            continue
+    return found
+
+
+def identity(profile=None, *, purpose='development', team='', run=subprocess.run):
+    """(sha1, name) of the identity to sign with: always one, and always the same one.
+
+    The keychain identities of that ``purpose`` (development, distribution or developer-id),
+    of ``team`` when given (the certificate's own team, its subject OU: an Apple Development
+    certificate's name carries the person's ID, not the team's). With a profile, only those
+    whose certificate it names. Of those, the most recently issued, as Xcode's automatic
+    signing picks, so every build signs with one certificate and its installs share one expiry.
     """
     listing = identities(run=run)
+    facts = keychain_certificates(run=run)
     if profile is not None:
         allowed = {hashlib.sha1(bytes(certificate)).hexdigest().upper()
                    for certificate in profile.get('DeveloperCertificates', [])}
-        for sha1, name in listing:
-            if sha1 in allowed:
-                return sha1, name
-        raise SigningError("None of the profile's certificates is in this Mac's keychain with its private key.")
-    prefixes = tuple(name + ':' for name in (CERTIFICATES[purpose], LEGACY_CERTIFICATES.get(purpose)) if name)
-    found = sorted({(sha1, name) for sha1, name in listing if name.startswith(prefixes)
-                    and (not team or name.endswith(f'({team})'))})
-    if len(found) != 1:
-        raise SigningError(f'Found {len(found)} {CERTIFICATES[purpose]} identities in the keychain; '
-                           'name the profile to choose one.' if found else
-                           f'No {CERTIFICATES[purpose]} identity' + (f' for team {team}' if team else '') +
+        found = [(sha1, name) for sha1, name in listing if sha1 in allowed]
+        if not found:
+            raise SigningError("None of the profile's certificates is in this Mac's keychain with its private key.")
+    else:
+        prefixes = tuple(name + ':' for name in (CERTIFICATES[purpose], LEGACY_CERTIFICATES.get(purpose)) if name)
+        found = [(sha1, name) for sha1, name in listing if name.startswith(prefixes)]
+    if team:
+        found = [(sha1, name) for sha1, name in found if facts.get(sha1, {}).get('team') == team
+                 or (not facts.get(sha1, {}).get('team') and name.endswith(f'({team})'))]
+    if not found:
+        raise SigningError(f'No {CERTIFICATES[purpose]} identity' + (f' for team {team}' if team else '') +
                            ' is in the keychain.')
-    return found[0]
+    oldest = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    return max(sorted(set(found)), key=lambda item: facts.get(item[0], {}).get('issued') or oldest)
+
+
+def newest_identity_gap(profile, *, purpose, team, run=subprocess.run):
+    """A sentence when ``profile`` does not list the identity the Manager signs with, else ''."""
+    try:
+        sha1, name = identity(purpose=purpose, team=team, run=run)
+    except SigningError:
+        return ''
+    listed = {hashlib.sha1(bytes(certificate)).hexdigest().upper()
+              for certificate in profile.get('DeveloperCertificates', [])}
+    if sha1 in listed:
+        return ''
+    fix = ('Build once with the xcodebuild-args arguments, which have Xcode regenerate its team profiles '
+           'with every current certificate, or let the Manager refresh it before a run'
+           if profile.get('IsXcodeManaged') else
+           'Edit the profile on the Apple Developer site to include it, then download it again')
+    return f'It does not list {name} ({sha1[:8]}), the newest certificate, which builds sign with. {fix}.'
 
 
 # ---- 2. re-signing --------------------------------------------------------------------------
@@ -646,6 +720,10 @@ def check_profiles(signing, *, distribution=False, devices=(), platform=None, ho
                 facts['identity_sha1'] = identity(data, run=run)[0]
             except SigningError as error:
                 facts['problems'].append(str(error))
+            gap = newest_identity_gap(data, purpose='distribution' if distribution else 'development', team=team,
+                                      run=run)
+            if gap:
+                facts['problems'].append(gap)
         report['bundles'].append(facts)
         report['problems'] += [f'{row["bundle_id"]}: {problem}' for problem in facts['problems']]
     return report
@@ -673,6 +751,9 @@ def verify(package, signing, *, distribution=False, automatic=False, devices=(),
     refreshed a profile mid-build. Then any profile passes that every other check passes: right
     kind, team and app ID, unexpired, covering ``devices``, granting every declared capability and
     naming the signing certificate; ``profile_changed`` marks one the Manager had not resolved.
+    An Xcode-managed development profile is treated the same way without ``automatic``: only
+    Xcode embeds one other than the profile it was given, as when a new certificate makes it
+    regenerate its team profiles.
     With ``requirement``
     (or ``certificate`` or ``cdhashes``) the report also has ``code``: each bundle, framework and
     dylib with its identifier, designated requirement and CDHash, checked as `requirements` does.
@@ -708,7 +789,9 @@ def verify(package, signing, *, distribution=False, automatic=False, devices=(),
                 chosen = (row and (row['distribution_profile'] if distribution else row['profile'])) or ''
                 facts['resolved'] = chosen
                 if chosen and facts['profile'].lower() != chosen.lower():
-                    if automatic:
+                    # Only Xcode embeds an Xcode-managed development profile other than the one it was
+                    # given (resign embeds exactly that one), so such a profile is Xcode's own choice.
+                    if automatic or (not distribution and data.get('IsXcodeManaged')):
                         facts['profile_changed'] = True
                     else:
                         problems.append(f'It embeds profile {facts["profile"]}, not the Manager\'s {chosen}.')

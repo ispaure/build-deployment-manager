@@ -206,6 +206,19 @@ class SigningTests(unittest.TestCase):
                                        run=self.tools)
                 self.assertTrue(any(problem in line for line in found['problems']), found['problems'])
 
+    def test_an_xcode_managed_development_profile_xcode_regenerated_passes_without_the_flag(self):
+        signing.resign(self.app, None, self.values, home=self.home, run=self.tools)
+        fresh = dict(profile('CCCC-APP', APP, flags=['com.apple.developer.kernel.increased-memory-limit']),
+                     IsXcodeManaged=True)
+        (self.app / 'embedded.mobileprovision').write_bytes(plistlib.dumps(fresh))
+        report = signing.verify(self.app, self.values, run=self.tools)
+        self.assertEqual(report['problems'], [])
+        self.assertTrue(report['bundles'][0]['profile_changed'])
+        manual = dict(fresh, IsXcodeManaged=False)
+        (self.app / 'embedded.mobileprovision').write_bytes(plistlib.dumps(manual))
+        self.assertIn(f"{APP}: It embeds profile CCCC-APP, not the Manager's AAAA-APP.",
+                      signing.verify(self.app, self.values, run=self.tools)['problems'])
+
     def test_profile_gaps_cover_keychain_groups_only_when_declared(self):
         row = dict(entitlements=[], app_groups=[], icloud_container='', keychain_groups=[])
         self.assertEqual(signing.profile_gaps({}, row, TEAM), [])

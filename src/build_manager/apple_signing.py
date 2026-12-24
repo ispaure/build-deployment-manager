@@ -60,6 +60,7 @@ against the profile; one missing from it is reported with the Apple Developer
 page where it is added once by hand, after which a refresh covers it.
 """
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -334,7 +335,9 @@ def describe(uuid, data):
                 cloudkit='CloudKit' in services or services == '*',
                 devices=len(data.get('ProvisionedDevices', [])), all_devices=bool(data.get('ProvisionsAllDevices')),
                 udids=[udid.replace('-', '').upper() for udid in data.get('ProvisionedDevices', [])],
-                flags=sorted(key for key, value in entitlements.items() if value is True))
+                flags=sorted(key for key, value in entitlements.items() if value is True),
+                certificates=[hashlib.sha1(bytes(certificate)).hexdigest().upper()
+                              for certificate in data.get('DeveloperCertificates', [])])
 
 
 def fits(row, declared, team):
@@ -686,7 +689,19 @@ def needs_refresh(declared, resolved, devices, profiles):
         return 'capabilities'
     if any(group not in row.get('app_groups', []) for group in declared.get('app_groups', ())):
         return 'capabilities'
+    if 'certificates' in row and resolved.get('team') and newest_certificate(resolved['team']) not in (
+            '', *row['certificates']):
+        return 'certificate'
     return ''
+
+
+def newest_certificate(team):
+    """SHA-1 of the Apple Development identity builds sign with (the newest for ``team``), or ''."""
+    from .buildkit import signing
+    try:
+        return signing.identity(purpose='development', team=team)[0]
+    except signing.SigningError:
+        return ''
 
 
 def build_values(descriptor, path, *, refresh=True):
