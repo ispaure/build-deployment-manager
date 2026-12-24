@@ -108,7 +108,10 @@ build-manager resume /tmp/delivery-run --confirm --expect-identity PLAN_SHA256 \
 
 Use the returned per-step review identity. Repeat the option for multiple
 approved actions, or use `--approve-step STEP` after review to bind that step's
-verified identity internally. When another branch failed, add
+verified identity internally, the form `status` lists in `next_actions`. Name
+each step in one form only; naming a step in both is refused, and the refusal
+says which form does what. To close a paused run without delivering, retire it
+(the `retire` next action) instead of cancelling, since nothing is running. When another branch failed, add
 `--no-retry-failed` to continue only independently ready work. Read each
 action's outcome even if the aggregate result stays failed. An unknown external
 outcome needs reconciliation before replay.
@@ -175,7 +178,7 @@ because a step that stopped mid-way may have had effects nobody recorded.
 | --- | --- |
 | Read adapter-owned storage | `storage --project PROJECT` |
 | Remove exact reviewed outputs | `storage --project PROJECT --delete 'GROUP=NAME' --confirm` |
-| Retire a superseded run and release its holds | `storage --project PROJECT --retire-workflow NAME_OR_PATH --confirm` |
+| Retire a superseded run, or close one paused for approval without delivering, and release its holds | `storage --project PROJECT --retire-workflow NAME_OR_PATH --confirm`. For a paused run, `status` lists this command with the run's own project ID and path as the `retire` next action, and `cancel` names it when it refuses. |
 | View or set the general Apple signing team that projects without their own inherit | `settings apple [--team TEAM \| --clear-team] [--style automatic]` |
 | Set one project's own Apple team, or make it inherit the general team or profile style again | `settings apple --project PROJECT [--team TEAM \| --reset-team] [--reset-profile]` |
 | List keys in a project's private settings that nothing declares any more; remove them, keeping their values in a receipt | `settings retire-keys --project PROJECT [--key KEY ...] [--apply]` |

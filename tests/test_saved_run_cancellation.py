@@ -123,8 +123,13 @@ class CancellationTests(unittest.TestCase):
             # A run paused for approval says how to close it instead.
             report.update(status='awaiting_review')
             save_json(self.output / 'result.json', report)
-            with self.assertRaisesRegex(ValueError, 'paused for approval.*--retire-workflow ' + self.output.name):
+            with self.assertRaises(ValueError) as refused:
                 self.request()
+            # The exact command, with this run's own path: the same as status's "retire" next action.
+            self.assertIn('paused for approval', str(refused.exception))
+            self.assertIn(f'build-manager storage --retire-workflow {self.output.resolve()} --confirm',
+                          str(refused.exception))
+            self.assertIn('releases its holds and keeps its evidence', str(refused.exception))
             report.update(retirement=dict(at='2026-12-23T00:00:00+00:00', reason='Superseded'))
             save_json(self.output / 'result.json', report)
             with self.assertRaisesRegex(ValueError, 'already retired'):

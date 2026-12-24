@@ -129,9 +129,11 @@ def not_running_message(root, report):
     state = {'awaiting_review': 'paused for approval'}.get(report['status'], report['status'])
     if report.get('retirement'):
         return f'This run is {state} and already retired; nothing is left to cancel.'
-    return (f'This run is {state}, not running, so nothing is left to cancel. To close it, retire it: '
-            f'build-manager storage --project PROJECT --retire-workflow {Path(root).name} --confirm, '
-            'or "Clean up this run…" in History. Its evidence stays.')
+    from .continuation_actions import retire_argv
+    import shlex
+    return (f'This run is {state}, not running, so nothing is left to cancel. To close it without going on, '
+            f'retire it, which releases its holds and keeps its evidence: '
+            f'{shlex.join(retire_argv(report, root))}, or "Clean up this run…" in History.')
 
 
 def request_cancellation(output, *, expected_identity, confirmed=False, expected_attempt=None):

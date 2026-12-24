@@ -47,6 +47,19 @@ def _reconcilable(output, unknown):
         return []
 
 
+def retire_argv(report, output):
+    """The command that closes a stopped run without going on: it releases holds and keeps evidence."""
+    import json
+    project = ''
+    try:  # the plan's project ID names the registration exactly; its display name may not
+        project = str(json.loads((Path(output) / 'plan.json').read_text(encoding='utf-8'))['adapter']['project_id'])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    project = project or str(report.get('project') or '')
+    argv = ['build-manager', 'storage'] + (['--project', project] if project else [])
+    return argv + ['--retire-workflow', str(Path(output).resolve()), '--confirm']
+
+
 def continuation_guidance(report, output):
     rows = report['phases']
     completed = [row['id'] for row in rows
@@ -68,6 +81,8 @@ def continuation_guidance(report, output):
                 argv += ['--approve-step', step]
             actions.append(dict(id='continue-ready',
                 label='Authorize named pending actions; preserve failed checks and blocked steps', argv=argv))
+            actions.append(dict(id='retire', label='Close the run without delivering; release its holds, keep its evidence',
+                                argv=retire_argv(report, output)))
         if failed:
             actions.append(dict(id='retry-failed', label='Retry failed checks and their blocked steps',
                                 argv=['build-manager', 'resume', output]))

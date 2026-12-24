@@ -553,8 +553,13 @@ def run_plan(plan, output, *, confirmed=False, resume=False, approval_identities
     if engine_review is not None and not resume:
         raise ValueError("Engine continuation review requires resume.")
     approvals = []
-    if set(approve_steps).intersection(identities):
-        raise ValueError('Choose named-step approval or a reviewed identity for each step, not both.')
+    both = sorted(set(approve_steps).intersection(identities))
+    if both:
+        raise ValueError(
+            'Approve each step once, with one form: ' + ', '.join(both) + (' is' if len(both) == 1 else ' are')
+            + ' named by both --approve-step and --approval-identity. Use --approve-step STEP to approve what the '
+            'run kept for review now, the form status lists in next_actions, or --approval-identity STEP=SHA256 '
+            'to approve only while it still matches the identity you reviewed with build-manager review.')
     if (identities or approve_steps) and (not resume or not confirmed):
         raise ValueError('Step approval needs resume and confirmation after artifact/destination review.')
     if resume:
