@@ -5,7 +5,8 @@
 
 Each ok:false result of plan, journey, run, resume or start appends one JSON line to
 ``<configuration>/logs/cli-failures.jsonl``: when, which command and project, the error code
-and message, and the run folder when there is one. When the file passes MAX_BYTES it becomes
+and message, and the run folder when there is one. A run paused for approval is not a failure
+and is not kept. When the file passes MAX_BYTES it becomes
 ``cli-failures.1.jsonl``, replacing the previous one, so the two never hold more than twice
 MAX_BYTES. Writing never fails the command.
 """
@@ -40,17 +41,35 @@ def reason(record):
     return f"The run ended {record.get('status')}." if record.get('status') else ''
 
 
+PAUSED = frozenset({'awaiting_review'})  # waits for approval: not a failure
+
+
+def project_of(record, args, output):
+    """The run's own project ID when its plan says, else what the command named."""
+    if output:
+        try:
+            plan = json.loads((Path(output) / 'plan.json').read_text(encoding='utf-8'))
+            if plan['adapter']['project_id']:
+                return str(plan['adapter']['project_id'])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return str(getattr(args, 'project', None) or record.get('project') or '')
+
+
 def keep(record, args=None, directory=None, now=None):
     """Append ``record`` when it is a failed planning or run command; returns the log path or None."""
     try:
         if record.get('ok') or record.get('command') not in COMMANDS:
             return None
+        if record.get('status') in PAUSED and not record.get('error'):
+            return None
         from .redaction import Redactor
         redact = Redactor()
         error = record.get('error') if isinstance(record.get('error'), dict) else {}
         output = record.get('output') or getattr(args, 'output', None) or ''
+        output = str(Path(output).resolve()) if output else ''  # resume takes a path relative to its cwd
         row = dict(at=(now or datetime.now(timezone.utc)).isoformat(), command=record['command'],
-                   project=str(getattr(args, 'project', None) or record.get('project') or ''),
+                   project=project_of(record, args, output),
                    code=str(error.get('code') or record.get('status') or ''),
                    message=redact(reason(record))[:MAX_MESSAGE], output=redact(str(output)), pid=os.getpid())
         path = log_path(directory)

@@ -390,7 +390,9 @@ merged stream's last line isn't JSON.
 A failed `plan`, `journey`, `run`, `resume` or `start` also keeps its reason in
 the Manager's own log, `logs/cli-failures.jsonl` in the configuration folder
 (`~/Library/Application Support/BuildDeploymentManager` on a Mac). Each line holds
-the UTC time, command, project, error code, message (redacted) and run folder. A
+the UTC time, command, project (the run's own project ID when it has a run
+folder, so a `resume` names it too), error code, message (redacted) and the run
+folder's full path. A run paused for approval isn't a failure and isn't kept. A
 one-off failure keeps its reason there even when the script that ran it kept
 nothing. The log is bounded: past 256 KiB it becomes `cli-failures.1.jsonl`,
 replacing the previous one, so the two files never exceed 512 KiB. A log that

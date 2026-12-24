@@ -41,6 +41,24 @@ class KeepTests(unittest.TestCase):
         self.assertEqual(rows[0]['output'], '/runs/1')
         self.assertTrue(rows[0]['at'].endswith('+00:00'))
 
+    def test_a_resume_names_its_runs_project_and_a_paused_run_is_not_kept(self):
+        run = self.directory / 'runs' / 'paused'
+        run.mkdir(parents=True)
+        (run / 'plan.json').write_text(json.dumps(dict(adapter=dict(project_id='org.example.game'))))
+        self.assertIsNone(cli_failures.keep(dict(command='run', ok=False, status='awaiting_review', output=str(run)),
+                                            SimpleNamespace(project='Game', output=None), self.directory))
+        previous = Path.cwd()
+        os.chdir(self.directory)
+        try:  # resume takes the run folder relative to where it was started, and names no project
+            cli_failures.keep(dict(command='resume', ok=False, error=dict(code='request_failed', message='Changed.')),
+                              SimpleNamespace(project=None, output='runs/paused'), self.directory)
+        finally:
+            os.chdir(previous)
+        rows = cli_failures.read(self.directory)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['project'], 'org.example.game')
+        self.assertEqual(rows[0]['output'], str(run.resolve()))
+
     def test_secrets_are_redacted_and_messages_bounded(self):
         with mock.patch.dict(os.environ, {'FIXTURE_TOKEN': 'very-secret-value-123'}):
             cli_failures.keep(dict(command='start', ok=False, error=dict(message='auth very-secret-value-123 ' + 'x' * 5000)),
