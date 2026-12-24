@@ -653,10 +653,21 @@ def main(argv=None):
     args = parser.parse_args(argv)
     extra = lambda values: values[1:] if values[:1] == ['--'] else values
     vm = guest(args.checkout)
+    from contextlib import nullcontext
+    from .vm_reaper import in_use, started_by_hand
+    # Work in the guest holds it against idle shutdown; a start from here is a person's.
+    working = args.action not in ('status', 'start', 'stop', 'console')
+    with in_use('macos', checkout=args.checkout) if working else nullcontext():
+        return _main(args, vm, extra, started_by_hand)
+
+
+def _main(args, vm, extra, started_by_hand):
     if args.action == 'status':
         result = status(args.checkout)
     elif args.action in ('start', 'stop'):
         result = vm.power(args.action)
+        if args.action == 'start':
+            started_by_hand('macos')
     elif args.action == 'console':
         result = vm.open_console()
     elif args.action == 'setup':

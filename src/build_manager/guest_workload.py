@@ -98,7 +98,8 @@ def prepare_windows(client, vm, output, tools, *, python, guest_architecture, py
     """Prepare supplied pins once per receipt; retain uncertain setup identity."""
     from .locking import workspace_lock
     output = Path(output)
-    with workspace_lock(output.parent / (output.name + '.prepare.lock')):
+    from .vm_reaper import in_use
+    with workspace_lock(output.parent / (output.name + '.prepare.lock')), in_use('windows'):
         return _prepare_windows(client, vm, output, tools, python=python,
             guest_architecture=guest_architecture, python_architecture=python_architecture)
 
@@ -317,6 +318,16 @@ def run_workload(session, *, snapshot, members, directory, source, backend, prep
     setup command. Callers retain snapshot ownership, result retention and VM power
     policy. Never retries an uncertain workload or removes uncollected evidence.
     """
+    from .vm_reaper import in_use
+    # Held for the whole workload, so an idle pass never shuts the guest down under it.
+    with in_use('windows' if isinstance(session, WindowsSession) else 'linux'):
+        return _run_workload(session, snapshot=snapshot, members=members, directory=directory, source=source,
+                             backend=backend, prepare=prepare, make_plan=make_plan, environment=environment,
+                             cancelled=cancelled, toolchain=toolchain, timeout=timeout)
+
+
+def _run_workload(session, *, snapshot, members, directory, source, backend, prepare, make_plan,
+                  environment, cancelled, toolchain, timeout):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=False)
     result = dict(schema=1, status='running', source=source, backend=backend, vm=session.vm,

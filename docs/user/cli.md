@@ -273,8 +273,9 @@ shows its project as `unknown`.
 build-manager reap --dry-run
 ```
 
-This lists each booted simulator with why it's kept, or why it would be shut
-down. Without `--dry-run`, it shuts down the ones idle past their timeout. Runs
+This lists each booted simulator, and each running Manager VM under `vms`, with
+why it's kept, or why it would be shut down. Without `--dry-run`, it shuts down
+the ones idle past their timeout. VMs are shut down cleanly, never forced. Runs
 and `slot` jobs also start a pass, at most every 5 minutes. See
 [idle simulators](configuration-files.md#shut-down-idle-simulators) for the
 timeouts and the never-reap list.

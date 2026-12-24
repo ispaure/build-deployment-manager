@@ -1,7 +1,7 @@
 # Copyright (c) 2026 ispaure
 # SPDX-License-Identifier: MIT
 
-"""Shut down booted simulators that nothing has used for a while, so they do not stack up.
+"""Shut down booted simulators, and the Manager's own VMs (vm_reaper), that nothing has used for a while.
 
 A pass lists the booted simulators and asks, for each, whether anything holds it: a lease on a
 shared-pool simulator (its lease lock is held), or a host-side client whose command line names
@@ -29,7 +29,8 @@ ENVIRONMENT = 'BUILD_MANAGER_REAPER'
 STATE = 'reaper-state.json'
 LOG = 'reaper.log'
 PASS_SECONDS = 300
-DEFAULTS = dict(enabled=True, dry_run=False, shared_minutes=10, recorded_minutes=30, unowned_minutes=60, never=[])
+DEFAULTS = dict(enabled=True, dry_run=False, shared_minutes=10, recorded_minutes=30, unowned_minutes=60, vm_minutes=30,
+                never=[])
 # Host-side programs that use a simulator while their command line names its UDID.
 CLIENTS = frozenset({'xcodebuild', 'simctl', 'xcrun', 'lldb', 'lldb-rpc-server', 'debugserver', 'idb',
                      'idb_companion', 'appium', 'maestro', 'detox', 'fastlane', 'xctrace', 'instruments'})
@@ -41,11 +42,11 @@ def validate(values):
     merged = {**DEFAULTS, **values}
     if (type(merged['enabled']) is not bool or type(merged['dry_run']) is not bool
             or any(type(merged[key]) not in (int, float) or not 1 <= merged[key] <= 10080
-                   for key in ('shared_minutes', 'recorded_minutes', 'unowned_minutes'))
+                   for key in ('shared_minutes', 'recorded_minutes', 'unowned_minutes', 'vm_minutes'))
             or not isinstance(merged['never'], list) or any(not isinstance(item, str) or not item
                                                             for item in merged['never'])):
         raise ValueError('Reaper settings need enabled and dry_run true or false, idle minutes 1–10080, '
-                         'and never as a list of simulator UDIDs or names.')
+                         'and never as a list of simulator UDIDs or names, or VM names or kinds.')
     return values
 
 
@@ -200,6 +201,16 @@ def reap(directory=None, *, dry_run=None, now=None, run=subprocess.run, owners=N
             result['shutdown'].append(entry)
             if event:
                 event(('Would shut down ' if dry else 'Shut down ') + f'{name} ({udid}): {entry["reason"]}.')
+    try:  # The Manager's own VMs: never let them stop the simulator pass.
+        from . import vm_reaper
+        def write(entry):
+            folder.mkdir(parents=True, exist_ok=True)
+            with (folder / LOG).open('a', encoding='utf-8') as log:
+                log.write(json.dumps(entry) + '\n')
+        result['vms'] = vm_reaper.reap(rules, dry=dry, now=now, rows=rows, directory=directory, event=event,
+                                       log=write, save=not look_only)
+    except Exception as error:
+        result['vms'] = dict(shutdown=[], kept=[], error=f'{type(error).__name__}: {error}'[:300])
     if look_only:
         return result
     folder.mkdir(parents=True, exist_ok=True)
@@ -257,6 +268,7 @@ def run(directory=None, *, dry_run=None):
     finally:
         guard.__exit__(None, None, None)
     count = len(result['shutdown'])
+    vms = len(result.get('vms', {}).get('shutdown', ()))
     verb = 'Would shut down' if result['dry_run'] else 'Shut down'
-    return dict(result, status='passed', message=f'{verb} {count} idle simulator{"s" * (count != 1)}; '
-                f'kept {len(result["kept"])}.', notes=notes)
+    return dict(result, status='passed', message=f'{verb} {count} idle simulator{"s" * (count != 1)}'
+                + (f' and {vms} idle VM{"s" * (vms != 1)}' if vms else '') + f'; kept {len(result["kept"])}.', notes=notes)

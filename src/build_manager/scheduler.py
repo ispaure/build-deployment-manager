@@ -510,4 +510,7 @@ def overview(directory=None, *, devices=True):
         found = reap(directory, look_only=True)
         result['simulators'] = sorted(found['kept'] + [dict(row, reason='due: ' + row['reason'])
                                                        for row in found['shutdown']], key=lambda row: row['name'])
+        vms = found.get('vms') or {}
+        result['vms'] = sorted(vms.get('kept', []) + [dict(row, reason='due: ' + row['reason'])
+                                                      for row in vms.get('shutdown', [])], key=lambda row: row['vm'])
     return result

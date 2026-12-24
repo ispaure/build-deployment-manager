@@ -155,12 +155,30 @@ by UDID or name, turn on dry-run or turn reaping off under `reaper`:
 
 ```json
 { "reaper": { "shared_minutes": 10, "recorded_minutes": 30, "unowned_minutes": 60,
-              "never": ["Demo iPad"], "dry_run": false, "enabled": true } }
+              "vm_minutes": 30, "never": ["Demo iPad"], "dry_run": false, "enabled": true } }
 ```
 
 The reaper's idle clock starts at the first pass that finds a simulator idle,
 so a device booted long before any pass gets its full timeout. Android
-emulators and virtual machines aren't reaped yet.
+emulators aren't reaped yet.
+
+The same passes shut down the Manager's own VMs: the Linux and Windows test
+machines and the macOS build machine that this checkout's `VM/` folder records.
+No other guest is touched. A VM is in use while:
+- Manager code works in it, such as a guest workload or a macOS build machine
+  command;
+- a host process works with it: `prlctl` naming it, or `ssh`, `rsync` or `scp`
+  to the build machine;
+- it's being set up, started or stopped.
+
+A VM nothing uses is shut down once it has been idle for `vm_minutes` (30). Idle
+time counts from the later of its last use and the first pass that saw it
+running. The shutdown is the clean one described in
+[virtual machines](virtual-machines.md): it never forces a guest off or discards
+saved state. A VM you start yourself (**Start**, or the `start` command) stays
+running until the Manager next uses it. Add a VM's name or kind (`linux`,
+`windows`, `macos`) to `never` to keep it up. `build-manager queue` lists each
+running Manager VM under `vms`, with why it's kept or that it's due.
 
 ## Back up and recover
 

@@ -665,6 +665,9 @@ def main(argv=None):
             result = vm.open_console()
         elif args.action in ('start', 'stop'):
             result = vm.power(args.action)
+            if args.action == 'start':
+                from .vm_reaper import started_by_hand
+                started_by_hand(args.kind)  # idle passes leave it running until the Manager uses it
         else:
             result = getattr(vm, args.action)()
         print(json.dumps(result, indent=2))
