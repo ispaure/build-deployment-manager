@@ -17,6 +17,7 @@ what a build needs, so no project looks up profiles, identities or teams itself:
     python -m build_manager.buildkit.signing verify PACKAGE [--distribution] [--requirement] [--certificate SHA1]
                                                          [--cdhash PATH=HASH ...]
     python -m build_manager.buildkit.signing identity [--distribution | --developer-id] [--profile UUID]
+    python -m build_manager.buildkit.signing check-profiles [--distribution] [--platform tvos]
 
 macOS apps distributed outside the App Store (API 1.3):
 
@@ -360,9 +361,9 @@ def entitlements(profile, row, team, *, distribution=False, extra=None):
               'get-task-allow': bool(granted.get('get-task-allow', False))}
     if distribution and granted.get('beta-reports-active'):
         result['beta-reports-active'] = True
-    keychain = granted.get(KEYCHAIN_GROUPS, [])
-    wanted = [f'{prefix}.{row["bundle_id"]}', *(f'{prefix}.{group}' for group in row['keychain_groups'])]
-    if keychain:
+    if row['keychain_groups']:  # only when declared: a wildcard profile grants them to every app
+        keychain = granted.get(KEYCHAIN_GROUPS, [])
+        wanted = [f'{prefix}.{row["bundle_id"]}', *(f'{prefix}.{group}' for group in row['keychain_groups'])]
         refused = [group for group in wanted if group not in keychain and f'{prefix}.*' not in keychain]
         if refused:
             raise SigningError('The profile does not grant the keychain groups ' + ', '.join(refused) + '.')
@@ -525,11 +526,12 @@ def resign(package, output, signing, *, distribution=False, extra=None, devices=
             plist.write_bytes(plistlib.dumps(entitlements(data, row, signing['team'], distribution=distribution,
                                                           extra=extra if bundle == app else None)))
             codesign(bundle, bundle_sha1, plist, run=run)
-            signed.append(dict(bundle_id=identifier, profile=data.get('UUID', ''), identity=bundle_name))
+            signed.append(dict(bundle_id=identifier, profile=data.get('UUID', ''), identity=bundle_name,
+                               identity_sha1=bundle_sha1))
         run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True)
         if not direct:
             write(app, output, run=run)
-    return dict(output=str(output), team=signing['team'], identity=name, bundles=signed)
+    return dict(output=str(output), team=signing['team'], identity=name, identity_sha1=sha1, bundles=signed)
 
 
 def write(app, output, *, run=subprocess.run):
@@ -555,6 +557,60 @@ def write(app, output, *, run=subprocess.run):
 
 
 # ---- 3. verification ------------------------------------------------------------------------
+
+def check_profiles(signing, *, distribution=False, devices=(), platform=None, home=None, now=None,
+                   run=subprocess.run):
+    """Check the profiles a build would use, before there is a package: for planning.
+
+    For each bundle of ``platform`` (the app's by default): the profile is installed, of the
+    right kind, unexpired, for the team and app ID, covers ``devices`` (development), and its
+    certificate is in the keychain. Returns ``{bundles: [...], problems: [...]}``.
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    expected = 'app-store' if distribution else 'development'
+    report = dict(bundles=[], problems=[])
+    for row in bundles(signing, platform or signing.get('platform') or 'ios'):
+        uuid = row['distribution_profile'] if distribution else row['profile']
+        facts = dict(name=row['name'], bundle_id=row['bundle_id'], platform=row['platform'], profile=uuid, kind='',
+                     expires='', covered=[], missing=[], identity_sha1='', problems=[])
+        try:
+            if not uuid:
+                raise SigningError(f'No {"App Store" if distribution else "development"} profile is resolved.')
+            _, data = find_profile(uuid, home=home, run=run)
+        except SigningError as error:
+            facts['problems'].append(str(error))
+            data = None
+        if data is not None:
+            facts['kind'] = kind(data)
+            if facts['kind'] != expected:
+                facts['problems'].append(f'It is a {facts["kind"]} profile, not {expected}.')
+            team = (data.get('TeamIdentifier') or [''])[0]
+            if signing['team'] and team != signing['team']:
+                facts['problems'].append(f'It is for team {team}, not {signing["team"]}.')
+            application = data.get('Entitlements', {}).get('application-identifier', '')
+            if application not in (f'{team}.{row["bundle_id"]}', f'{team}.*'):
+                facts['problems'].append(f'It is for {application}.')
+            expires = data.get('ExpirationDate')
+            if isinstance(expires, datetime.datetime):
+                expires = expires if expires.tzinfo else expires.replace(tzinfo=datetime.timezone.utc)
+                facts['expires'] = expires.isoformat()
+                if expires <= now:
+                    facts['problems'].append('It has expired.')
+            if not distribution:
+                listed = {udid.replace('-', '').casefold() for udid in data.get('ProvisionedDevices', [])}
+                for udid in devices:
+                    covered = data.get('ProvisionsAllDevices') or udid.replace('-', '').casefold() in listed
+                    facts['covered' if covered else 'missing'].append(udid)
+                if facts['missing']:
+                    facts['problems'].append('It does not cover ' + ', '.join(facts['missing']) + '.')
+            try:
+                facts['identity_sha1'] = identity(data, run=run)[0]
+            except SigningError as error:
+                facts['problems'].append(str(error))
+        report['bundles'].append(facts)
+        report['problems'] += [f'{row["bundle_id"]}: {problem}' for problem in facts['problems']]
+    return report
+
 
 def signed_entitlements(bundle, *, run=subprocess.run):
     result = run(['/usr/bin/codesign', '-d', '--entitlements', ':-', str(bundle)], capture_output=True, check=False)
@@ -601,6 +657,17 @@ def verify(package, signing, *, distribution=False, devices=(), now=None, requir
                 facts.update(profile=data.get('UUID', ''), kind=kind(data), team=(data.get('TeamIdentifier') or [''])[0])
                 if facts['kind'] != expected:
                     problems.append(f'Signed with a {facts["kind"]} profile, not {expected}.')
+                chosen = row and (row['distribution_profile'] if distribution else row['profile'])
+                if chosen and facts['profile'].lower() != chosen.lower():
+                    problems.append(f'It embeds profile {facts["profile"]}, not the Manager\'s {chosen}.')
+                named = [hashlib.sha1(bytes(certificate)).hexdigest().upper()
+                         for certificate in data.get('DeveloperCertificates', [])]
+                if not named:
+                    problems.append('The embedded profile names no certificate.')
+                elif run(['/usr/bin/codesign', '--verify', '--strict',
+                          '-R=' + ' or '.join(f'certificate leaf = H"{sha1}"' for sha1 in named), str(bundle)],
+                         capture_output=True, check=False).returncode:
+                    problems.append('It is not signed with a certificate its embedded profile names.')
                 if signing['team'] and facts['team'] != signing['team']:
                     problems.append(f'The profile is for team {facts["team"]}, not {signing["team"]}.')
                 application = data.get('Entitlements', {}).get('application-identifier', '')
@@ -671,7 +738,8 @@ def requirement_for(identifier, team, certificate=None):
 def requirements(app, items, team, *, certificate=None, cdhashes=None, run=subprocess.run):
     """Check each signed ``(path, identifier)`` against its requirement; report identifiers and CDHashes.
 
-    An identifier of None takes the one the signature carries (a framework or dylib). ``cdhashes``
+    The check is ``codesign --verify -R`` with `requirement_for`, never the wording of the designated
+    requirement, which is reported as found. An identifier of None takes the one the signature carries (a framework or dylib). ``cdhashes``
     maps a path from the app's folder (``Game.app/Frameworks/Lib.framework``) or an identifier to
     the CDHash recorded for it.
     """
@@ -691,10 +759,8 @@ def requirements(app, items, team, *, certificate=None, cdhashes=None, run=subpr
         else:
             if details['teamidentifier'] != team:
                 row['problems'].append(f'It is signed by team {details["teamidentifier"] or "none"}, not {team}.')
-            if f'identifier "{identifier}"' not in row['designated']:
-                row['problems'].append('Its designated requirement names another identifier.')
-            if not re.search(rf'certificate leaf\[subject\.OU\] = "?{re.escape(team)}"?', row['designated']):
-                row['problems'].append('Its designated requirement does not name the team.')
+            # codesign judges the requirement: the designated one's wording differs by certificate
+            # (Apple Development names the leaf's CN, Developer ID its OU) and is only reported.
             wanted = requirement_for(identifier, team, certificate)
             if run(['/usr/bin/codesign', '--verify', '--strict', '-R=' + wanted, str(path)],
                    capture_output=True, check=False).returncode:
@@ -952,6 +1018,9 @@ def main(argv=None):
     check.add_argument('--certificate', help='also require this signing certificate (SHA-1)')
     check.add_argument('--cdhash', action='append', default=[], metavar='PATH=HASH',
                        help='a recorded CDHash, by path from the app folder or by identifier')
+    plan = commands.add_parser('check-profiles', help='check the profiles a build would use, without a package')
+    plan.add_argument('--distribution', action='store_true')
+    plan.add_argument('--platform', choices=['ios', 'tvos'])
     commands.add_parser('developer-id-status', help='what Developer ID signing and notarization need here')
     mac_sign = commands.add_parser('developer-id-sign', help='sign a macOS app for distribution outside the store')
     mac_sign.add_argument('app', type=Path)
@@ -986,6 +1055,9 @@ def main(argv=None):
     elif args.command == 'verify':
         result = verify(args.package, signing, distribution=args.distribution, devices=devices,
                         requirement=args.requirement, certificate=args.certificate, cdhashes=_hashes(args.cdhash))
+    elif args.command == 'check-profiles':
+        result = check_profiles(signing, distribution=args.distribution, platform=args.platform,
+                                devices=() if args.distribution else devices)
     elif args.command == 'developer-id-status':
         result = developer_id_status(signing)
     elif args.command == 'developer-id-sign':

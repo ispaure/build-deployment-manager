@@ -534,7 +534,12 @@ Manager's interpreter, so the plan records which Manager source ran.
 ```
 
 A project script that imports a helper instead copies this bootstrap, for
-example as `scripts/manager_helpers.py`, and calls `load()`:
+example as `scripts/manager_helpers.py`, and calls `load()`. It is the
+supported way in, also from an isolated interpreter (`python3 -I`) in the
+project's own dependency context. A test runs it under `-I` and checks that
+loading `buildkit.signing` imports only the standard library and these
+modules. Loading a helper file by its path is not supported: helpers import
+Manager modules when a function needs them.
 
 ```python
 """Find the Manager's build helpers: the running Manager's, else the checkout beside this project."""
@@ -791,6 +796,7 @@ release tool run by hand then sees the same team and key as a run; the values'
 | Export an archive for TestFlight | `signing export-options OUTPUT.plist [--automatic] [--platform tvos]` | `export_options(values, automatic=False, platform=None)` |
 | Re-sign a prebuilt `.app`, ZIP or IPA (CMake, Unity, manual bundles, an unsigned guest build) | `signing resign PACKAGE [OUTPUT] [--distribution] [--entitlements FILE]`; without OUTPUT, an .app is signed where it is | `resign(package, output, values, distribution=False, extra=None, devices=())`, with `output=None` for in place |
 | Verify a signed app and every nested bundle | `signing verify PACKAGE [--distribution] [--requirement] [--certificate SHA1] [--cdhash PATH=HASH]`, exits 1 on problems | `verify(package, values, distribution=False, devices=(), requirement=False, certificate=None, cdhashes=None)` |
+| Check the profiles a build would use, before there is a package (planning) | `signing check-profiles [--distribution] [--platform tvos]`, exits 1 on problems | `check_profiles(values, distribution=False, devices=(), platform=None)` |
 | Pick a keychain identity | `signing identity [--distribution \| --developer-id] [--profile UUID]` | `identity(profile=None, purpose='development', team='')` |
 | Check that a Mac can sign and notarize for Developer ID | `signing developer-id-status` | `developer_id_status(values)` |
 | Sign a macOS app for distribution outside the App Store | `signing developer-id-sign APP [OUTPUT.app] [--entitlements FILE]` | `developer_id_sign(app, values, output=None, entitlements_file=None)` |
@@ -831,13 +837,19 @@ Re-signing embeds each bundle's profile and signs inside out:
 The entitlements are only those declared, each checked against the profile:
 the exact app ID and team, `get-task-allow` or `beta-reports-active` as the
 profile sets them, capabilities, App Groups, keychain groups, and the iCloud
-container (Development or Production environment). `--entitlements FILE` adds
+container (Development or Production environment). `keychain-access-groups` is
+written only when `keychain_groups` is declared, even when a wildcard profile
+would grant it. `resign` returns the identity's name and SHA-1 (`identity_sha1`),
+for the app and for each bundle. `--entitlements FILE` adds
 keys the profile must also grant, such as `aps-environment`. A bundle that
 `apple_signing` doesn't declare is refused.
 
 Verification checks:
 - The signature.
-- Each bundle's embedded profile: kind, team, app ID and expiry.
+- Each bundle's embedded profile: kind, team, app ID and expiry. It must also
+  be the profile the Manager resolved (`profile`, or `distribution_profile`
+  with `--distribution`), and the bundle must be signed with a certificate that
+  profile names.
 - For development, the connected devices (`BUILD_MANAGER_IOS_DEVICES`).
 - The signed entitlements.
 
@@ -852,7 +864,10 @@ helper.
 `verify --requirement` adds `code` to the report: each bundle, framework and
 dylib with its identifier, designated requirement and CDHash. Each must satisfy
 `identifier "<id>" and anchor apple generic and certificate leaf[subject.OU] = "<team>"`,
-checked with `codesign --verify -R`. `--certificate SHA1` adds
+checked with `codesign --verify -R`. Only that check counts. The designated
+requirement is reported as codesign wrote it, and its wording varies: for Apple
+Development and Apple Distribution it names the certificate's CN, for
+Developer ID the team. `--certificate SHA1` adds
 `certificate leaf = H"<SHA1>"`, pinning the identity a reviewed plan chose.
 `--cdhash` compares a recorded CDHash, keyed by the path from the app's folder
 (`Game.app/Frameworks/Engine.framework`) or by identifier.

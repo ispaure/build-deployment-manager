@@ -7,6 +7,7 @@ import datetime
 import hashlib
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -71,15 +72,19 @@ class FakeTools:
             return subprocess.CompletedProcess(argv, 0, b'', b'')
         if tool == 'codesign' and argv[1] in ('-dvvv', '-d') and argv[2:3] != ['--entitlements']:
             sha1, identifier = self.sha1[key(argv[-1])]
-            if argv[1] == '-d':
+            if argv[1] == '-d':  # codesign's default requirement names the leaf's CN, not the team
+                name = 'Apple Development: Dev (ABCDE12345)' if sha1 == SHA1 else 'Apple Distribution: Example (TEAM000001)'
                 return subprocess.CompletedProcess(argv, 0, f'designated => identifier "{identifier}" and anchor apple '
-                                                   f'generic and certificate leaf[subject.OU] = {TEAM}', '')
+                                                   f'generic and certificate leaf[subject.CN] = "{name}" and '
+                                                   'certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */', '')
             return subprocess.CompletedProcess(argv, 0, '', f'Identifier={identifier}\nTeamIdentifier={TEAM}\n'
                                                f'CDHash=hash-{Path(argv[-1]).name}\n')
         if tool == 'codesign' and any(part.startswith('-R=') for part in argv):
             sha1, identifier = self.sha1[key(argv[-1])]
             wanted = next(part for part in argv if part.startswith('-R='))
-            ok = f'identifier "{identifier}"' in wanted and ('H"' not in wanted or f'H"{sha1}"' in wanted)
+            named = re.findall(r'H"([0-9A-F]+)"', wanted)
+            ok = (('identifier "' not in wanted or f'identifier "{identifier}"' in wanted)
+                  and (not named or sha1 in named) and (f'subject.OU] = "{TEAM}"' in wanted or 'subject.OU' not in wanted))
             return subprocess.CompletedProcess(argv, 0 if ok else 3, b'', b'')
         if tool == 'codesign' and '-d' in argv:
             return subprocess.CompletedProcess(argv, 0, b'Executable=x\n' + plistlib.dumps(self.signed.get(key(argv[-1]), {})),
@@ -149,7 +154,7 @@ class SigningTests(unittest.TestCase):
         app_rights = self.tools.signed['Game.app']
         self.assertEqual(app_rights['application-identifier'], f'{TEAM}.{APP}')
         self.assertEqual(app_rights[signing.APP_GROUPS], [GROUP])
-        self.assertEqual(app_rights['keychain-access-groups'], [f'{TEAM}.{APP}'])
+        self.assertNotIn('keychain-access-groups', app_rights)  # undeclared, though the wildcard grants it
         self.assertTrue(app_rights['com.apple.developer.kernel.increased-memory-limit'])
         self.assertTrue(app_rights['get-task-allow'])
         self.assertEqual(plistlib.loads((output / 'PlugIns/Widget.appex/embedded.mobileprovision').read_bytes())['UUID'],
@@ -312,6 +317,82 @@ class RequirementTests(unittest.TestCase):
         self.assertIn('not the recorded other', text)
         self.assertNotIn('code', signing.verify(output, self.values, run=self.tools))
 
+
+
+class NolfGapTests(unittest.TestCase):
+    """What a re-signing project checks around resign: its own output, the profile, the keychain."""
+
+    def setUp(self):
+        SigningTests.setUp(self)
+
+    def test_resigns_output_passes_its_own_requirement_check(self):
+        output = self.root / 'signed/Game.app'
+        result = signing.resign(self.app, output, self.values, home=self.home, run=self.tools)
+        self.assertEqual((result['identity_sha1'], result['bundles'][-1]['identity_sha1']), (SHA1, SHA1))
+        report = signing.verify(output, self.values, requirement=True, certificate=result['identity_sha1'],
+                                run=self.tools)
+        self.assertEqual(report['problems'], [])
+        self.assertIn('subject.CN', report['code'][-2]['designated'])  # reported as codesign wrote it
+
+    def test_verify_checks_the_managers_profile_and_the_profiles_certificate(self):
+        output = self.root / 'signed/Game.app'
+        signing.resign(self.app, output, self.values, home=self.home, run=self.tools)
+        other = dict(self.values, profile='CCCC-OTHER')
+        self.assertIn(f'{APP}: It embeds profile AAAA-APP, not the Manager\'s CCCC-OTHER.',
+                      signing.verify(output, other, run=self.tools)['problems'])
+        self.tools.sha1['Game.app'] = (DIST_SHA1, APP)  # signed with a certificate the profile does not name
+        self.assertIn(f'{APP}: It is not signed with a certificate its embedded profile names.',
+                      signing.verify(output, self.values, run=self.tools)['problems'])
+
+    def test_profiles_are_checked_before_there_is_a_package(self):
+        device, absent = '00008130-001C30122612001C', '00008140-000000000000001E'
+        report = signing.check_profiles(self.values, devices=[device], home=self.home, run=self.tools)
+        self.assertEqual(report['problems'], [])
+        self.assertEqual([(row['bundle_id'], row['profile'], row['covered'], row['identity_sha1'])
+                          for row in report['bundles']],
+                         [(APP, 'AAAA-APP', [device], SHA1), (WIDGET, 'AAAA-WIDGET', [device], SHA1)])
+        missing = signing.check_profiles(self.values, devices=[absent], home=self.home, run=self.tools)
+        self.assertIn(f'{APP}: It does not cover {absent}.', missing['problems'])
+        store = signing.check_profiles(self.values, distribution=True, home=self.home, run=self.tools)
+        self.assertEqual([row['profile'] for row in store['bundles']], ['BBBB-APP', 'BBBB-WIDGET'])
+        self.assertEqual(store['problems'], [])
+        unresolved = signing.check_profiles(dict(self.values, profile=''), home=self.home, run=self.tools)
+        self.assertIn(f'{APP}: No development profile is resolved.', unresolved['problems'])
+
+    def test_declared_keychain_groups_are_written(self):
+        values = dict(self.values, keychain_groups=['shared'])
+        signing.resign(self.app, self.root / 'signed/Game.app', values, home=self.home, run=self.tools)
+        self.assertEqual(self.tools.signed['Game.app']['keychain-access-groups'], [f'{TEAM}.{APP}', f'{TEAM}.shared'])
+
+
+class IsolatedLoadingTests(unittest.TestCase):
+    """The bootstrap loads the helpers in ``python -I``, importing only the standard library."""
+
+    def test_the_bootstrap_loads_signing_in_an_isolated_interpreter(self):
+        import json
+        import sys
+        manager = Path(signing.__file__).resolve().parents[3]
+        guide = (manager / 'docs/development/project-integration.md').read_text()
+        bootstrap = re.search(r"```python\n(\"\"\"Find the Manager's build helpers.*?)```", guide, re.S).group(1)
+        probe = bootstrap + """
+import json
+before = set(sys.modules)
+buildkit = load()
+from build_manager.buildkit import signing
+loaded = sorted(name for name in set(sys.modules) - before
+                if name.split('.')[0] not in sys.stdlib_module_names and not name.startswith('_'))
+print(json.dumps(dict(loaded=loaded, values=sorted(signing.values({'apple.team': 'TEAM000001'})))))
+"""
+        with TemporaryDirectory() as folder:
+            script = Path(folder) / 'manager_helpers.py'
+            script.write_text(probe)
+            result = subprocess.run([sys.executable, '-I', str(script)], capture_output=True, text=True, check=False,
+                                    env={'PATH': '/usr/bin:/bin', 'HOME': str(Path.home()),
+                                         'BUILD_MANAGER_HOME': str(manager)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        found = json.loads(result.stdout)
+        self.assertEqual(found['loaded'], ['build_manager', 'build_manager.buildkit', 'build_manager.buildkit.signing'])
+        self.assertIn('team', found['values'])
 
 class TvSigningTests(unittest.TestCase):
     """A tvOS app sharing the iOS app's bundle ID signs with its own tvOS profiles."""

@@ -219,7 +219,6 @@ class RequirementTests(unittest.TestCase):
         report = signing.requirements(self.app, [(self.app, APP + '.other')], TEAM, certificate=DEVELOPMENT,
                                       cdhashes={'Game.app': 'recorded'}, run=self.tools)
         text = ' '.join(report['problems'])
-        self.assertIn('another identifier', text)
         self.assertIn('does not satisfy', text)
         self.assertIn('not the recorded recorded', text)
         self.tools.signatures.pop('Game.app/Contents/MacOS/tool')
