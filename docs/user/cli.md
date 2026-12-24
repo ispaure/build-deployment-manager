@@ -334,6 +334,14 @@ expired profile, or a missing declared capability, App Group or iCloud
 container. A bundle with no installed App Store profile is only listed in
 `not_installed`, with a `note` naming the two fixes. The first automatic export
 or a download fixes it. Nothing is created or downloaded.
+`settings_problems` lists settings that can't work together. One case so far:
+`auth.key_reference` is an App Store Connect key file Apple named for one key ID
+(`AuthKey_<ID>.p8`), while the account file in `auth.testflight_reference` names
+another key ID. Every request would then be signed with the wrong key and refused
+("Auth error"). The same applies to an account file whose own `key_path` names
+another key. It's a warning naming the fix: clear `auth.key_reference` so the
+account's own key file is used, or choose the matching file. Project settings
+shows the same line under the key field and clears it as soon as the pair agrees.
 For a command project it also checks each operation's executables. An operation
 whose executable is missing is listed in `unavailable`, with its executables in
 `missing` and each operation's state in `operations`, while the project stays

@@ -314,6 +314,13 @@ UUID; Project settings offers the Manager's matching entries beside it. Rows nam
 `"shared": "<accounts|machines>:<provider or kind>:<attribute>"`, for example
 `"machines:windows:uuid"`.
 
+`auth.key_reference` replaces the key file of the account in
+`auth.testflight_reference`, so the two must be one key.
+`app_store_connect.key_pair_problem` names a pair whose Apple-named key file
+(`AuthKey_<ID>.p8`) is for another key ID than the account file's `key_id`.
+check-project and Project settings report it. A key file not named for its ID
+can't be checked this way and is accepted.
+
 Settings rows may declare `visible_when` as a mapping from field names to expected
 text values. The editor evaluates these conditions against unsaved inputs and
 combines them with search filtering. Hidden values are retained when saving.

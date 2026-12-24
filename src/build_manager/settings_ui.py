@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from commonUtils.ui.pyside import resizable_scroll_area
 
+from .app_store_connect import KEY_FIELD, REFERENCE_FIELD, key_pair_problem
 from .redaction import Redactor
 from .providers import CAPABILITIES, DELIVERY_LABELS, setting_help
 from .settings import setting_reset, validate_settings_resets
@@ -120,6 +121,10 @@ def plain_label(text):
     return label
 
 
+# The App Store Connect account file and its key file override; they must name one key.
+PAIR_FIELDS = (REFERENCE_FIELD, KEY_FIELD)
+
+
 def hint_label(text, *, italic=True):
     """Secondary text under a field: grey (and italic for descriptions) so it reads like a tooltip."""
     from PySide6.QtGui import QPalette
@@ -217,6 +222,7 @@ class SettingsDialog(QDialog):
         self.subheadings = []
         self.initial_values, self.edits, self.resets = {}, {}, {}
         self.origin_labels = {}
+        self.problem_labels = {}  # field -> label under it naming a settings problem
         self.setWindowTitle('Project settings')
         self.resize(800, 650)
         layout = QVBoxLayout(self)
@@ -412,6 +418,7 @@ class SettingsDialog(QDialog):
         self.forms.clear()
         self.origins.clear()
         self.origin_labels.clear()
+        self.problem_labels.clear()
         self.hidden_fields.clear()
         self.subheadings = []
         self.sections.clear()
@@ -660,6 +667,14 @@ class SettingsDialog(QDialog):
             self.reset_buttons[name] = reset, label
             meta.addWidget(reset, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.addLayout(meta)
+        if name in PAIR_FIELDS:
+            # Shown when this field and its partner name two different API keys.
+            problem = plain_label('')
+            problem.setWordWrap(True)
+            problem.setStyleSheet('color: #d0453b;')
+            problem.setVisible(False)
+            self.problem_labels[name] = problem
+            row.addWidget(problem)
 
         heading = plain_label(label)
         # One label column width on every page keeps fields lined up as you move between pages.
@@ -826,6 +841,25 @@ class SettingsDialog(QDialog):
             origin.setToolTip('Current source: ' + source)
         else:
             origin.setToolTip('')
+        if name in PAIR_FIELDS:
+            self.update_key_pair()
+
+    def current_value(self, name):
+        """What a field will hold after save: its edit, else its saved or inherited value."""
+        if name in self.resets:
+            return (setting_reset(name, self.rows[name]) or {}).get('value', '')
+        if name in self.edits:
+            return self.edits[name]
+        return self.rows.get(name, {}).get('value', '')
+
+    def update_key_pair(self):
+        """Name a key file and account file that belong to two different App Store Connect keys."""
+        shown = self.problem_labels.get(KEY_FIELD) or self.problem_labels.get(REFERENCE_FIELD)
+        text = key_pair_problem(self.current_value(REFERENCE_FIELD) if REFERENCE_FIELD in self.rows else '',
+                                self.current_value(KEY_FIELD) if KEY_FIELD in self.rows else '') if shown else ''
+        for name, label in self.problem_labels.items():  # under the key field when it is shown, once
+            label.setText(text if label is shown else '')
+            label.setVisible(bool(text) and label is shown and name not in self.hidden_fields)
 
     def can_reset(self, name):
         reset = setting_reset(name, self.rows[name])
@@ -910,6 +944,8 @@ class SettingsDialog(QDialog):
         self.toggle_origins(self.show_origins.isChecked())
         for name in self.reset_buttons:
             self.update_field(name)
+        # Showing a form row shows every widget in it, so the key-pair line is decided again.
+        self.update_key_pair()
         for picker in self.findChildren(SharedPicker):
             picker.sync()
 

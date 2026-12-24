@@ -186,6 +186,12 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=None):
         # The standard layout (docs/development/project-layout.md); --strict fails on these too.
         optional['layout'] = layout
         warnings.extend('Layout: ' + row['message'] + '.' for row in layout)
+    from .app_store_connect import KEY_FIELD, REFERENCE_FIELD, key_pair_problem
+    paired = key_pair_problem(rows.get(REFERENCE_FIELD, {}).get('value'), rows.get(KEY_FIELD, {}).get('value'))
+    if paired:
+        # A key file and key ID from two keys: every App Store Connect request would be refused.
+        optional['settings_problems'] = [dict(field=KEY_FIELD, message=paired)]
+        warnings.append('Settings: ' + paired)
     distribution = distribution_profiles(bridge)
     if distribution is not None:
         # Before a release run: the App Store profiles a TestFlight export signs with.

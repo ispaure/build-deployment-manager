@@ -5,6 +5,7 @@
 import base64
 import json
 from pathlib import Path
+import re
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -14,6 +15,49 @@ from .providers import ProviderOutcomeUnknown
 from .redaction import Redactor
 
 API = 'https://api.appstoreconnect.apple.com'
+
+
+# Apple names each downloaded API private key for its key ID.
+KEY_FILE = re.compile(r'AuthKey_([A-Z0-9]{10})\.p8')
+# The conventional settings: the account file (key ID, issuer ID, key path) and a key file override.
+REFERENCE_FIELD, KEY_FIELD = 'auth.testflight_reference', 'auth.key_reference'
+
+
+def key_file_id(path):
+    """The key ID an Apple-named key file is for, or '' when its name doesn't say."""
+    match = KEY_FILE.fullmatch(Path(str(path or '')).name)
+    return match.group(1) if match else ''
+
+
+def key_pair_problem(reference, key=''):
+    """A sentence when a key file named for one key ID would sign for another, else ''.
+
+    ``reference`` is the account file holding key_id, issuer_id and key_path; ``key`` is a
+    separate key file setting that replaces key_path. App Store Connect rejects a token signed
+    with another key's file ("Auth error", HTTP 401), so the pair must name one key.
+    """
+    if not reference:
+        return ''
+    try:
+        auth = json.loads(Path(reference).expanduser().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return ''
+    if not isinstance(auth, dict) or not isinstance(auth.get('key_id'), str):
+        return ''
+    key_id = auth['key_id']
+    named = key_file_id(key)
+    if named and named != key_id:
+        own = auth.get('key_path') if key_file_id(auth.get('key_path')) == key_id else f'AuthKey_{key_id}.p8'
+        return (f'{KEY_FIELD} is {Path(key).name}, the private key for key ID {named}, but {REFERENCE_FIELD} '
+                f'({Path(reference).name}) is for key ID {key_id}. App Store Connect rejects a token signed with '
+                f'another key\'s file ("Auth error"). Clear {KEY_FIELD} so the account\'s own key file is used, '
+                f'or choose {Path(own).name}.')
+    named = key_file_id(auth.get('key_path'))
+    if not key and named and named != key_id:
+        return (f'{Path(reference).name} names key ID {key_id} but its key_path is {Path(auth["key_path"]).name}, '
+                f'the private key for key ID {named}. App Store Connect rejects a token signed with another key\'s '
+                f'file ("Auth error"). Point key_path at AuthKey_{key_id}.p8, or set key_id to {named}.')
+    return ''
 
 
 class SigningDependencyError(ValueError):
