@@ -183,7 +183,18 @@ running Manager VM under `vms`, with why it's kept or that it's due.
 ## Back up and recover
 
 Close the Manager before backing up or editing JSON. Copy `configuration/`
-and retain any earlier `projects/` data. Keep registration IDs and field types
+and retain any earlier `projects/` data.
+
+`configuration/` is the part to keep: projects, presets, devices, accounts and
+test machines. It can be a symlink to a synced or backed-up folder: close the
+Manager, move the folder, and link its old path to it. The Manager writes it
+atomically through the link. Run only one Manager at a time against a synced
+copy, or the sync service makes conflicting copies. Registrations keep each
+checkout's full path, so on another computer use **Locate moved checkout…** if
+the path differs. The rest of the data folder rebuilds or belongs to this
+computer: `cache/` and `test-evidence/` are caches, and `resources/`,
+`simulators/`, `diagnostics/` and `locks/` hold this computer's state. Keep
+`credentials/` in private, encrypted storage, never in a plain synced folder. Keep registration IDs and field types
 when restoring. Prefer **Locate moved checkout…** for a path change. If a hand
 edit causes an error, restore the backup before restarting.
 
