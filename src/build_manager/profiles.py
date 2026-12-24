@@ -47,11 +47,18 @@ def save_json(path, data):
 
 
 def load_profile(path):
+    """The saved values, or {} when there is no file.
+
+    Holder, ticket and lease files are removed by other processes at any moment, so a file
+    that goes away between finding it and reading it is no file, not an error: the read
+    itself decides, with no exists() check first. Writers replace files atomically, so a
+    read never sees part of one.
+    """
     path = Path(path)
-    if not path.exists():
-        return {}
     try:
         result = json.loads(path.read_text(encoding='utf-8'))
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
     except (UnicodeError, json.JSONDecodeError) as error:
         raise ValueError(f'Invalid UTF-8 JSON in {path}: {error}') from error
     if not isinstance(result, dict) or result.get('schema') != 1 or not isinstance(result.get('values'), dict):
