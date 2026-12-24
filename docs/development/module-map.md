@@ -22,6 +22,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `__init__` | Package guard for the pinned commonUtils; lazily exports `Phase`, `Plan` and `Executor`. |
 | `__main__` | `python -m build_manager`: execute one selected trusted plan. |
 | `cli` | `build-manager` command-line interface; see [CLI](../user/cli.md). |
+| `cli_failures` | Bounded log of failed planning and run commands with their reasons. |
 | `api` | `ManagerAPI` automation facade; see [automation API](automation-api.md). |
 | `app` | `build-manager-gui` desktop window: Home, run tabs and windows. |
 | `run_relay` | Keeps a run going after the window that started it closes. |

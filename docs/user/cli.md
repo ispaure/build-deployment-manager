@@ -379,6 +379,20 @@ writes to stdout goes to stderr instead: a child process such as Xcode refreshin
 a profile during `plan`, a tool installer, or a library. `slot` and `simulator`
 are the exceptions, because they hand stdout to the command they run.
 
+Scripts should parse stdout only, and read failures from the record: `ok: false`
+with `error.message`. Don't merge stderr into stdout (`2>&1`). After a failure, the
+readable `[ERR] build-manager | …` line on stderr comes after the JSON, so the
+merged stream's last line isn't JSON.
+
+A failed `plan`, `journey`, `run`, `resume` or `start` also keeps its reason in
+the Manager's own log, `logs/cli-failures.jsonl` in the configuration folder
+(`~/Library/Application Support/BuildDeploymentManager` on a Mac). Each line holds
+the UTC time, command, project, error code, message (redacted) and run folder. A
+one-off failure keeps its reason there even when the script that ran it kept
+nothing. The log is bounded: past 256 KiB it becomes `cli-failures.1.jsonl`,
+replacing the previous one, so the two files never exceed 512 KiB. A log that
+can't be written never changes the command's outcome.
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | The command succeeded. For `run`, `resume` and `start`, the workload passed. |

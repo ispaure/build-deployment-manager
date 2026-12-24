@@ -706,7 +706,13 @@ def main(argv=None):
 
 
 def _main(argv, guard):
-    command = None
+    command = args = None
+
+    def finish(record):
+        emit(record)
+        # A failed plan or run keeps its reason in the Manager's own bounded log.
+        from .cli_failures import keep
+        keep(record, args, directory=getattr(args, 'registry', None))
     try:
         args = parser_for_cli().parse_args(argv)
         command = args.command
@@ -725,22 +731,22 @@ def _main(argv, guard):
             # 75 (EX_TEMPFAIL): no slot freed in time, so the command did not run.
             code = result['exit_code'] if 'exit_code' in result else 75
         # Existing registration/planning fields stay at the top level.
-        emit(dict(result, cli_schema=API_VERSION, command=command, ok=code == 0))
+        finish(dict(result, cli_schema=API_VERSION, command=command, ok=code == 0))
         return code
     except (KeyboardInterrupt, OperationCancelled):
-        emit(dict(cli_schema=API_VERSION, command=command, ok=False,
+        finish(dict(cli_schema=API_VERSION, command=command, ok=False,
                   error=dict(code='cancelled', message='Request cancelled.')))
         report_failure(Severity.WARNING, command or 'request', 'Request cancelled.')
         return 130
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         code = 2 if isinstance(error, ArgumentError) else 1
-        emit(dict(cli_schema=API_VERSION, command=command, ok=False,
+        finish(dict(cli_schema=API_VERSION, command=command, ok=False,
                   error=dict(code='invalid_arguments' if code == 2 else 'request_failed', message=str(error))))
         report_failure(Severity.ERROR, command or 'request', str(error), error)
         return code
     except Exception as error:
         # An unexpected failure still ends with a JSON record and a readable trace.
-        emit(dict(cli_schema=API_VERSION, command=command, ok=False,
+        finish(dict(cli_schema=API_VERSION, command=command, ok=False,
                   error=dict(code='internal_error', message=f'{type(error).__name__}: {error}')))
         report_failure(Severity.CRITICAL, command or 'request', f'{type(error).__name__}: {error}', error)
         return 1
