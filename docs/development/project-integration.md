@@ -777,13 +777,19 @@ Manager with `python -m build_manager.apple_signing BUNDLE_ID TEAM --icloud`.
 `build_manager.buildkit.signing` (build helper API 1.2; tvOS, requirements and
 Developer ID need 1.3) turns those values into
 what a build needs. It reads `BUILD_MANAGER_SETTINGS`, or takes a bridge
-request's `apple_signing` mapping through `signing.values(mapping)`:
+request's `apple_signing` mapping through `signing.values(mapping)`. Run by hand
+outside a Manager run, where `BUILD_MANAGER_SETTINGS` isn't set, it reads the
+Manager's own settings instead. It uses the registered project whose checkout
+holds the working folder, resolved from installed profiles without a refresh,
+or else the general team, plus the team's stored App Store Connect key. A
+release tool run by hand then sees the same team and key as a run; the values'
+`source` says which it used.
 
 | Task | Command | Python |
 | --- | --- | --- |
 | Sign an `xcodebuild build` or `archive` | `signing xcodebuild-args [--distribution] [--platform tvos]` prints `{"argv": [...]}` | `xcodebuild_arguments(values, distribution=False, platform=None)` |
 | Export an archive for TestFlight | `signing export-options OUTPUT.plist [--automatic] [--platform tvos]` | `export_options(values, automatic=False, platform=None)` |
-| Re-sign a prebuilt `.app`, ZIP or IPA (CMake, Unity, manual bundles, an unsigned guest build) | `signing resign PACKAGE OUTPUT [--distribution] [--entitlements FILE]` | `resign(package, output, values, distribution=False, extra=None, devices=())` |
+| Re-sign a prebuilt `.app`, ZIP or IPA (CMake, Unity, manual bundles, an unsigned guest build) | `signing resign PACKAGE [OUTPUT] [--distribution] [--entitlements FILE]`; without OUTPUT, an .app is signed where it is | `resign(package, output, values, distribution=False, extra=None, devices=())`, with `output=None` for in place |
 | Verify a signed app and every nested bundle | `signing verify PACKAGE [--distribution] [--requirement] [--certificate SHA1] [--cdhash PATH=HASH]`, exits 1 on problems | `verify(package, values, distribution=False, devices=(), requirement=False, certificate=None, cdhashes=None)` |
 | Pick a keychain identity | `signing identity [--distribution \| --developer-id] [--profile UUID]` | `identity(profile=None, purpose='development', team='')` |
 | Check that a Mac can sign and notarize for Developer ID | `signing developer-id-status` | `developer_id_status(values)` |
@@ -805,6 +811,17 @@ variables that the project's build settings reference:
 
 `DEVELOPMENT_TEAM` comes from the arguments, so project files hard-code no
 team.
+
+Signing never copies a large bundle:
+- `verify` reads an .app where it is.
+- `resign APP` signs it in place.
+- An .app OUTPUT starts as an APFS clone of the input (`cp -c`), which shares
+  its blocks, and is signed there.
+- A ZIP or IPA OUTPUT is packed from a clone made beside it.
+- A ZIP or IPA input is unpacked once, beside the output.
+- `developer-id-sign APP OUTPUT.app` clones the same way.
+
+On a volume without clones, a plain copy is the fallback.
 
 Re-signing embeds each bundle's profile and signs inside out:
 1. Each bundle's own frameworks and dylibs.

@@ -666,8 +666,12 @@ def needs_refresh(declared, resolved, devices, profiles):
     return ''
 
 
-def build_values(descriptor, path):
-    """The resolved signing a build receives, or None when the project has no Apple signing."""
+def build_values(descriptor, path, *, refresh=True):
+    """The resolved signing a build receives, or None when the project has no Apple signing.
+
+    ``refresh=False`` resolves from the installed profiles only, never asking Xcode for new
+    ones: what a tool run by hand outside a Manager run reads.
+    """
     declared = spec(descriptor)
     if not declared:
         return None
@@ -676,7 +680,7 @@ def build_values(descriptor, path):
     team = values['apple.team']
     resolved = resolve(declared, values)
     legacy = devices = None
-    if team and values['apple.profile'] == AUTOMATIC:
+    if refresh and team and values['apple.profile'] == AUTOMATIC:
         legacy = legacy_devices()
         devices = connected_devices(legacy)
         wants_icloud = declared['icloud'] and values.get('apple.icloud', True)

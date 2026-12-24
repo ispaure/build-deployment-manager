@@ -159,7 +159,7 @@ class SigningTests(unittest.TestCase):
         result = signing.resign(self.app, self.root / 'Game-store.app', self.values, distribution=True, home=self.home,
                                 run=self.tools)
         self.assertEqual(result['identity'], 'Apple Distribution: Example (TEAM000001)')
-        rights = self.tools.signed['Game.app']
+        rights = self.tools.signed['Game-store.app']  # an .app output is signed where it is written
         self.assertEqual((rights['get-task-allow'], rights['beta-reports-active']), (False, True))
 
     def test_resign_refuses_what_the_profiles_or_declaration_do_not_cover(self):
@@ -206,6 +206,90 @@ class SigningTests(unittest.TestCase):
         with self.assertRaisesRegex(signing.SigningError, 'keychain'):
             signing.identity(stranger, run=self.tools)
 
+
+
+
+from contextlib import contextmanager  # noqa: E402
+import shutil  # noqa: E402
+
+REAL_COPYTREE = shutil.copytree
+
+
+@contextmanager
+def mock_clone():
+    """Record clones; make them with a plain copy so the test needs no APFS volume."""
+    from unittest import mock
+    made = []
+    copy = REAL_COPYTREE
+
+    def fake(source, target):
+        made.append((Path(source), Path(target)))
+        copy(source, target, symlinks=True)
+        return 'clone'
+    with mock.patch.object(signing, 'clone', side_effect=fake):
+        yield made
+
+
+class CopyTests(unittest.TestCase):
+    """Large bundles: signing in place, reading in place, and clones instead of copies."""
+
+    def setUp(self):
+        SigningTests.setUp(self)  # clone() is the only copy signing makes; mock_clone records each one
+
+    def test_an_app_is_signed_and_verified_where_it_is(self):
+        with mock_clone() as clones:
+            result = signing.resign(self.app, None, self.values, home=self.home, run=self.tools)
+            self.assertEqual(result['output'], str(self.app))
+            self.assertEqual(clones, [])
+            self.assertTrue((self.app / 'embedded.mobileprovision').is_file())
+            self.assertEqual(signing.verify(self.app, self.values, run=self.tools)['problems'], [])
+            self.assertEqual(clones, [])
+        self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith('.build-manager')], [])
+
+    def test_an_app_output_starts_as_a_clone_and_archives_pack_from_one(self):
+        with mock_clone() as clones:
+            signing.resign(self.app, self.root / 'out/Game.app', self.values, home=self.home, run=self.tools)
+            self.assertEqual(clones, [(self.app, self.root / 'out/Game.app')])
+            self.assertFalse((self.app / 'embedded.mobileprovision').exists())
+            signing.resign(self.app, self.root / 'out/Game.ipa', self.values, home=self.home, run=self.tools)
+            self.assertEqual(len(clones), 3)  # the working copy, then the Payload folder
+        self.assertEqual(sorted(path.name for path in (self.root / 'out').iterdir()), ['Game.app'])  # no scratch left
+        self.assertEqual(self.tools.calls[-1][-1], str(self.root / 'out/Game.ipa'))
+        with self.assertRaisesRegex(signing.SigningError, 'in place'):
+            signing.resign(self.root / 'Game.zip', None, self.values, home=self.home, run=self.tools)
+
+    def test_clone_falls_back_to_a_copy(self):
+        target = self.root / 'copy/Game.app'
+        self.assertIn(signing.clone(self.app, target), ('clone', 'copy'))
+        self.assertTrue((target / 'PlugIns/Widget.appex/Info.plist').is_file())
+
+
+class ByHandTests(unittest.TestCase):
+    """Outside a Manager run, the helper reads the Manager's own settings."""
+
+    def test_values_come_from_the_registered_checkout_or_the_general_team(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from build_manager import apple_signing
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / 'game'
+            (root / 'tools').mkdir(parents=True)
+            registry = SimpleNamespace(read=lambda: dict(projects={'k': dict(name='Game', root=str(root))}),
+                                       path=Path(folder) / 'projects/index.json')
+            built = dict(team=TEAM, bundle_id=APP, profile='AAAA-APP', problems=[],
+                         xcodebuild_authentication=['-authenticationKeyPath', '/keys/K.p8'])
+            with mock.patch('build_manager.registry.Registry', return_value=registry), \
+                    mock.patch('build_manager.registry.read_project_descriptor', return_value=({}, 'digest')), \
+                    mock.patch.object(apple_signing, 'build_values', return_value=built) as build, \
+                    mock.patch.object(apple_signing, 'general', return_value={'apple.team': 'GENERAL001'}), \
+                    mock.patch.object(apple_signing, 'authentication_key', return_value=['-authenticationKeyPath', 'g']):
+                found = signing.values(environment={}, directory=root / 'tools')
+                self.assertEqual((found['team'], found['bundle_id'], found['source']), (TEAM, APP, 'project Game'))
+                self.assertEqual(build.call_args.kwargs, dict(refresh=False))
+                elsewhere = signing.values(environment={}, directory=Path(folder))
+                self.assertEqual((elsewhere['team'], elsewhere['authentication'], elsewhere['source']),
+                                 ('GENERAL001', ['-authenticationKeyPath', 'g'], 'Manager general setting'))
+                self.assertEqual(signing.values(environment={signing.SETTINGS: '{}'})['team'], '')
 
 
 class RequirementTests(unittest.TestCase):

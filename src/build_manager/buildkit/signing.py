@@ -60,7 +60,7 @@ gets the stable identifier ``<app id>.<file name>``), then the app with ``--enti
 what is missing on this Mac: the team, the certificate or the key.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import datetime
 import hashlib
 import json
@@ -98,14 +98,17 @@ class SigningError(ValueError):
 
 # ---- the Manager's values -------------------------------------------------------------------
 
-def values(source=None, *, environment=None):
+def values(source=None, *, environment=None, directory=None):
     """The resolved signing values: a bridge request's ``apple_signing``, or ``apple.*`` settings.
 
     ``source`` may be either mapping; by default the settings come from BUILD_MANAGER_SETTINGS.
+    Outside a Manager run, where that is not set, they come from the Manager's own settings
+    (`manager_values`), so a tool run by hand sees the same team and key a run would.
     """
     if source is None:
         environment = os.environ if environment is None else environment
-        source = json.loads(environment.get(SETTINGS) or '{}')
+        source = (json.loads(environment.get(SETTINGS) or '{}') if SETTINGS in environment
+                  else manager_values(directory))
     if not isinstance(source, dict):
         raise SigningError('Signing values must be a JSON object.')
     if any(key.startswith('apple.') for key in source):
@@ -120,7 +123,38 @@ def values(source=None, *, environment=None):
                   distribution=dict(source.get('distribution') or {}),
                   authentication=list(source.get('xcodebuild_authentication') or ()),
                   problems=[str(problem) for problem in source.get('problems') or ()])
+    if source.get('source'):
+        result['source'] = str(source['source'])
     return result
+
+
+def manager_values(directory=None):
+    """The signing values a run would receive, read from the Manager's settings for a tool run by hand.
+
+    The project is the registered checkout that holds ``directory`` (by default the working
+    folder): its own Apple signing values, resolved from installed profiles without asking
+    Xcode to refresh them. Without one, the general team. Either way the team's stored App
+    Store Connect key comes too. ``source`` says which.
+    """
+    from .. import apple_signing
+    from ..registry import Registry, read_project_descriptor
+    folder = Path(directory or os.getcwd()).resolve()
+    try:
+        registry = Registry()
+        for row in registry.read()['projects'].values():
+            root = Path(row['root']).resolve()
+            if folder != root and root not in folder.parents:
+                continue
+            found = apple_signing.build_values(read_project_descriptor(root)[0],
+                                               registry.path.parent / row['name'] / 'profile.json', refresh=False)
+            if found:
+                return dict(found, source='project ' + row['name'])
+            break
+        team = apple_signing.general().get('apple.team', '')
+    except (OSError, ValueError, KeyError) as error:
+        return dict(problems=['The Manager settings could not be read: ' + str(error)], source='none')
+    return dict(team=team, xcodebuild_authentication=apple_signing.authentication_key(team) if team else [],
+                problems=[], source='Manager general setting' if team else 'none')
 
 
 def require_ready(signing):
@@ -357,14 +391,45 @@ def entitlements(profile, row, team, *, distribution=False, extra=None):
     return result
 
 
+def is_app(path):
+    return Path(path).is_dir() and Path(path).suffix == '.app'
+
+
+def clone(source, target):
+    """Copy a folder as an APFS clone where the volume allows (no data is copied), else plainly.
+
+    Returns 'clone' or 'copy'. ``target`` must not exist yet.
+    """
+    source, target = Path(source), Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == 'darwin':
+        cloned = subprocess.run(['/bin/cp', '-cR', str(source), str(target)], capture_output=True, check=False)
+        if not cloned.returncode:
+            return 'clone'
+        if target.exists():
+            shutil.rmtree(target)
+    shutil.copytree(source, target, symlinks=True)
+    return 'copy'
+
+
 @contextmanager
-def opened(package, *, run=subprocess.run):
-    """The .app inside ``package`` (a folder, ZIP or IPA), as a writable copy."""
+def opened(package, *, writable=False, beside=None, run=subprocess.run):
+    """The .app inside ``package`` (a folder, ZIP or IPA).
+
+    An .app folder is read where it is; ``writable`` gives a clone of it instead. A ZIP or IPA
+    is unpacked into a temporary folder, beside ``beside`` when given so a later move or clone
+    stays on that volume.
+    """
     package = Path(package)
-    with TemporaryDirectory(prefix='build-manager-signing-') as directory:
-        if package.is_dir() and package.suffix == '.app':
+    if is_app(package) and not writable:
+        yield package
+        return
+    if beside:
+        Path(beside).mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='.build-manager-signing-', dir=beside) as directory:
+        if is_app(package):
             target = Path(directory) / package.name
-            shutil.copytree(package, target, symlinks=True)
+            clone(package, target)
             yield target
             return
         run(['/usr/bin/ditto', '-x', '-k', '--norsrc', '--noextattr', '--noqtn', str(package), directory], check=True)
@@ -403,8 +468,22 @@ def codesign(path, sha1, entitlements_file=None, *, run=subprocess.run):
 
 
 def resign(package, output, signing, *, distribution=False, extra=None, devices=(), home=None, run=subprocess.run):
-    """Sign a prebuilt app and its nested bundles with each bundle's profile; write ``output``."""
+    """Sign a prebuilt app and its nested bundles with each bundle's profile; write ``output``.
+
+    An .app is signed where it is when ``output`` is None or the same path, and an .app
+    ``output`` from an .app starts as an APFS clone, so a large bundle is never copied. A ZIP
+    or IPA output is packed from a clone beside it.
+    """
     require_ready(signing)
+    package = Path(package)
+    output = Path(output) if output else package
+    if output == package and not is_app(package):
+        raise SigningError('Only an .app folder can be signed in place; name an output for a ZIP or IPA.')
+    direct = is_app(package) and output.suffix == '.app'
+    if direct and output != package:
+        if output.exists():
+            shutil.rmtree(output)
+        clone(package, output)
 
     def profile_for(row):
         uuid = row['distribution_profile'] if distribution else row['profile']
@@ -422,7 +501,8 @@ def resign(package, output, signing, *, distribution=False, extra=None, devices=
         return path, data
 
     signed = []
-    with opened(package, run=run) as app, TemporaryDirectory(prefix='build-manager-entitlements-') as scratch:
+    working = nullcontext(output) if direct else opened(package, writable=True, beside=output.parent, run=run)
+    with working as app, TemporaryDirectory(prefix='build-manager-entitlements-') as scratch:
         declared = bundles(signing, built_platform(app))
         rows = {row['bundle_id']: row for row in declared}
         if bundle_id(app) != declared[0]['bundle_id']:
@@ -447,23 +527,25 @@ def resign(package, output, signing, *, distribution=False, extra=None, devices=
             codesign(bundle, bundle_sha1, plist, run=run)
             signed.append(dict(bundle_id=identifier, profile=data.get('UUID', ''), identity=bundle_name))
         run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True)
-        write(app, output, run=run)
+        if not direct:
+            write(app, output, run=run)
     return dict(output=str(output), team=signing['team'], identity=name, bundles=signed)
 
 
 def write(app, output, *, run=subprocess.run):
+    """Write a signed ``app`` (a working copy that may be moved) as ``output``: .app, .ipa or .zip."""
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.suffix == '.app':
         if output.exists():
             shutil.rmtree(output)
-        shutil.copytree(app, output, symlinks=True)
+        shutil.move(str(app), str(output))  # a rename beside the output; a copy only across volumes
         return
     if output.suffix == '.ipa':
-        with TemporaryDirectory(prefix='build-manager-ipa-') as directory:
+        with TemporaryDirectory(prefix='.build-manager-ipa-', dir=output.parent) as directory:
             payload = Path(directory) / 'Payload'
             payload.mkdir()
-            shutil.copytree(app, payload / app.name, symlinks=True)
+            clone(app, payload / app.name)
             output.unlink(missing_ok=True)
             run(['/usr/bin/ditto', '-c', '-k', '--norsrc', '--noextattr', '--noqtn', '--keepParent', str(payload),
                  str(output)], check=True)
@@ -720,12 +802,11 @@ def developer_id_sign(app, signing, *, output=None, entitlements_file=None, run=
         rights = plistlib.loads(Path(entitlements_file).read_bytes())
         if rights.get('get-task-allow'):
             raise SigningError('Developer ID apps cannot carry get-task-allow; notarization refuses them.')
-    if output:
+    if output and Path(output) != app:
         output = Path(output)
         if output.exists():
             shutil.rmtree(output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(app, output, symlinks=True)
+        clone(app, output)
         app = output
     sha1 = status['identity']['sha1']
     app_id = plistlib.loads((app / 'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier', '')
@@ -861,7 +942,7 @@ def main(argv=None):
     export.add_argument('--platform', choices=['ios', 'tvos'])
     sign = commands.add_parser('resign', help='sign a prebuilt app and its nested bundles')
     sign.add_argument('package', type=Path)
-    sign.add_argument('output', type=Path)
+    sign.add_argument('output', type=Path, nargs='?', help='omit to sign an .app where it is')
     sign.add_argument('--distribution', action='store_true')
     sign.add_argument('--entitlements', type=Path, help='extra entitlements the profile must grant')
     check = commands.add_parser('verify', help='check a signed app against the signing settings')
