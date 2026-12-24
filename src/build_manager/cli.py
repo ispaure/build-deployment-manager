@@ -3,7 +3,7 @@
 
 """Argument-based planning, execution and bounded evidence for automation."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 import os
@@ -60,10 +60,54 @@ def redact(value):
     return visit(value)
 
 
+# The real standard output while a command runs under json_only_stdout; None otherwise.
+RECORDS = None
+# Commands that hand standard output to the command they run, or print a lease record there.
+STDOUT_COMMANDS = {'slot', 'simulator'}
+
+
 def emit(value):
     # build-manager slot leaves stdout to the command it runs; its own record goes to stderr.
-    stream = sys.stderr if value.get('command') == 'slot' else sys.stdout
+    stream = sys.stderr if value.get('command') == 'slot' else RECORDS or sys.stdout
     print(json.dumps(redact(value), ensure_ascii=True), file=stream, flush=True)
+
+
+@contextmanager
+def json_only_stdout():
+    """Keep standard output for the JSON records emit() writes, whatever else runs meanwhile.
+
+    While a command runs, file descriptor 1 points at standard error, so a stray print, a
+    child process that inherits it (Xcode refreshing a profile, a tool installer) or a C
+    library writes there instead. emit() writes to the saved real standard output. When
+    stdout isn't a file descriptor (a test capturing it), nothing changes.
+    """
+    global RECORDS
+    try:
+        sys.stdout.flush()
+        if sys.stdout.fileno() != 1:
+            raise ValueError
+        saved = os.dup(1)
+    except (AttributeError, OSError, ValueError):
+        yield
+        return
+    try:
+        os.dup2(2, 1)
+    except OSError:
+        os.close(saved)
+        yield
+        return
+    RECORDS = os.fdopen(saved, 'w', encoding='utf-8', closefd=False)
+    try:
+        yield
+    finally:
+        try:
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
+        RECORDS.flush()
+        RECORDS = None
+        os.dup2(saved, 1)
+        os.close(saved)
 
 
 class StderrSink:
@@ -657,10 +701,17 @@ def default_run_output(api, plan_path, project):
 
 
 def main(argv=None):
+    with ExitStack() as guard:
+        return _main(argv, guard)
+
+
+def _main(argv, guard):
     command = None
     try:
         args = parser_for_cli().parse_args(argv)
         command = args.command
+        if command not in STDOUT_COMMANDS:
+            guard.enter_context(json_only_stdout())
         result = execute(args, ManagerAPI(args.registry))
         status = result.get('status')
         code = ({'passed': 0, 'awaiting_review': 3, 'cancelled': 130}.get(status, 1)

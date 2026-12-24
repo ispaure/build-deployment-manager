@@ -374,6 +374,11 @@ Responses carry `cli_schema: 1`, `command` and `ok`. Errors carry
 envelopes followed by the final result. Use `--event-format compact` for
 incremental test inventories. See the [event protocol](../development/automation-api.md#execution-and-evidence).
 
+Stdout holds only these JSON records. While a command runs, anything else that
+writes to stdout goes to stderr instead: a child process such as Xcode refreshing
+a profile during `plan`, a tool installer, or a library. `slot` and `simulator`
+are the exceptions, because they hand stdout to the command they run.
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | The command succeeded. For `run`, `resume` and `start`, the workload passed. |
