@@ -167,8 +167,9 @@ machines and the macOS build machine that this checkout's `VM/` folder records.
 No other guest is touched. A VM is in use while:
 - Manager code works in it, such as a guest workload or a macOS build machine
   command;
-- a host process works with it: `prlctl` naming it, or `ssh`, `rsync` or `scp`
-  to the build machine;
+- a host process works with it: any process naming its UUID, such as `prlctl`
+  or a project's own VM backend, or `ssh`, `rsync` or `scp` to the build
+  machine;
 - it's being set up, started or stopped.
 
 A VM nothing uses is shut down once it has been idle for `vm_minutes` (30). Idle

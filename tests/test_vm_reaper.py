@@ -87,6 +87,8 @@ class VMReaperTests(unittest.TestCase):
         result = vm_reaper.reap(RULES, now=1000, rows=ssh, vms=dict(macos=mac), directory=self.directory)
         self.assertRegex(result['kept'][0]['reason'], 'rsync is connected to it')
         self.assertEqual(vm_reaper.host_users(dict(uuid=UUID), 'linux', [(1, 'prlctl', f'prlctl stop {UUID} --acpi')]), '')
+        backend = [(7, 'python', f'python -m project_build.vm_backend --vm {UUID} --snapshot /tmp/s')]
+        self.assertRegex(vm_reaper.host_users(dict(uuid=UUID), 'linux', backend), '^python is using it')
 
     def test_a_guest_started_by_hand_stays_until_the_manager_uses_it(self):
         vm_reaper.started_by_hand('linux', directory=self.directory, now=lambda: 2000.0)

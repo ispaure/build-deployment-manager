@@ -131,8 +131,10 @@ def host_users(record, kind, rows):
     uuid = str(record.get('uuid', '')).strip('{}').lower()
     for _, name, command in rows:
         text = command.lower()
-        if name == 'prlctl' and uuid and uuid in text and ' stop ' not in f' {text} ':
-            return f'prlctl is using it: {command[:160]}'
+        # Any process naming the guest's UUID works with it: prlctl, or a project's own VM backend
+        # holding the guest for a whole run. A stop request is the one exception.
+        if uuid and uuid in text and not (name == 'prlctl' and ' stop ' in f' {text} '):
+            return f'{name} is using it: {command[:160]}'
         if kind == 'macos' and name in ('ssh', 'rsync', 'scp') and HOST_ALIAS in text:
             return f'{name} is connected to it: {command[:160]}'
     return ''
