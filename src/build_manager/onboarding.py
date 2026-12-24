@@ -190,6 +190,7 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=None):
     if distribution is not None:
         # Before a release run: the App Store profiles a TestFlight export signs with.
         optional['apple_distribution'] = distribution
+        # A missing App Store profile is information: the first automatic export or a download fixes it.
         warnings.extend('Distribution signing: ' + problem for problem in distribution['problems'])
     if warnings:
         message += ' Warning: ' + ' '.join(warnings)
@@ -211,7 +212,12 @@ def releases_to_app_store(descriptor, operations=()):
 
 
 def distribution_profiles(bridge):
-    """`signing check-profiles --distribution` for a project that ships to TestFlight; None otherwise."""
+    """`signing check-profiles --distribution` for a project that ships to TestFlight; None otherwise.
+
+    ``problems`` are faults in installed App Store profiles (team, app ID, expiry, capabilities,
+    App Groups, iCloud), which check-project warns about and --strict fails on. Bundles with no
+    installed profile go to ``not_installed`` with ``note``, which names the fixes and fails nothing.
+    """
     from . import apple_signing
     from .buildkit import signing
     operations = {operation for target in bridge.platforms for operation in bridge.operations_for(target)}
@@ -220,11 +226,17 @@ def distribution_profiles(bridge):
     values = signing.values(apple_signing.build_values(bridge.descriptor, bridge.settings_profile_path(),
                                                        refresh=False))
     platforms = ['ios'] + (['tvos'] if any(row.get('platform') == 'tvos' for row in values['targets']) else [])
-    report = dict(bundles=[], problems=[])
+    report = dict(bundles=[], problems=[], not_installed=[])
     for platform in platforms:
         found = signing.check_profiles(values, distribution=True, platform=platform)
-        report['bundles'] += found['bundles']
-        report['problems'] += found['problems']
+        for row in found['bundles']:
+            report['bundles'].append(row)
+            if row['installed']:
+                report['problems'] += [f'{row["bundle_id"]}: {problem}' for problem in row['problems']]
+            else:
+                report['not_installed'].append(row['bundle_id'])
+    if report['not_installed']:
+        report['note'] = signing.missing_store_profiles(report['not_installed'])
     return report
 
 

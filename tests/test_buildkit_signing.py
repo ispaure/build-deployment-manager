@@ -8,9 +8,13 @@ import hashlib
 from pathlib import Path
 import plistlib
 import re
+import shutil
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
+import zipfile
 
 from build_manager.buildkit import signing
 
@@ -167,6 +171,23 @@ class SigningTests(unittest.TestCase):
         rights = self.tools.signed['Game-store.app']  # an .app output is signed where it is written
         self.assertEqual((rights['get-task-allow'], rights['beta-reports-active']), (False, True))
 
+    def test_verify_fails_an_embedded_store_profile_that_lacks_a_declared_capability(self):
+        output = self.root / 'Game-store.app'
+        signing.resign(self.app, output, self.values, distribution=True, home=self.home, run=self.tools)
+        self.assertEqual(signing.verify(output, self.values, distribution=True, run=self.tools)['problems'], [])
+        bare = profile('BBBB-WIDGET', WIDGET, development=False, groups=())
+        (output / 'PlugIns/Widget.appex/embedded.mobileprovision').write_bytes(plistlib.dumps(bare))
+        self.assertIn(f'{WIDGET}: The embedded profile lacks {GROUP}.',
+                      signing.verify(output, self.values, distribution=True, run=self.tools)['problems'])
+
+    def test_profile_gaps_cover_keychain_groups_only_when_declared(self):
+        row = dict(entitlements=[], app_groups=[], icloud_container='', keychain_groups=[])
+        self.assertEqual(signing.profile_gaps({}, row, TEAM), [])
+        row['keychain_groups'] = ['shared']
+        self.assertEqual(signing.profile_gaps({signing.KEYCHAIN_GROUPS: [f'{TEAM}.{APP}']}, row, TEAM),
+                         [f'{TEAM}.shared'])
+        self.assertEqual(signing.profile_gaps({signing.KEYCHAIN_GROUPS: [f'{TEAM}.*']}, row, TEAM), [])
+
     def test_resign_refuses_what_the_profiles_or_declaration_do_not_cover(self):
         (self.app / 'PlugIns/Share.appex').mkdir()
         (self.app / 'PlugIns/Share.appex/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=APP + '.share')))
@@ -215,7 +236,6 @@ class SigningTests(unittest.TestCase):
 
 
 from contextlib import contextmanager  # noqa: E402
-import shutil  # noqa: E402
 
 REAL_COPYTREE = shutil.copytree
 
@@ -251,6 +271,28 @@ class CopyTests(unittest.TestCase):
             self.assertEqual(clones, [])
         self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith('.build-manager')], [])
 
+    @unittest.skipUnless(Path(signing.ZIP).is_file(), 'needs macOS zip')
+    def test_an_ipa_starts_with_the_app_info_plist_and_keeps_links(self):
+        app = self.root / 'work/Game.app'
+        (app / 'Frameworks/A.framework').mkdir(parents=True)
+        for name in ('Game', '_CodeSignature/CodeResources', 'Frameworks/A.framework/A'):
+            (app / name).parent.mkdir(parents=True, exist_ok=True)
+            (app / name).write_bytes(name.encode())
+        (app / 'Info.plist').write_bytes(b'plist')
+        (app / 'Frameworks/A.framework/Current').symlink_to('A')
+        output = self.root / 'out/Game.ipa'
+        with mock.patch.object(signing, 'clone', side_effect=lambda source, target: shutil.copytree(
+                source, target, symlinks=True)):
+            signing.write(app, output)
+        with zipfile.ZipFile(output) as archive:
+            names = archive.namelist()
+            link = archive.getinfo('Payload/Game.app/Frameworks/A.framework/Current')
+        self.assertEqual(names[0], 'Payload/Game.app/Info.plist')
+        self.assertEqual(names.count('Payload/Game.app/Info.plist'), 1)
+        self.assertTrue(stat.S_ISLNK(link.external_attr >> 16))
+        self.assertFalse([name for name in names if '__MACOSX' in name or '/._' in name])
+        self.assertEqual(sorted(path.name for path in output.parent.iterdir()), ['Game.ipa'])
+
     def test_an_app_output_starts_as_a_clone_and_archives_pack_from_one(self):
         with mock_clone() as clones:
             signing.resign(self.app, self.root / 'out/Game.app', self.values, home=self.home, run=self.tools)
@@ -259,7 +301,10 @@ class CopyTests(unittest.TestCase):
             signing.resign(self.app, self.root / 'out/Game.ipa', self.values, home=self.home, run=self.tools)
             self.assertEqual(len(clones), 3)  # the working copy, then the Payload folder
         self.assertEqual(sorted(path.name for path in (self.root / 'out').iterdir()), ['Game.app'])  # no scratch left
-        self.assertEqual(self.tools.calls[-1][-1], str(self.root / 'out/Game.ipa'))
+        first, rest = self.tools.calls[-2:]
+        self.assertEqual((first[:5], first[5:]), ([signing.ZIP, '-q', '-X', '-y', str(self.root / 'out/Game.ipa')],
+                                                  ['Payload/Game.app/Info.plist']))
+        self.assertEqual(rest[-3:], ['-r', str(self.root / 'out/Game.ipa'), 'Payload'])
         with self.assertRaisesRegex(signing.SigningError, 'in place'):
             signing.resign(self.root / 'Game.zip', None, self.values, home=self.home, run=self.tools)
 
@@ -358,6 +403,11 @@ class NolfGapTests(unittest.TestCase):
         self.assertEqual(store['problems'], [])
         unresolved = signing.check_profiles(dict(self.values, profile=''), home=self.home, run=self.tools)
         self.assertIn(f'{APP}: No development profile is resolved.', unresolved['problems'])
+        self.assertFalse(unresolved['bundles'][0]['installed'])
+        self.assertTrue(report['bundles'][0]['installed'])
+        lacking = signing.check_profiles(dict(self.values, app_groups=['group.io.example.other']), home=self.home,
+                                         run=self.tools)
+        self.assertIn(f'{APP}: It lacks group.io.example.other.', lacking['problems'])
 
     def test_declared_keychain_groups_are_written(self):
         values = dict(self.values, keychain_groups=['shared'])

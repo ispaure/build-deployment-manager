@@ -329,6 +329,7 @@ def describe(uuid, data):
                 app_groups=list(entitlements.get(APP_GROUPS, [])),
                 keychain_groups=list(entitlements.get(KEYCHAIN_GROUPS, [])),
                 app_id=entitlements.get('application-identifier', ''), expires=expires,
+                created=data.get('CreationDate') if isinstance(data.get('CreationDate'), datetime.datetime) else None,
                 containers=list(entitlements.get(CONTAINERS, [])),
                 cloudkit='CloudKit' in services or services == '*',
                 devices=len(data.get('ProvisionedDevices', [])), all_devices=bool(data.get('ProvisionsAllDevices')),
@@ -336,16 +337,38 @@ def describe(uuid, data):
                 flags=sorted(key for key, value in entitlements.items() if value is True))
 
 
+def fits(row, declared, team):
+    """Whether profile ``row`` grants every capability, App Group, keychain group and the iCloud
+    container ``declared`` asks for."""
+    keychain = row.get('keychain_groups', [])
+    return (all(key in row.get('flags', []) for key in declared.get('entitlements', ()))
+            and all(group in row.get('app_groups', []) for group in declared.get('app_groups', ()))
+            and (not declared.get('icloud') or has_icloud(row, declared['container']))
+            and (f'{team}.*' in keychain or all(f'{team}.{group}' in keychain
+                                                for group in declared.get('keychain_groups', ()))))
+
+
+def _stamp(value):
+    if not isinstance(value, datetime.datetime):
+        return 0
+    return (value if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
 def candidates(declared, team, profiles, now=None, kind='development'):
-    """Unexpired profiles of ``kind`` that can sign this app for this team, the ones Xcode prefers first."""
+    """Unexpired profiles of ``kind`` that can sign this app for this team, best first.
+
+    Exact app IDs before the team wildcard, as Xcode prefers; then profiles that grant everything
+    the app declares; then the latest to expire, then the newest.
+    """
     now = now or datetime.datetime.now(datetime.timezone.utc)
     exact, wildcard = team + '.' + declared['bundle_id'], team + '.*'
     platforms = PROFILE_PLATFORMS[declared.get('platform', 'ios')]
     rows = [row for row in profiles if row['app_id'] in (exact, wildcard) and row.get('kind', 'development') == kind
             and (not row.get('platforms') or platforms & set(row['platforms']))
             and (row['expires'] is None or row['expires'] > now)]
-    return sorted(rows, key=lambda row: (row['app_id'] != exact, not has_icloud(row, declared['container']),
-                                         -(row['expires'].timestamp() if row['expires'] else 0)))
+    return sorted(rows, key=lambda row: (row['app_id'] != exact, not fits(row, declared, team),
+                                         not has_icloud(row, declared['container']),
+                                         -_stamp(row['expires']), -_stamp(row.get('created'))))
 
 
 def has_icloud(row, container):
@@ -741,7 +764,9 @@ def app_store_profile(bundle, team, profiles, now=None):
     """UUID of the newest installed App Store profile for this bundle and its platform, or ''.
 
     Only exact app IDs count: a distribution profile for a team wildcard cannot carry iCloud
-    or App Groups.
+    or App Groups. Profiles that grant everything the bundle declares come first (see
+    ``candidates``): Xcode's own "Team Store" profile often lacks capabilities a hand-made one adds.
+    When none fits, the best one is still returned, and check-profiles names what it lacks.
     """
     rows = [row for row in candidates(bundle, team, profiles, now, kind='app-store')
             if row['app_id'] == team + '.' + bundle['bundle_id']]

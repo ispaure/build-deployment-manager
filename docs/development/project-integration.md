@@ -218,6 +218,13 @@ gates, runs each selected build operation once and then the provider steps:
 | `google-play` | `build_manager.google_play upload` | `google_play.package_name`, `google_play.track`, `auth.google_play_reference` |
 | `testflight` | `build_manager.testflight deliver` uploads once, waits for processing and assigns to the configured groups | `testflight.app_id`, `testflight.bundle_id`, `testflight.group_id`, optional `testflight.internal_group`, `auth.testflight_reference` |
 
+Declare `auth.testflight_reference` with `"value": ""` and `"kind": "reference"`,
+so that no key path or team ID is in the project. Unless the project saves its own
+choice, the field then gets the stored App Store Connect key of the project's Apple
+team (`apple.team`), or else of the general Apple signing team:
+`credentials/app-store-connect/<team>/testflight-auth.json` in the Manager's
+configuration folder. Project settings shows the team it came from.
+
 Declare `testflight.internal_group` under `settings` to show it in Project
 settings → Delivery → TestFlight. Use the exact name of an existing internal
 group for this app. The delivery plan lists both groups when configured.
@@ -767,6 +774,9 @@ Builds receive the resolved values:
   its own `distribution_profile`, the newest installed App Store profile for its
   bundle and platform.
 - `distribution`: `{bundle_id: UUID}` of those for the app's own platform family.
+  When several are installed, the one that grants everything the bundle declares
+  wins, then the latest to expire, then the newest. Xcode's own Team Store
+  profile often lacks capabilities that a hand-made one adds.
 - `xcodebuild_authentication` and `problems`, which include each target's
   problems prefixed with its name.
 
@@ -824,6 +834,8 @@ Signing never copies a large bundle:
 - An .app OUTPUT starts as an APFS clone of the input (`cp -c`), which shares
   its blocks, and is signed there.
 - A ZIP or IPA OUTPUT is packed from a clone made beside it.
+  An IPA's first entry is the app's `Info.plist`, which App Store tooling reads
+  first, so a project needs no re-zip.
 - A ZIP or IPA input is unpacked once, beside the output.
 - `developer-id-sign APP OUTPUT.app` clones the same way.
 

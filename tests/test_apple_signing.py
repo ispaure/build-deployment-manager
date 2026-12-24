@@ -283,6 +283,32 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(apple_signing.distribution_profiles(declared, 'TEAM000001', [store, APP_CLOUD]),
                          {APP: store['uuid']})
 
+    def test_the_app_store_profile_that_grants_the_declared_capabilities_wins(self):
+        declared = apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, app_groups=[GROUP],
+                                                              entitlements=['com.apple.developer.networking.wifi-info'])))
+        store = dict(APP_CLOUD, kind='app-store', app_groups=[], flags=[])
+        xcode = dict(store, uuid='aaaaaaaa-0000-0000-0000-000000000001', created=datetime.datetime(2026, 10, 20))
+        made = dict(store, uuid='aaaaaaaa-0000-0000-0000-000000000002', app_groups=[GROUP],
+                    flags=['com.apple.developer.networking.wifi-info'], created=datetime.datetime(2026, 10, 1))
+        older = dict(made, uuid='aaaaaaaa-0000-0000-0000-000000000003', created=datetime.datetime(2026, 9, 1))
+        self.assertEqual(apple_signing.app_store_profile(declared, 'TEAM000001', [xcode, older, made]), made['uuid'])
+        self.assertEqual(apple_signing.app_store_profile(declared, 'TEAM000001', [xcode]), xcode['uuid'])
+        # Two store profiles for one bundle where the older lacks the capabilities: the newer wins.
+        stale = dict(xcode, uuid='aaaaaaaa-0000-0000-0000-000000000004', created=datetime.datetime(2026, 8, 1))
+        self.assertEqual(apple_signing.app_store_profile(declared, 'TEAM000001', [stale, made]), made['uuid'])
+
+    def test_a_development_profile_that_grants_the_declared_capabilities_wins(self):
+        declared = apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, app_groups=[GROUP])))
+        bare = dict(APP_CLOUD, app_groups=[], created=datetime.datetime(2026, 12, 1))
+        granted = dict(APP_CLOUD, uuid='aaaaaaaa-0000-0000-0000-000000000005', app_groups=[GROUP],
+                       created=datetime.datetime(2026, 1, 1))
+        values = {'apple.team': 'TEAM000001', 'apple.profile': 'automatic'}
+        resolved = apple_signing.resolve(declared, values, [bare, granted])
+        self.assertEqual((resolved['profile'], resolved['problems']), (granted['uuid'], []))
+        keychain = apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, keychain_groups=['shared'])))
+        self.assertFalse(apple_signing.fits(dict(bare, keychain_groups=['TEAM000001.' + APP]), keychain, 'TEAM000001'))
+        self.assertTrue(apple_signing.fits(dict(bare, keychain_groups=['TEAM000001.*']), keychain, 'TEAM000001'))
+
     def test_a_profile_without_the_app_group_is_a_problem_and_needs_a_refresh(self):
         declared = apple_signing.spec(TARGETS)
         values = {'apple.team': 'TEAM000001'}
@@ -376,6 +402,22 @@ class TvTests(unittest.TestCase):
         self.assertEqual((rows['tv']['profile'], rows['tv']['distribution_profile']), (tv['uuid'], tv_store['uuid']))
         self.assertEqual([(call.args[0], call.kwargs['platform'], call.args[3]) for call in refresh.call_args_list],
                          [(APP + '.topshelf', 'tvos', [])])
+
+    def test_an_exact_tvos_profile_never_beats_the_ios_wildcard(self):
+        # An exact app ID ranks before a wildcard, so without the platform filter the tvOS
+        # "Team Provisioning Profile: <app>" would sign the iOS app that shares its bundle ID.
+        wildcard = dict(WILD, platforms=['iOS', 'xrOS', 'visionOS'])
+        tv = dict(profile('77777777-7777-7777-7777-777777777777', 'TEAM000001.' + APP), platforms=['tvOS'])
+        values = {'apple.team': 'TEAM000001', 'apple.profile': 'automatic'}
+        for descriptor in (TV, dict(apple_signing=dict(bundle_id=APP))):
+            declared = apple_signing.spec(descriptor)
+            with self.subTest(targets=len(declared['targets'])):
+                self.assertEqual(apple_signing.resolve(declared, values, [tv, wildcard])['profile'], wildcard['uuid'])
+        target = apple_signing.spec(TV)['targets'][0]
+        self.assertEqual(apple_signing.resolve(target, values, [tv, wildcard])['profile'], tv['uuid'])
+        pinned = dict(values, **{'apple.profile': tv['uuid']})
+        self.assertIn('not for this app', ' '.join(apple_signing.resolve(apple_signing.spec(TV), pinned,
+                                                                       [tv, wildcard])['problems']))
 
     def test_the_tvos_seed_builds_a_tv_app(self):
         seed = apple_signing.SEED_PROJECT % dict(team='TEAM000001', bundle_id=APP, **apple_signing.SEED_PLATFORMS['tvos'])

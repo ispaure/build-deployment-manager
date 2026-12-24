@@ -8,8 +8,6 @@ test-results/
 dist/
 build/
 /VM/
-# Links a checkout from before the src/ layout keeps for callers that still name Python/.
-/Python/
 
 # Regenerable developer caches and host/editor metadata.
 .ruff_cache/

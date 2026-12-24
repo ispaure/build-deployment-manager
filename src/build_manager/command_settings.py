@@ -65,6 +65,26 @@ def coerce(name, entry, value):
     return value
 
 
+# Reference settings that an empty default leaves to the Apple team's stored App Store Connect key.
+TEAM_KEY_FIELDS = ('auth.testflight_reference',)
+
+
+def team_key(saved, directory=None):
+    """The stored App Store Connect key file of the project's Apple team, else the general team's.
+
+    Returns (path, team), or ('', team) when that team has no stored key.
+    """
+    from .apple_signing import TEAM, general
+    from .shared_resources import account_folder
+    team = saved.get('apple.team') if isinstance(saved.get('apple.team'), str) else ''
+    if not TEAM.fullmatch(team):
+        team = general().get('apple.team', '')
+    if not team:
+        return '', ''
+    path = account_folder('testflight', team, directory) / 'testflight-auth.json'
+    return (str(path), team) if path.is_file() else ('', team)
+
+
 def effective(descriptor, profile):
     declared = entries(descriptor)
     saved = load_profile(profile) if profile else {}
@@ -74,6 +94,11 @@ def effective(descriptor, profile):
             values[name], sources[name] = coerce(name, entry, saved[name]), PROFILE_ORIGIN
         else:
             values[name], sources[name] = entry['value'], DEFAULT_ORIGIN
+    for name in TEAM_KEY_FIELDS:
+        if sources.get(name) == DEFAULT_ORIGIN and values[name] == '' and declared[name].get('kind') == 'reference':
+            path, team = team_key(saved)
+            if path:
+                values[name], sources[name] = path, f'Apple team {team}’s stored App Store Connect key'
     return values, sources
 
 
@@ -115,7 +140,8 @@ def save(descriptor, profile, changes, resets=()):
     for name, value in changes.items():
         value = coerce(name, declared[name], value)
         # Saving the default clears the override so later default changes apply.
-        if value == declared[name]['value']:
+        inherited = team_key(saved)[0] if name in TEAM_KEY_FIELDS and declared[name]['value'] == '' else None
+        if value == declared[name]['value'] or (inherited and value == inherited):
             saved.pop(name, None)
         else:
             saved[name] = value

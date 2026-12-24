@@ -27,7 +27,7 @@ class DistributionCheckTests(unittest.TestCase):
         self.assertIsNone(onboarding.distribution_profiles(bridge(SIGNED)))
         self.assertIsNone(onboarding.distribution_profiles(bridge({'journey': RELEASED['journey']})))
 
-    def test_a_missing_app_store_profile_is_reported_with_both_fixes(self):
+    def run_check(self, rows_by_platform):
         resolved = dict(team='TEAM000001', bundle_id='io.example.game', profile='AAAA', distribution_profile='',
                         targets=[dict(name='tv', bundle_id='io.example.game', platform='tvos', profile='CCCC',
                                       distribution_profile='DDDD')], problems=[])
@@ -35,16 +35,30 @@ class DistributionCheckTests(unittest.TestCase):
 
         def check(values, *, distribution, platform):
             checked.append((distribution, platform))
-            missing = [row['bundle_id'] for row in signing.bundles(values, platform) if not row['distribution_profile']]
-            return dict(bundles=[], problems=[signing.missing_store_profiles(missing)] if missing else [])
+            return dict(bundles=rows_by_platform[platform], problems=[])
         with mock.patch('build_manager.apple_signing.build_values', return_value=resolved) as build, \
                 mock.patch.object(signing, 'check_profiles', side_effect=check):
             report = onboarding.distribution_profiles(bridge(RELEASED))
         self.assertEqual(build.call_args.kwargs, dict(refresh=False))
         self.assertEqual(checked, [(True, 'ios'), (True, 'tvos')])
-        self.assertEqual(len(report['problems']), 1)
-        for fix in ('export-options OUTPUT.plist --automatic', 'Download Manual Profiles', 'io.example.game'):
-            self.assertIn(fix, report['problems'][0])
+        return report
+
+    def test_a_missing_app_store_profile_is_a_note_not_a_problem(self):
+        report = self.run_check({
+            'ios': [dict(bundle_id='io.example.game', installed=False,
+                         problems=[signing.missing_store_profiles(['io.example.game'])])],
+            'tvos': [dict(bundle_id='io.example.game', installed=True, problems=[])]})
+        self.assertEqual((report['problems'], report['not_installed']), ([], ['io.example.game']))
+        for fix in ('export-options OUTPUT.plist --automatic', 'Download Manual Profiles'):
+            self.assertIn(fix, report['note'])
+
+    def test_a_fault_in_an_installed_profile_stays_a_problem(self):
+        report = self.run_check({
+            'ios': [dict(bundle_id='io.example.game', installed=True, problems=['It has expired.'])],
+            'tvos': [dict(bundle_id='io.example.game', installed=True, problems=['It lacks group.io.example.game.'])]})
+        self.assertEqual(report['problems'], ['io.example.game: It has expired.',
+                                              'io.example.game: It lacks group.io.example.game.'])
+        self.assertNotIn('note', report)
 
     def test_the_refusals_name_both_fixes(self):
         values = signing.values({'apple.team': 'TEAM000001', 'apple.bundle_id': 'io.example.game', 'apple.problems': []})

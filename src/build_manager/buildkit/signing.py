@@ -358,6 +358,20 @@ def identity(profile=None, *, purpose='development', team='', run=subprocess.run
 
 # ---- 2. re-signing --------------------------------------------------------------------------
 
+def profile_gaps(granted, row, team):
+    """What a profile's ``granted`` entitlements lack of ``row``'s declared capabilities, App Groups,
+    iCloud container and (only when declared) keychain groups."""
+    lacking = [key for key in row['entitlements'] if granted.get(key) is not True]
+    lacking += [group for group in row['app_groups'] if group not in granted.get(APP_GROUPS, [])]
+    container = row['icloud_container']
+    if container and container not in granted.get(CONTAINERS, []):
+        lacking.append(container)
+    keychain = granted.get(KEYCHAIN_GROUPS, [])
+    if row['keychain_groups'] and f'{team}.*' not in keychain:
+        lacking += [f'{team}.{group}' for group in row['keychain_groups'] if f'{team}.{group}' not in keychain]
+    return lacking
+
+
 def entitlements(profile, row, team, *, distribution=False, extra=None):
     """The entitlements ``row`` asks for, each checked against what ``profile`` grants."""
     granted = dict(profile.get('Entitlements', {}))
@@ -543,6 +557,9 @@ def resign(package, output, signing, *, distribution=False, extra=None, devices=
     return dict(output=str(output), team=signing['team'], identity=name, identity_sha1=sha1, bundles=signed)
 
 
+ZIP = '/usr/bin/zip'
+
+
 def write(app, output, *, run=subprocess.run):
     """Write a signed ``app`` (a working copy that may be moved) as ``output``: .app, .ipa or .zip."""
     output = Path(output)
@@ -553,13 +570,17 @@ def write(app, output, *, run=subprocess.run):
         shutil.move(str(app), str(output))  # a rename beside the output; a copy only across volumes
         return
     if output.suffix == '.ipa':
+        # The app's Info.plist is the archive's first entry, which App Store tooling reads first.
+        # zip stores symlinks as links (-y) and no extended attributes or AppleDouble files (-X);
+        # the second pass adds the rest and keeps the entry already there in its place.
+        output = output.absolute()
         with TemporaryDirectory(prefix='.build-manager-ipa-', dir=output.parent) as directory:
             payload = Path(directory) / 'Payload'
             payload.mkdir()
             clone(app, payload / app.name)
             output.unlink(missing_ok=True)
-            run(['/usr/bin/ditto', '-c', '-k', '--norsrc', '--noextattr', '--noqtn', '--keepParent', str(payload),
-                 str(output)], check=True)
+            run([ZIP, '-q', '-X', '-y', str(output), f'Payload/{app.name}/Info.plist'], cwd=directory, check=True)
+            run([ZIP, '-q', '-X', '-y', '-r', str(output), 'Payload'], cwd=directory, check=True)
         return
     from .packaging import zip_app
     zip_app(app, output, run=run)
@@ -573,7 +594,9 @@ def check_profiles(signing, *, distribution=False, devices=(), platform=None, ho
 
     For each bundle of ``platform`` (the app's by default): the profile is installed, of the
     right kind, unexpired, for the team and app ID, covers ``devices`` (development), and its
-    certificate is in the keychain. Returns ``{bundles: [...], problems: [...]}``.
+    certificate is in the keychain, and it grants the bundle's declared capabilities, App Groups
+    and iCloud container. Returns ``{bundles: [...], problems: [...]}``; a bundle whose profile is
+    not resolved or not installed has ``installed`` false.
     """
     now = now or datetime.datetime.now(datetime.timezone.utc)
     expected = 'app-store' if distribution else 'development'
@@ -581,7 +604,7 @@ def check_profiles(signing, *, distribution=False, devices=(), platform=None, ho
     for row in bundles(signing, platform or signing.get('platform') or 'ios'):
         uuid = row['distribution_profile'] if distribution else row['profile']
         facts = dict(name=row['name'], bundle_id=row['bundle_id'], platform=row['platform'], profile=uuid, kind='',
-                     expires='', covered=[], missing=[], identity_sha1='', problems=[])
+                     expires='', covered=[], missing=[], identity_sha1='', installed=False, problems=[])
         try:
             if not uuid:
                 raise SigningError(missing_store_profiles([row['bundle_id']]) if distribution
@@ -600,6 +623,10 @@ def check_profiles(signing, *, distribution=False, devices=(), platform=None, ho
             application = data.get('Entitlements', {}).get('application-identifier', '')
             if application not in (f'{team}.{row["bundle_id"]}', f'{team}.*'):
                 facts['problems'].append(f'It is for {application}.')
+            facts['installed'] = True
+            lacking = profile_gaps(data.get('Entitlements', {}), row, team)
+            if lacking:
+                facts['problems'].append('It lacks ' + ', '.join(lacking) + '.')
             expires = data.get('ExpirationDate')
             if isinstance(expires, datetime.datetime):
                 expires = expires if expires.tzinfo else expires.replace(tzinfo=datetime.timezone.utc)
@@ -683,6 +710,9 @@ def verify(package, signing, *, distribution=False, devices=(), now=None, requir
                 application = data.get('Entitlements', {}).get('application-identifier', '')
                 if application not in (f'{facts["team"]}.{identifier}', f'{facts["team"]}.*'):
                     problems.append(f'The profile is for {application}.')
+                gaps = profile_gaps(data.get('Entitlements', {}), row, facts['team']) if row is not None else []
+                if gaps:
+                    problems.append('The embedded profile lacks ' + ', '.join(gaps) + '.')
                 expires = data.get('ExpirationDate')
                 if isinstance(expires, datetime.datetime):
                     expires = expires if expires.tzinfo else expires.replace(tzinfo=datetime.timezone.utc)
