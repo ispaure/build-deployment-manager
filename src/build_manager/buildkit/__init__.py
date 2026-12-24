@@ -17,7 +17,7 @@ may change or remove them. A project states the version it was written against w
 import os
 from pathlib import Path
 
-API_VERSION = '1.3'
+API_VERSION = '1.4'
 HOME_ENVIRONMENT = 'BUILD_MANAGER_HOME'
 PYTHON_ENVIRONMENT = 'BUILD_MANAGER_PYTHON'
 

@@ -14,10 +14,12 @@ what a build needs, so no project looks up profiles, identities or teams itself:
     python -m build_manager.buildkit.signing xcodebuild-args [--distribution] [--platform tvos]
     python -m build_manager.buildkit.signing export-options OUTPUT.plist [--automatic] [--platform tvos]
     python -m build_manager.buildkit.signing resign PACKAGE OUTPUT [--distribution] [--entitlements FILE]
-    python -m build_manager.buildkit.signing verify PACKAGE [--distribution] [--requirement] [--certificate SHA1]
+    python -m build_manager.buildkit.signing verify PACKAGE [--distribution] [--automatic] [--requirement] [--certificate SHA1]
                                                          [--cdhash PATH=HASH ...]
     python -m build_manager.buildkit.signing identity [--distribution | --developer-id] [--profile UUID]
     python -m build_manager.buildkit.signing check-profiles [--distribution] [--platform tvos]
+
+verify --automatic and check-profiles need API 1.4.
 
 macOS apps distributed outside the App Store (API 1.3):
 

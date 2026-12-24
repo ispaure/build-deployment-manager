@@ -604,6 +604,22 @@ clear message:
 - `"buildkit_api": "1.0"` in `build-project.json`, checked whenever the
   Manager reads the descriptor: at registration, `check-project` and every plan.
 
+State the version that has every helper and option the project calls. Before
+then, an older Manager fails with a clear "too old" message instead of a
+`TypeError`.
+
+| Version | Adds |
+| --- | --- |
+| 1.0 | The build helpers, as `build_manager.buildkit`. |
+| 1.1 | `toolchains.unity`, the shared Unity toolchain helper. |
+| 1.2 | `signing`: `xcodebuild_arguments`, `export_options`, `resign`, `verify`, `identity`. |
+| 1.3 | tvOS bundles (`--platform tvos`), designated requirements and CDHashes (`requirements`, `verify --requirement/--certificate/--cdhash`), Developer ID signing and notarization. |
+| 1.4 | `check_profiles` / `check-profiles [--distribution]`; `verify(automatic=True)` / `verify --automatic`, with `resolved` and `profile_changed` on each bundle; `resign(package, None, …)` signs an .app in place, and returns `identity_sha1`; `profile_gaps`, and `installed` on check-profiles rows; `missing_store_profiles`. |
+
+Manager-side changes need no version, because a project gets them from the
+values it is given. Examples are the profile ranking by declared
+capabilities, the TestFlight key default, and the `settings` commands.
+
 Helpers stay project-neutral: they're named and documented by what they do,
 never by a project or game that uses them.
 
@@ -611,7 +627,7 @@ never by a project or game that uses them.
 | --- | --- | --- |
 | `packaging.zip_app(app, archive, store=False)` | `packaging zip-app APP ARCHIVE [--store]` or `--find-in FOLDER` | Zips an .app with the .app as the top level, without resource forks, extended attributes or quarantine flags, and refuses an archive that would hold AppleDouble `._` sidecars, which break unpacking on a device. |
 | `toolchains.unity.ensure(version, changeset, modules=('ios',))` (API 1.1) | `toolchains.unity ensure VERSION CHANGESET [--module ios ...]`, `list`, `remove VERSION CHANGESET` | Fetches a Unity editor and its platform modules at an exact version and changeset from Unity's public release API into the shared tools folder (`unity/<version>-<changeset>/`), once for every project, and returns the folder. It checks each package's size and checksum and refuses a changeset that doesn't match. Nothing is installed system-wide, and no Unity account is needed. A later module is added beside the editor without fetching it again; a lock keeps two projects from fetching at once. macOS only. |
-| `signing.xcodebuild_arguments`, `export_options`, `resign`, `verify`, `identity` (API 1.2); `developer_id_sign`, `developer_id_verify`, `notarize`, `requirements` (API 1.3) | `signing xcodebuild-args`, `export-options`, `resign`, `verify`, `identity`, `developer-id-status`, `developer-id-sign`, `developer-id-verify`, `notarize` | Signs, re-signs and verifies iOS and tvOS apps and their extensions and watch apps from the Manager's Apple signing values, checks designated requirements and CDHashes, and signs and notarizes macOS apps for Developer ID; see [Apple signing helper](#apple-signing-helper). |
+| `signing.xcodebuild_arguments`, `export_options`, `resign`, `verify`, `identity` (API 1.2); `developer_id_sign`, `developer_id_verify`, `notarize`, `requirements` (API 1.3); `check_profiles`, `verify(automatic=True)` (API 1.4) | `signing xcodebuild-args`, `export-options`, `resign`, `verify`, `identity`, `developer-id-status`, `developer-id-sign`, `developer-id-verify`, `notarize` | Signs, re-signs and verifies iOS and tvOS apps and their extensions and watch apps from the Manager's Apple signing values, checks designated requirements and CDHashes, and signs and notarizes macOS apps for Developer ID; see [Apple signing helper](#apple-signing-helper). |
 | `build_info.revision(root)`, `build_info.write(output, kind, bundle_id=, **facts)` | `build_info revision`, `build_info write OUTPUT KIND [--bundle-id ID] [--fact K=V]` | Names the revision a build came from: the plan's captured one inside a run, `git describe` only in a real checkout, else `unknown`, never the live checkout around a capture. `write` stamps it in `build-info-KIND.json` with the time and other facts. |
 
 ### Concurrent operations
@@ -790,7 +806,8 @@ Manager with `python -m build_manager.apple_signing BUNDLE_ID TEAM --icloud`.
 #### Apple signing helper
 
 `build_manager.buildkit.signing` (build helper API 1.2; tvOS, requirements and
-Developer ID need 1.3) turns those values into
+Developer ID need 1.3; check-profiles, in-place resign and `verify --automatic`
+need 1.4) turns those values into
 what a build needs. It reads `BUILD_MANAGER_SETTINGS`, or takes a bridge
 request's `apple_signing` mapping through `signing.values(mapping)`. Run by hand
 outside a Manager run, where `BUILD_MANAGER_SETTINGS` isn't set, it reads the
