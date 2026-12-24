@@ -805,7 +805,7 @@ release tool run by hand then sees the same team and key as a run; the values'
 | Sign an `xcodebuild build` or `archive` | `signing xcodebuild-args [--distribution] [--platform tvos]` prints `{"argv": [...]}` | `xcodebuild_arguments(values, distribution=False, platform=None)` |
 | Export an archive for TestFlight | `signing export-options OUTPUT.plist [--automatic] [--platform tvos]` | `export_options(values, automatic=False, platform=None)` |
 | Re-sign a prebuilt `.app`, ZIP or IPA (CMake, Unity, manual bundles, an unsigned guest build) | `signing resign PACKAGE [OUTPUT] [--distribution] [--entitlements FILE]`; without OUTPUT, an .app is signed where it is | `resign(package, output, values, distribution=False, extra=None, devices=())`, with `output=None` for in place |
-| Verify a signed app and every nested bundle | `signing verify PACKAGE [--distribution] [--requirement] [--certificate SHA1] [--cdhash PATH=HASH]`, exits 1 on problems | `verify(package, values, distribution=False, devices=(), requirement=False, certificate=None, cdhashes=None)` |
+| Verify a signed app and every nested bundle | `signing verify PACKAGE [--distribution] [--automatic] [--requirement] [--certificate SHA1] [--cdhash PATH=HASH]`, exits 1 on problems | `verify(package, values, distribution=False, automatic=False, devices=(), requirement=False, certificate=None, cdhashes=None)` |
 | Check the profiles a build would use, before there is a package (planning) | `signing check-profiles [--distribution] [--platform tvos]`, exits 1 on problems | `check_profiles(values, distribution=False, devices=(), platform=None)` |
 | Pick a keychain identity | `signing identity [--distribution \| --developer-id] [--profile UUID]` | `identity(profile=None, purpose='development', team='')` |
 | Check that a Mac can sign and notarize for Developer ID | `signing developer-id-status` | `developer_id_status(values)` |
@@ -858,10 +858,17 @@ keys the profile must also grant, such as `aps-environment`. A bundle that
 
 Verification checks:
 - The signature.
-- Each bundle's embedded profile: kind, team, app ID and expiry. It must also
-  be the profile the Manager resolved (`profile`, or `distribution_profile`
-  with `--distribution`), and the bundle must be signed with a certificate that
-  profile names.
+- Each bundle's embedded profile: kind, team, app ID and expiry, and it must
+  grant every declared capability, App Group, iCloud container and keychain
+  group. The bundle must be signed with a certificate that profile names.
+- The embedded profile must also be the one the Manager resolved (`profile`, or
+  `distribution_profile` with `--distribution`). The exception is `--automatic`
+  (`automatic=True`), for a build Xcode signed itself: `xcodebuild-args` for
+  development, or `export-options --automatic`. Xcode may make or refresh a
+  profile mid-build, so any profile that passes the other checks is accepted.
+  Each bundle row reports the embedded UUID (`profile`), the one resolved
+  before the build (`resolved`) and `profile_changed`. Keep the exact check for
+  `resign` and manual signing.
 - For development, the connected devices (`BUILD_MANAGER_IOS_DEVICES`).
 - The signed entitlements.
 

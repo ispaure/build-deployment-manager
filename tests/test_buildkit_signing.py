@@ -180,6 +180,32 @@ class SigningTests(unittest.TestCase):
         self.assertIn(f'{WIDGET}: The embedded profile lacks {GROUP}.',
                       signing.verify(output, self.values, distribution=True, run=self.tools)['problems'])
 
+    def test_an_automatic_build_may_embed_a_profile_xcode_made_mid_build(self):
+        signing.resign(self.app, None, self.values, home=self.home, run=self.tools)
+        # Xcode refreshed the app's development profile during the build: a new UUID, same grants.
+        fresh = profile('CCCC-APP', APP, flags=['com.apple.developer.kernel.increased-memory-limit'])
+        (self.app / 'embedded.mobileprovision').write_bytes(plistlib.dumps(fresh))
+        strict = signing.verify(self.app, self.values, run=self.tools)
+        self.assertIn(f"{APP}: It embeds profile CCCC-APP, not the Manager's AAAA-APP.", strict['problems'])
+        report = signing.verify(self.app, self.values, automatic=True, run=self.tools)
+        self.assertEqual(report['problems'], [])
+        app_row = report['bundles'][0]
+        self.assertEqual((app_row['profile'], app_row['resolved'], app_row['profile_changed']),
+                         ('CCCC-APP', 'AAAA-APP', True))
+        self.assertFalse(report['bundles'][1]['profile_changed'])
+        # Every other check still applies to the profile Xcode chose.
+        for bad, problem in ((profile('CCCC-APP', APP), 'The embedded profile lacks'),
+                             (profile('CCCC-APP', APP, team='TEAM000002',
+                                      flags=['com.apple.developer.kernel.increased-memory-limit']), 'not TEAM000001'),
+                             (dict(fresh, ProvisionedDevices=[]), 'does not cover'),
+                             (dict(fresh, ExpirationDate=datetime.datetime(2000, 1, 1)), 'expired'),
+                             (dict(fresh, DeveloperCertificates=[OTHER_CERT]), 'certificate')):
+            with self.subTest(problem=problem):
+                (self.app / 'embedded.mobileprovision').write_bytes(plistlib.dumps(bad))
+                found = signing.verify(self.app, self.values, automatic=True, devices=['00008130-001C30122612001C'],
+                                       run=self.tools)
+                self.assertTrue(any(problem in line for line in found['problems']), found['problems'])
+
     def test_profile_gaps_cover_keychain_groups_only_when_declared(self):
         row = dict(entitlements=[], app_groups=[], icloud_container='', keychain_groups=[])
         self.assertEqual(signing.profile_gaps({}, row, TEAM), [])

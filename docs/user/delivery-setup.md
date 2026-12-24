@@ -115,7 +115,17 @@ each comes from the **Project setting** or the **Manager general setting**.
 Select a project and choose **Reset project to general** to drop its own values.
 Its **Project settings → Builds & signing → Apple signing** rows show the same
 origin, and Reset there also returns to the general setting. Without the GUI,
-run `build-manager settings apple --team TEAM --style automatic`.
+run `build-manager settings apple --team TEAM --style automatic`. To make one
+project inherit again, run `build-manager settings apple --project PROJECT
+--reset-team` (and `--reset-profile` for its profile choice).
+
+Settings a project no longer declares, such as signing keys from before the
+Manager owned Apple signing, stay in its private settings file until retired.
+`build-manager settings retire-keys --project PROJECT` lists them. Add `--apply`
+to remove them, or `--key KEY` to remove one. Their values are kept in
+`retired-settings/<time>.json` beside the settings file. Declared keys and the
+Manager's own `apple.*`, `devices.*` and `config.*` keys are never retired: reset
+those in Project settings instead.
 
 For a manual signing reference under **Builds & signing → Apple signing**, use
 the App Store Connect provisioning profile for that target’s bundle ID and team.

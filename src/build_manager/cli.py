@@ -301,6 +301,16 @@ def parser_for_cli():
     team.add_argument('--team', help='The 10-character Apple team ID projects without their own inherit')
     team.add_argument('--clear-team', action='store_true', help='Stop providing a general team')
     apple.add_argument('--style', choices=['automatic'], help='The general profile style')
+    apple.add_argument('--project', help="With --team, set this project's own team; with --reset-team or "
+                       '--reset-profile, make it inherit the general setting again')
+    apple.add_argument('--reset-team', action='store_true', help="With --project: drop the project's own team")
+    apple.add_argument('--reset-profile', action='store_true',
+                       help="With --project: drop the project's own profile choice (back to Automatic or the general style)")
+    retire = general_sections.add_parser('retire-keys', help="List the keys in a project's private settings that "
+                                         'nothing declares any more; with --apply, remove them, keeping a receipt')
+    retire.add_argument('--project')
+    retire.add_argument('--key', action='append', default=[], help='Retire only this stale key; repeat for more')
+    retire.add_argument('--apply', action='store_true', help='Remove the listed (or named) stale keys')
     retry = sub.add_parser('retry-device', help='Prepare a separate retry of a failed device connection or uncertain install')
     retry.add_argument('run', type=Path)
     retry.add_argument('--step', required=True)
@@ -485,9 +495,14 @@ def execute(args, api):
                 raise ArgumentError('Storage deletion requires GROUP=NAME from the inventory.')
             selections.setdefault(group, []).append(name)
         return api.delete_storage(selections, project=args.project, confirmed=args.confirm)
+    if command == 'settings' and args.section == 'retire-keys':
+        return api.retire_settings(args.project, args.key, apply=args.apply)
     if command == 'settings':
+        if args.clear_team and args.project:
+            raise ArgumentError('Use --reset-team to make a project inherit the general team.')
         team = '' if args.clear_team else args.team
-        return api.apple_signing_settings(team=team, style=args.style)
+        resets = [name for name, on in (('team', args.reset_team), ('profile', args.reset_profile)) if on]
+        return api.apple_signing_settings(team=team, style=args.style, project=args.project, resets=resets)
     if command == 'history':
         return api.history(args.project, args.limit)
     if command == 'save-preset':

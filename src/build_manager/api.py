@@ -19,6 +19,10 @@ from .workflows import EXTERNAL, transitive_dependency_ids, approve, recover_pha
 API_VERSION = 1
 
 
+# Private settings the Manager owns itself, which no adapter row declares: Apple signing,
+# delivery recipients and the settings file's own row.
+MANAGER_SETTING_PREFIXES = ('apple.', 'devices.', 'config.')
+
 class ManagerAPI:
     """One facade over the registry and project adapters for scripts and the CLI.
 
@@ -132,19 +136,72 @@ class ManagerAPI:
         """List only adapter-declared generated outputs, including active/pinned holds."""
         return self._project(project).call('storage_inventory', timeout=600)
 
-    def apple_signing_settings(self, *, team=None, style=None):
+    def apple_signing_settings(self, *, team=None, style=None, project=None, resets=()):
         """The general Apple signing team and style, set when given, and what each project uses.
 
-        ``team=''`` clears the general team. Projects' own settings are never changed: each row
-        says whether its team is its own, inherited from the general setting, or missing.
+        Without ``project``: ``team=''`` clears the general team, and projects' own values are
+        never changed. With ``project``: ``team`` sets that project's own team, and ``resets``
+        (``team``, ``profile``) drop its own values so it inherits the general setting again.
+        Each row says whether a project's team is its own, inherited from the general setting,
+        or missing.
         """
         from . import apple_signing
-        values = (apple_signing.save_general(team=team, style=style) if team is not None or style is not None
-                  else apple_signing.general())
+        if project is not None:
+            if style is not None:
+                raise ValueError('A project chooses Automatic or a profile UUID in Project settings; '
+                                 '--style is the general setting.')
+            bridge = self._project(project)
+            if not apple_signing.spec(bridge.descriptor):
+                raise ValueError(bridge.row['name'] + ' declares no apple_signing.')
+            unknown = set(resets) - {'team', 'profile'}
+            if unknown:
+                raise ValueError('Reset team or profile, not ' + ', '.join(sorted(unknown)) + '.')
+            if team and 'team' in resets:
+                raise ValueError('Set the team or reset it, not both.')
+            apple_signing.save(bridge.descriptor, bridge.settings_profile_path(),
+                               {'apple.team': team} if team else {}, ['apple.' + name for name in resets])
+        elif resets:
+            raise ValueError('Resetting a team or profile needs --project.')
+        values = (apple_signing.save_general(team=team, style=style)
+                  if project is None and (team is not None or style is not None) else apple_signing.general())
         rows = [{key: value for key, value in row.items() if key != 'profile_path'}
                 for row in apple_signing.project_rows(self.registry, values)]
         return dict(general=dict(team=values.get('apple.team', ''), style=values.get('apple.profile', '')),
                     path=str(apple_signing.general_path()), projects=rows)
+
+    def retire_settings(self, project=None, keys=(), *, apply=False):
+        """Keys in a project's private settings file that nothing declares any more; retire them.
+
+        A key is stale when neither the adapter's settings nor the Manager's own sections
+        (``MANAGER_SETTING_PREFIXES``) declare it. Without ``apply`` this only lists them. With it,
+        the named ``keys`` (all stale ones when none are named) are removed, after their values are
+        written to a receipt beside the file (``retired-settings/<time>.json``), so nothing is lost.
+        A key that is declared or absent is refused.
+        """
+        import datetime
+        import json
+        from .profiles import save_json
+        bridge = self._project(project)
+        path = bridge.settings_profile_path()
+        data = json.loads(path.read_text()) if path.is_file() else {}
+        saved = data.get('values', {}) if isinstance(data.get('values'), dict) else {}
+        declared = set(bridge.load_settings())
+        stale = sorted(name for name in saved if name not in declared
+                       and not name.startswith(MANAGER_SETTING_PREFIXES))
+        chosen = list(dict.fromkeys(keys)) or stale
+        refused = [name for name in chosen if name not in stale]
+        if refused:
+            raise ValueError('Not stale, so not retired: ' + ', '.join(refused) + '. Only keys in the settings file '
+                             'that nothing declares can be retired; reset declared ones in Project settings.')
+        result = dict(project=bridge.row['name'], profile=str(path), stale=stale, retired=[], receipt='')
+        if apply and chosen:
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+            receipt = path.parent / 'retired-settings' / f'{stamp}.json'
+            save_json(receipt, dict(schema=1, profile=str(path), retired={name: saved[name] for name in chosen}))
+            save_json(path, dict(data, values={name: value for name, value in saved.items() if name not in chosen}))
+            result.update(retired=chosen, receipt=str(receipt),
+                          stale=[name for name in stale if name not in chosen])
+        return result
 
     def storage_retention(self, project=None, *, apply=False, confirmed=False):
         """Preview what command-storage retention removes now, or apply it with ``confirmed=True``.

@@ -658,12 +658,20 @@ def signed_entitlements(bundle, *, run=subprocess.run):
     return plistlib.loads(text[start:])
 
 
-def verify(package, signing, *, distribution=False, devices=(), now=None, requirement=False, certificate=None,
-           cdhashes=None, run=subprocess.run):
+def verify(package, signing, *, distribution=False, automatic=False, devices=(), now=None, requirement=False,
+           certificate=None, cdhashes=None, run=subprocess.run):
     """Check a signed app and every nested bundle against the Manager's signing values.
 
     Returns ``{bundles: [...], missing_targets: [...], problems: [...]}``; each bundle row names
-    its bundle ID, profile UUID and kind, team and the problems found in it. With ``requirement``
+    its bundle ID, the embedded profile's UUID (``profile``) and kind, team, the profile the
+    Manager resolved before the build (``resolved``) and the problems found in it.
+
+    Each embedded profile must be the one the Manager resolved, unless ``automatic``: Xcode signed
+    the build itself (``xcodebuild-args`` or ``export-options --automatic``) and may have made or
+    refreshed a profile mid-build. Then any profile passes that every other check passes: right
+    kind, team and app ID, unexpired, covering ``devices``, granting every declared capability and
+    naming the signing certificate; ``profile_changed`` marks one the Manager had not resolved.
+    With ``requirement``
     (or ``certificate`` or ``cdhashes``) the report also has ``code``: each bundle, framework and
     dylib with its identifier, designated requirement and CDHash, checked as `requirements` does.
     """
@@ -682,7 +690,8 @@ def verify(package, signing, *, distribution=False, devices=(), now=None, requir
             identifier = bundle_id(bundle)
             found.add(identifier)
             problems, row = [], rows.get(identifier)
-            facts = dict(path=str(bundle.relative_to(app.parent)), bundle_id=identifier, profile='', kind='', team='')
+            facts = dict(path=str(bundle.relative_to(app.parent)), bundle_id=identifier, profile='', kind='', team='',
+                         resolved='', profile_changed=False)
             if row is None:
                 problems.append('apple_signing does not declare this bundle.')
             embedded = bundle / 'embedded.mobileprovision'
@@ -694,9 +703,13 @@ def verify(package, signing, *, distribution=False, devices=(), now=None, requir
                 facts.update(profile=data.get('UUID', ''), kind=kind(data), team=(data.get('TeamIdentifier') or [''])[0])
                 if facts['kind'] != expected:
                     problems.append(f'Signed with a {facts["kind"]} profile, not {expected}.')
-                chosen = row and (row['distribution_profile'] if distribution else row['profile'])
+                chosen = (row and (row['distribution_profile'] if distribution else row['profile'])) or ''
+                facts['resolved'] = chosen
                 if chosen and facts['profile'].lower() != chosen.lower():
-                    problems.append(f'It embeds profile {facts["profile"]}, not the Manager\'s {chosen}.')
+                    if automatic:
+                        facts['profile_changed'] = True
+                    else:
+                        problems.append(f'It embeds profile {facts["profile"]}, not the Manager\'s {chosen}.')
                 named = [hashlib.sha1(bytes(certificate)).hexdigest().upper()
                          for certificate in data.get('DeveloperCertificates', [])]
                 if not named:
@@ -1054,6 +1067,9 @@ def main(argv=None):
     check = commands.add_parser('verify', help='check a signed app against the signing settings')
     check.add_argument('package', type=Path)
     check.add_argument('--distribution', action='store_true')
+    check.add_argument('--automatic', action='store_true',
+                       help='Xcode signed it (automatic signing): accept a profile it made mid-build that passes every '
+                            'other check, instead of only the one the Manager resolved')
     check.add_argument('--requirement', action='store_true', help='check designated requirements; report CDHashes')
     check.add_argument('--certificate', help='also require this signing certificate (SHA-1)')
     check.add_argument('--cdhash', action='append', default=[], metavar='PATH=HASH',
@@ -1093,7 +1109,8 @@ def main(argv=None):
         result = resign(args.package, args.output, signing, distribution=args.distribution, extra=extra,
                         devices=() if args.distribution else devices)
     elif args.command == 'verify':
-        result = verify(args.package, signing, distribution=args.distribution, devices=devices,
+        result = verify(args.package, signing, distribution=args.distribution, automatic=args.automatic,
+                        devices=devices,
                         requirement=args.requirement, certificate=args.certificate, cdhashes=_hashes(args.cdhash))
     elif args.command == 'check-profiles':
         result = check_profiles(signing, distribution=args.distribution, platform=args.platform,
