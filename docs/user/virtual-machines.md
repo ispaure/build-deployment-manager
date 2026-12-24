@@ -26,8 +26,21 @@ folder in the guest; the next preparation removes older idle ones and keeps
 the two newest. An expanding disk does not shrink by itself: shut the guest
 down and run Parallels' **Reclaim disk space** to give freed space back to this
 Mac. Keep the recorded media and private setup
-files if you need to recreate the guest later. **Shut down** requests a normal
-ACPI shutdown.
+files if you need to recreate the guest later.
+
+**Shut down** has the guest's own system shut it down cleanly, then waits up to
+5 minutes for Parallels to report it stopped. A Linux or Windows guest with guest
+commands allowed is told to power off from inside (`systemctl poweroff`,
+`shutdown /s /t 0`). The macOS build machine is shut down over the Manager's SSH
+connection. Only a guest the Manager can't reach that way gets Parallels' ACPI
+request. That request is the fallback because it isn't reliable for these guests:
+a Linux desktop session keeps the power-button press for itself, and Parallels
+then powers the guest off by force after 120 seconds. A macOS guest at its login
+window only wakes its display. A guest that hasn't stopped after 5 minutes is
+reported and left running. The Manager never forces a guest off or discards its
+saved state. The same shutdown from a terminal, from the Manager checkout:
+`python -m build_manager.vm linux stop --checkout .` (or `windows`), and
+`python -m build_manager.mac_guest --checkout . stop`.
 
 ## Enable guest commands when needed
 

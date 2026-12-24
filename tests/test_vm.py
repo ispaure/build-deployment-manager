@@ -382,3 +382,71 @@ class WindowsSignInTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CleanStopTests(unittest.TestCase):
+    """A stop asks the guest OS to shut down, waits for it, and never forces the guest off."""
+
+    def setUp(self):
+        self.folder = TemporaryDirectory(); self.addCleanup(self.folder.cleanup)
+        self.client = Mock(executable='prlctl')
+        self.client.command.side_effect = lambda uuid, argv: ['prlctl', 'exec', uuid, *argv]
+        self.record = dict(uuid='00000000-0000-0000-0000-000000000002', guest_command_control='explicitly-approved')
+        self.states = []
+        self.client.inventory.side_effect = lambda: [dict(uuid=self.record['uuid'], name='g',
+            status=self.states.pop(0) if len(self.states) > 1 else self.states[0])]
+        self.now = [0.0]
+
+    def stop(self, cls=LinuxVM, **run):
+        vm = cls(self.folder.name, self.client)
+        vm.root.mkdir(exist_ok=True)
+        with patch('build_manager.vm.subprocess.run') as process, patch.object(vm, 'run', **run) as prlctl:
+            try:
+                vm.shut_down(self.record, clock=lambda: self.now[0],
+                             sleep=lambda seconds: self.now.__setitem__(0, self.now[0] + seconds))
+                outcome = None
+            except RuntimeError as error:
+                outcome = error
+        return outcome, process, prlctl
+
+    def test_linux_and_windows_power_off_from_inside_and_the_stop_waits_for_it(self):
+        for cls, command in ((LinuxVM, ['systemctl', 'poweroff']), (WindowsVM, ['shutdown.exe', '/s', '/t', '0'])):
+            with self.subTest(guest=cls.kind):
+                self.states, self.now = ['running', 'running', 'stopping', 'stopped'], [0.0]
+                outcome, process, prlctl = self.stop(cls)
+                self.assertIsNone(outcome)
+                self.assertEqual(process.call_args.args[0], ['prlctl', 'exec', self.record['uuid'], *command])
+                prlctl.assert_not_called()  # no ACPI request, so Parallels never forces it off
+                self.assertGreater(self.now[0], 0)  # it waited for the guest to stop
+
+    def test_a_guest_that_does_not_stop_is_reported_and_never_forced(self):
+        self.states = ['running']
+        outcome, _, prlctl = self.stop()
+        self.assertRegex(str(outcome), 'still running 5 minutes after its own OS asked it to shut down. Nothing was forced')
+        self.assertFalse(any(call.args[:1] == ('stop',) and '--kill' in call.args for call in prlctl.call_args_list))
+
+    def test_without_guest_commands_acpi_is_the_fallback_and_a_timeout_still_waits(self):
+        self.record.pop('guest_command_control')
+        self.states = ['running', 'stopped']
+        outcome, process, prlctl = self.stop(side_effect=subprocess.TimeoutExpired('prlctl', 300))
+        self.assertIsNone(outcome)
+        process.assert_not_called()
+        self.assertEqual(prlctl.call_args.args, ('stop', self.record['uuid'], '--acpi'))
+        self.assertEqual(prlctl.call_args.kwargs['timeout'], LinuxVM.STOP_WAIT)  # longer than Parallels' 120 s
+
+    def test_the_macos_guest_shuts_down_over_ssh_and_falls_back_to_acpi(self):
+        from build_manager import mac_guest
+        vm = mac_guest.MacOSVM(self.folder.name, self.client)
+        data = dict(user='builder', host='10.0.0.2', checkout=vm.checkout)
+        with patch.object(mac_guest, 'connection', return_value=data), \
+                patch.object(mac_guest, 'ssh', return_value=Mock(returncode=0, stderr='')) as ssh:
+            self.assertTrue(vm.request_os_shutdown(self.record))
+        self.assertEqual(ssh.call_args.args[1], 'sudo -n /sbin/shutdown -h now')
+        with patch.object(mac_guest, 'connection', return_value=data), \
+                patch.object(mac_guest, 'ssh', return_value=Mock(returncode=255, stderr='Connection to 10.0.0.2 closed by remote host.')):
+            self.assertTrue(vm.request_os_shutdown(self.record))  # the shutdown cut the connection
+        with patch.object(mac_guest, 'connection', side_effect=RuntimeError('no address')):
+            self.assertFalse(vm.request_os_shutdown(self.record))
+        with patch.object(mac_guest, 'connection', return_value=data), \
+                patch.object(mac_guest, 'ssh', return_value=Mock(returncode=1, stderr='sudo: a password is required')):
+            self.assertFalse(vm.request_os_shutdown(self.record))

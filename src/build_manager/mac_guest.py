@@ -196,6 +196,20 @@ class MacOSVM(VM):
     def probe(self, uid):
         return guest_facts(connection(self.checkout))
 
+    def request_os_shutdown(self, record):
+        """Shut macOS down over the Manager's SSH connection (its builder account has passwordless sudo).
+
+        Parallels' stop request reaches the guest as a power-button press, which at the login
+        window only wakes the display, so it is the fallback when SSH cannot reach the guest.
+        """
+        try:
+            data = connection(self.checkout)
+            result = ssh(data, 'sudo -n /sbin/shutdown -h now', check=False, timeout=60, quiet=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return False
+        # 255 is ssh's own error; a connection the shutdown cut short still delivered it.
+        return result.returncode == 0 or (result.returncode == 255 and 'closed' in (result.stderr or '').lower())
+
 
 def guest(checkout=None):
     return MacOSVM(checkout)

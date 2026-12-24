@@ -288,12 +288,59 @@ class VM:
             if action == 'start':
                 record['ever_started'] = True
                 save_json(self.ownership_receipt_path, record)
-            # ACPI shutdown remains usable before guest tools are installed.
             if action == 'stop':
-                self.run(action, record['uuid'], '--acpi')
+                self.shut_down(record)
             else:
                 self.start_owned(record, row)
         return self.status()
+
+    # The guest's own OS shuts it down; Parallels' ACPI request is the fallback. prlctl's
+    # ACPI stop gives up after 120 s and then powers a Linux guest off by force, and a
+    # macOS guest at its login window only wakes its display for it, so neither is relied on.
+    SHUTDOWN = ()  # the guest command that powers the OS off, run through prlctl exec
+    STOP_WAIT = 300  # seconds a shutdown may take before the stop reports it still running
+    STOP_POLL = 5
+
+    def request_os_shutdown(self, record):
+        """Ask the guest OS to power off from inside; True when the request was delivered."""
+        if not self.SHUTDOWN or record.get('guest_command_control') != 'explicitly-approved':
+            return False
+        try:
+            # The command often ends with the connection as the guest goes down: its exit says nothing.
+            subprocess.run(self.client.command(record['uuid'], list(self.SHUTDOWN)), capture_output=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            pass
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def shut_down(self, record, *, clock=time.monotonic, sleep=time.sleep):
+        """Shut the guest down cleanly and wait until Parallels reports it stopped; never force it."""
+        how = 'its own OS'
+        if not self.request_os_shutdown(record):
+            how = 'an ACPI request'
+            # ACPI shutdown remains usable before guest tools are installed.
+            try:
+                self.run('stop', record['uuid'], '--acpi', timeout=self.STOP_WAIT)
+            except subprocess.TimeoutExpired:
+                pass
+            except RuntimeError as error:
+                if self.power_state(record) != 'stopped':
+                    raise RuntimeError(f'{self.name} did not shut down after {how}: {error}') from error
+        deadline = clock() + self.STOP_WAIT
+        while (state := self.power_state(record)) != 'stopped':
+            if clock() >= deadline:
+                raise RuntimeError(f'{self.name} is still {state} {self.STOP_WAIT // 60} minutes after {how} asked '
+                                   'it to shut down. Nothing was forced. Open its console to see what holds it, '
+                                   'then shut it down from inside the guest.')
+            sleep(self.STOP_POLL)
+
+    def power_state(self, record):
+        """The owned guest's Parallels power state, or 'missing'."""
+        row = next((item for item in self.client.inventory()
+                    if item['uuid'].strip('{}') == record['uuid'].strip('{}')), None)
+        return row['status'] if row else 'missing'
 
     def start_owned(self, record, row):
         """Start or resume the owned guest, asking again when Parallels cancels the request.
@@ -402,6 +449,8 @@ class VM:
 class LinuxVM(VM):
     """This checkout's dedicated Fedora ARM64 test guest, owned through its VM folder receipt."""
     kind, distribution = 'Linux', 'fedora-core'
+    # Its desktop session takes the power-button request for itself, so ACPI alone never ends.
+    SHUTDOWN = ('systemctl', 'poweroff')
 
     def initialize(self, media, sha256):
         """Attach a checksum-verified installer ISO to the stopped owned guest, as the base does."""
@@ -458,6 +507,7 @@ class LinuxVM(VM):
 class WindowsVM(VM):
     """This checkout's dedicated Windows 11 ARM64 test guest, owned through its VM receipt."""
     kind, distribution, memory = 'Windows', 'win-11', 6144
+    SHUTDOWN = ('shutdown.exe', '/s', '/t', '0')
 
     def ensure_test_session(self, selector):
         """Get an interactive session on this checkout's unattended Windows guest."""
