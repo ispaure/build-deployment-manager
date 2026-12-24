@@ -646,7 +646,7 @@ assert published.exists()
     def test_sigterm_cancels_owned_child_and_retains_outcome(self):
         plan, path = self.plan(self.phase('wait', 'import time; print("ready", flush=True); time.sleep(30)'))
         output = self.root / 'cancel'
-        process = subprocess.Popen([sys.executable, '-m', 'build_manager.cli', 'run', str(path),
+        process = subprocess.Popen([sys.executable, '-m', 'build_manager.cli', '--registry', str(self.registry), 'run', str(path),
             '--output', str(output), '--events'], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             # Readiness comes from the owned child, not a scheduling delay.
