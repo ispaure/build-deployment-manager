@@ -304,10 +304,32 @@ def limits(directory=None, **sampling):
         settings = machine_settings(directory)
         if work_class not in settings['admission']['heavy']:
             return None
-        base = settings['capacities'][work_class]
-        mode = host_state(directory, **sampling)['mode']
-        return 1 if mode == 'busy' else base + settings['admission']['quiet_extra'] if mode == 'quiet' else base
+        return allowed_in(settings, work_class, host_state(directory, **sampling)['mode'])
     return allowed
+
+
+def allowed_in(settings, work_class, mode):
+    """How many slots of ``work_class`` admission allows while the host is in ``mode``."""
+    base = settings['capacities'][work_class]
+    if work_class not in settings['admission']['heavy']:
+        return base
+    return 1 if mode == 'busy' else base + settings['admission']['quiet_extra'] if mode == 'quiet' else base
+
+
+def queue_snapshot(directory=None):
+    """A lock-free read of the host-wide line, for display: every waiting ticket with its place,
+    the host's last sampled mode, and each class's capacity and the slots that mode allows.
+    It never samples the host, takes a lock or changes the line."""
+    from . import work_queue
+    from .profiles import load_profile
+    settings = machine_settings(directory)
+    try:
+        mode = str((load_profile(HostResourceSlots(directory).directory / STATE) or {}).get('mode') or '')
+    except ValueError:
+        mode = ''
+    return dict(mode=mode, capacities=dict(settings['capacities']),
+                allowed={name: allowed_in(settings, name, mode) for name in CLASSES},
+                tickets=work_queue.waiting(directory))
 
 
 JOBS_ENVIRONMENT = 'BUILD_MANAGER_JOBS'
@@ -478,7 +500,8 @@ def overview(directory=None, *, devices=True):
                                 running=running))
     waiting = work_queue.waiting(directory)
     for row in classes:
-        row['waiting'] = [dict(project=ticket['project'], priority=ticket['priority'],
+        row['waiting'] = [dict(project=ticket['project'], priority=ticket['priority'], step=ticket['step'],
+                               position=ticket['position'], reason=ticket['reason'],
                                waited_seconds=ticket['waited_seconds']) for ticket in waiting
                           if ticket['class'] == row['name']]
     result = dict(host=state, classes=classes)

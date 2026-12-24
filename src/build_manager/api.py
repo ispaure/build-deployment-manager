@@ -437,7 +437,30 @@ def read_status(output, *, full=False):
     maintenance = read_storage_maintenance(output)
     if maintenance is not None:
         report = dict(report, storage_maintenance=maintenance)
-    return report if full else summarize_run_report(report, output)
+    summary = report if full else summarize_run_report(report, output)
+    if report.get('status') in {'running', 'queued', 'failed'}:
+        summary = dict(summary, activity=run_activity(report, output))
+    return summary
+
+
+def run_activity(report, output):
+    """What the Home list shows for this run: {text, detail, waiting}. waiting lists the run's
+    places in the host-wide line, {class, step, position, reason, waited_seconds}."""
+    from .history import progress
+    from .run_activity import describe
+    row = dict(status=report['status'], started_at=str(report.get('started_at', '')), **progress(report, output))
+    queue = {}
+    if report['status'] != 'failed':
+        try:
+            from .scheduler import queue_snapshot
+            queue = queue_snapshot()
+        except (OSError, ValueError):
+            pass
+    text, detail = describe(row, queue)
+    ids = {step['id'] for step in row.get('steps', ())}
+    waiting = [{key: ticket.get(key) for key in ('class', 'step', 'position', 'reason', 'waited_seconds')}
+               for ticket in queue.get('tickets', ()) if ticket.get('project') == row['project'] and ticket.get('step') in ids]
+    return dict(text=text, detail=detail, waiting=waiting)
 
 
 def maintenance_hint(descriptor):

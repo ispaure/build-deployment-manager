@@ -82,10 +82,38 @@ def _summary_row(path, signature):
                seconds=report.get('seconds'), retired=bool(report.get('retirement')),
                holds=len(report.get('holds', [])),
                preset=report['preset'] if isinstance(report.get('preset'), str) else '')
+    row.update(progress(report, path.parent))
     if len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_LIMIT:
         _SUMMARY_CACHE.clear()
     _SUMMARY_CACHE[path] = (signature, dict(row))
     return row
+
+
+def progress(report, directory):
+    """What Home shows of a run beyond its status: the project, the steps running now with
+    their labels and start times, and for a failed run the step and a short reason."""
+    facts = dict(project=str(report.get('project', '')))
+    phases = [row for row in report.get('phases', []) if isinstance(row, dict)]
+    if report['status'] in {'running', 'queued'}:
+        labels = {}
+        try:
+            plan = json.loads((Path(directory) / 'plan.json').read_text(encoding='utf-8'))
+            labels = {phase['id']: str(phase.get('label') or '') for phase in plan.get('phases', [])
+                      if isinstance(phase, dict) and isinstance(phase.get('id'), str)}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        facts['steps'] = [dict(id=row['id'], label=labels.get(row['id'], ''), status=row['status'],
+                               started_at=str(row.get('started_at') or ''))
+                          for row in phases if row['status'] in {'running', 'retrying'}]
+    elif report['status'] == 'failed':
+        failed = next((row for row in phases if row['status'] in {'failed', 'timeout', 'error'}), None)
+        failed = failed or {}
+        # error is a message, so its first line; summary is the log's tail, so its last.
+        lines = [line.strip() for line in str(failed.get('error') or report.get('error') or '').splitlines() if line.strip()]
+        tail = [line.strip() for line in str(failed.get('summary') or '').splitlines() if line.strip()]
+        facts.update(failed_step=str(failed.get('id', '')),
+                     error=(lines[0] if lines else tail[-1] if tail else '')[:300])
+    return facts
 
 
 def recent_runs(directory, limit=100, cancelled=lambda: False, *, extra_directories=(), plan_required=()):

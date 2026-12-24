@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderVi
                                QVBoxLayout, QWidget)
 
 from .history_ui import RunHistoryView
+from .run_activity import compact, describe
 from .ui_components import HeadingLabel, style_button
 
 OUTCOMES = {'passed': 'Completed', 'awaiting_review': 'Needs approval', 'unknown': 'Unknown outcome',
@@ -181,6 +182,11 @@ class ReadProjects(QRunnable):
         from .bridge import ProjectBridge
         from .history import recent_runs
         from .test_storage import run_listing
+        try:
+            from .scheduler import queue_snapshot
+            self.results.put((None, queue_snapshot(), '', []))  # the host line, for what runs wait on
+        except Exception:  # a queue that can't be read only loses the waiting detail
+            self.results.put((None, {}, '', []))
         for key in self.keys:
             if self.cancelled.is_set():
                 return
@@ -224,6 +230,7 @@ class HomeView(QWidget):
         self.builds = {}    # key -> [(app_launch.Launchable, history row)], newest of each kind
         self.errors = {}
         self.running = {}
+        self.queue = {}     # scheduler.queue_snapshot(), read with each history pass
         self.job = None
         self.results = Queue()
         self.timer = QTimer(self)
@@ -498,6 +505,9 @@ class HomeView(QWidget):
                 key, rows, error, builds = self.results.get_nowait()
             except Empty:
                 break
+            if key is None:
+                self.queue, changed = rows, True
+                continue
             self.history[key], changed = rows, True
             self.builds[key] = builds
             if error:
@@ -538,13 +548,21 @@ class HomeView(QWidget):
                 success.get('operation', '') if success else '') if part) or 'No completed run yet')
             state = last_run_state(rows, bool(busy), unavailable)
             text = last_run_text(state, rows)
+            # What the newest run waits for or runs now, or why it failed, from its record and the host line.
+            activity, detail = describe(rows[0], self.queue) if rows and not unavailable else ('', '')
+            if activity and (state == rows[0].get('status') or state == 'running'
+                             and rows[0].get('status') in {'running', 'queued'}):
+                text = compact(activity)
+            else:
+                detail = ''
             if len(busy) > 1:
                 text += f' ({len(busy)})'
             item.setText(RESULT_COLUMN, text)
             item.setData(RESULT_COLUMN, SORT_ROLE, RESULT_ORDER.get(state, 1))
             item.setToolTip(RESULT_COLUMN, ('This checkout could not be read: ' + self.errors[key]) if unavailable else
-                            ' · '.join(part for part in (rows[0].get('operation', ''), ago(rows[0].get('started_at', '')))
-                                       if part) if rows else '')
+                            '\n'.join(part for part in (' · '.join(part for part in (
+                                rows[0].get('operation', ''), ago(rows[0].get('started_at', ''))) if part), detail)
+                                if part) if rows else '')
             colour = DOT_COLOURS.get(state, DOT_COLOURS[None])
             if colour not in self.dots:
                 self.dots[colour] = dot(colour)

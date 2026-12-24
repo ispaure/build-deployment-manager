@@ -1,0 +1,113 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""What a run is doing now, in a few words for the project list and a fuller line for its tooltip.
+
+Headless: it reads a history row (history.progress) and a queue snapshot
+(scheduler.queue_snapshot), and never touches the run or the line.
+"""
+from datetime import datetime, timezone
+
+
+def minutes(seconds):
+    """'<1 min', '6 min' or '1 h 5 min'."""
+    seconds = max(0, int(seconds or 0))
+    if seconds < 60:
+        return '<1 min'
+    hours, rest = divmod(seconds // 60, 60)
+    return f'{hours} h {rest} min' if hours else f'{rest} min'
+
+
+def ordinal(number):
+    suffix = 'th' if 10 <= number % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(number % 10, 'th')
+    return f'{number}{suffix}'
+
+
+def since(started, now):
+    try:
+        moment = datetime.fromisoformat(started)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return max(0.0, (now - moment).total_seconds())
+
+
+LIMIT = 56  # characters in the project list; the tooltip has the rest
+
+
+def compact(text):
+    return text if len(text) <= LIMIT else text[:LIMIT - 1].rstrip() + '…'
+
+
+def describe(row, queue=None, now=None):
+    """(text, detail) for a run row: what it waits for or runs now, or why it failed.
+
+    Returns ('', '') when the row's status says enough by itself.
+    """
+    now = now or datetime.now(timezone.utc)
+    status = row.get('status')
+    if status == 'failed':
+        reason = row.get('error') or ''
+        step = row.get('failed_step') or ''
+        short = reason if len(reason) <= 60 else reason[:57].rstrip() + '…'
+        return (('Failed · ' + short) if short else 'Failed',
+                ' · '.join(part for part in (step and 'Step ' + step, reason) if part))
+    if status not in {'running', 'queued'}:
+        return '', ''
+    steps = row.get('steps') or []
+    queue = queue or {}
+    ids = {step['id'] for step in steps}
+    tickets = [ticket for ticket in queue.get('tickets', ())
+               if ticket.get('project') == row.get('project') and ticket.get('step') in ids]
+    waiting = {ticket['step'] for ticket in tickets}
+    active = sorted((step for step in steps if step['id'] not in waiting),
+                    key=lambda step: since(step.get('started_at'), now) or 0, reverse=True)
+    lines = []
+    for ticket in tickets:
+        lines.append(wait_line(ticket, queue))
+    for step in active:
+        seconds = since(step.get('started_at'), now)
+        lines.append(' · '.join(part for part in (step.get('label') or step['id'], step['id'] if step.get('label') else '',
+                                                   minutes(seconds) if seconds is not None else '') if part))
+    if active:
+        step = active[0]
+        seconds = since(step.get('started_at'), now)
+        text = (step.get('label') or step['id']) + (f' +{len(active) - 1}' if len(active) > 1 else '')
+        text += f' · {minutes(seconds)}' if seconds is not None else ''
+        if tickets:
+            text += f' · {len(tickets)} waiting'
+    elif tickets:
+        ticket = min(tickets, key=lambda ticket: (ticket.get('position') or 1 << 30, -ticket['waited_seconds']))
+        text = wait_text(ticket, queue)
+    else:
+        # Admitted but not yet in a step: the run waits for its own locks, or moves between steps.
+        elapsed = since(row.get('started_at'), now)
+        text = ('Starting' if status == 'queued' else 'Between steps') + (
+            f' · {minutes(elapsed)} in' if elapsed is not None else '')
+    return text, '\n'.join(lines)
+
+
+def held_back(ticket, queue):
+    """Why fewer slots are allowed than the class has, or ''."""
+    work_class = ticket.get('class')
+    allowed, capacity = queue.get('allowed', {}).get(work_class), queue.get('capacities', {}).get(work_class)
+    if queue.get('mode') == 'busy' and allowed is not None and capacity and allowed < capacity:
+        return f'{allowed} of {capacity} allowed now because the Mac is busy'
+    return ''
+
+
+def wait_text(ticket, queue):
+    place = ticket.get('position')
+    parts = [f"Waiting for {ticket.get('class')}",
+             'next' if place == 1 else f'{ordinal(place)} in line' if place else 'project limit']
+    if held_back(ticket, queue):
+        parts.append('Mac busy')
+    parts.append(minutes(ticket.get('waited_seconds')))
+    return ' · '.join(parts)
+
+
+def wait_line(ticket, queue):
+    """The tooltip line: the step, its place and every reason it waits."""
+    extra = [reason for reason in (ticket.get('reason'), held_back(ticket, queue)) if reason]
+    return f"{ticket.get('step')}: {wait_text(ticket, queue)}" + (' (' + '; '.join(extra) + ')' if extra else '')

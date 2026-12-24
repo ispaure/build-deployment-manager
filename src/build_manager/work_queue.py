@@ -182,19 +182,42 @@ class Ticket:
 
 def waiting(directory=None):
     """Every live ticket, longest-waiting first per class: [{class, project, priority, waited_seconds,
-    reason, step}]; reason says what holds it back now."""
+    reason, step, position}]. reason says what holds it back now; position is its place in line as
+    admission ranks it (1 goes next), or None while only its project's own limit holds it back."""
     from .resources import HostResourceSlots
-    from .scheduler import CLASSES, resource
+    from .scheduler import CLASSES, machine_settings, resource
     folder = HostResourceSlots(directory).directory
+    try:
+        rules = machine_settings(directory)['queue']
+    except (OSError, ValueError):
+        rules = None
     rows = []
     now = time.time()
+
+    def read(path):
+        try:
+            return load_profile(path) or {}
+        except ValueError:
+            return {}
     for work_class in CLASSES:
-        line = folder / 'queue' / hashlib.sha256(resource(work_class).encode()).hexdigest()[:24]
-        for path in sorted(line.glob('*.json')) if line.is_dir() else ():
-            ticket = load_profile(path) or {}
-            if ticket.get('pid') and alive(ticket['pid']):
-                rows.append({'class': work_class, 'project': ticket.get('project'),
-                             'priority': ticket.get('priority'), 'pid': ticket['pid'],
-                             'waited_seconds': round(now - ticket.get('filed', now)),
-                             'reason': ticket.get('reason') or '', 'step': ticket.get('label') or ''})
-    return sorted(rows, key=lambda row: (row['class'], -row['waited_seconds']))
+        name = resource(work_class)
+        key = hashlib.sha256(name.encode()).hexdigest()
+        line = folder / 'queue' / key[:24]
+        live = [dict(ticket, id=path.stem) for path in (sorted(line.glob('*.json')) if line.is_dir() else ())
+                for ticket in (read(path),) if ticket.get('pid') and alive(ticket['pid'])]
+        held = {}
+        for holder in folder.glob(f'{key}.*.holder.json'):
+            record = read(holder)
+            if record.get('pid') and alive(record['pid']):
+                held[record.get('project')] = held.get(record.get('project'), 0) + 1
+        ranker = Ticket(folder, rules=rules, clock=lambda: now)
+        ranked = sorted((ticket for ticket in live if not ticket.get('held_back') and 'filed' in ticket),
+                        key=lambda ticket: ranker.rank(ticket, held))
+        place = {ticket['id']: index + 1 for index, ticket in enumerate(ranked)}
+        for ticket in live:
+            rows.append({'class': work_class, 'project': ticket.get('project'),
+                         'priority': ticket.get('priority'), 'pid': ticket['pid'],
+                         'waited_seconds': round(now - ticket.get('filed', now)),
+                         'reason': ticket.get('reason') or '', 'step': ticket.get('label') or '',
+                         'position': place.get(ticket['id'])})
+    return sorted(rows, key=lambda row: (row['class'], row['position'] or 1 << 30, -row['waited_seconds']))

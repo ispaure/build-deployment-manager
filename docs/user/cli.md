@@ -82,7 +82,12 @@ build-manager history --project REGISTRATION_ID --limit 20   # 1 to 100 runs
 
 Read `status` and its `failed_tests` sample first. For complete structured
 evidence, use `status --full`. `status --project PROJECT` reads that project's
-latest run instead of a run folder. Logs default to 40 lines and 16 KiB, with limits
+latest run instead of a run folder. For a run that's working or failed, `activity`
+says what the Projects list shows. `text` is the short line (its step and time,
+its class and place in line, or `Failed ·` and a reason), and `detail` has every
+step and reason. `waiting` lists the run's places in the host-wide line:
+`class`, `step`, `position` (1 goes next; `null` while only the project's own
+limit holds it back), `reason` and `waited_seconds`. Logs default to 40 lines and 16 KiB, with limits
 of 1,000 lines and 64 KiB. If the step retried after infrastructure recovery,
 the default log is the final attempt. Use `--recovery-log first`, `diagnose`,
 `repair`, `readiness` or `second` for a captured earlier attempt or check.
@@ -246,7 +251,8 @@ build-manager queue
 This shows the host's load state (`quiet`, `normal` or `busy`) and, for each
 work class, its capacity, how many jobs it admits now, which projects hold its
 slots and who's waiting. Each waiting job shows its project, step (or slot
-command), priority, how long it has waited and why: `2 running, 2 allowed now`
+command), priority, its `position` in line as admission ranks it (1 goes next;
+`null` while only its project's limit holds it back), how long it has waited and why: `2 running, 2 allowed now`
 when the class is full, fewer allowed than its capacity while the host is busy,
 `2 ahead in line`, or `MyProject allows 1 at once` for a project's own limit. A job is in line from its first wait, so its age counts
 for aging from then, and a job only its project's limit holds back never keeps

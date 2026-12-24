@@ -10,7 +10,16 @@ settings…** and **?**) it has two tabs: **Projects** and [**Devices**](#device
 The **Projects** tab's left list shows every registered project in
 three columns: **Project**, **Last success** (how long ago its newest completed
 run started; **Never** before the first) and **Last run** (whether its newest run
-completed, or **Running** while one of its runs is working). The dot beside the
+completed, or what it's doing while it works). A working run shows its step and
+how long it has run, such as `Build · 3 min` or `Install on iPhone Duo · 1 min`.
+A run waiting for a shared slot shows its class and place in the host-wide line,
+such as `Waiting for compile · 4th in line · 6 min` (`next` when it goes next,
+`project limit` when only the project's own limit holds it back). `Mac busy` means
+the host's load allows fewer slots than the class has. A failed run shows a short
+reason, such as `Failed · The signed app does not check out…`. Hover over it for
+every step, each wait's reason and the whole failure message. Runs started from
+the command line or another Manager window show the same, from the run's own
+record and the host's line, every 10 seconds while a run works. The dot beside the
 last run is blue while running, green after a completed run, amber when a run
 needs approval or was cancelled, red after a failure and grey before the first
 run. The list sorts by **Last success**, newest first; click a heading to sort

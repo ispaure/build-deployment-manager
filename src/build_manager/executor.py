@@ -549,7 +549,8 @@ class Executor:
                                 rows[phase.id] = row
                                 self.event(dict(type='phase', **row))
                             else:
-                                rows[phase.id]=dict(id=phase.id,required=phase.required,status='running',effect=effect,operation_id=str(uuid4()))
+                                rows[phase.id]=dict(id=phase.id,required=phase.required,status='running',effect=effect,operation_id=str(uuid4()),
+                                                   started_at=timestamp())
                             report['phases']=[rows[p.id] for p in plan.phases if p.id in rows]
                             # Persist the outcome or, for a started phase, its intent before
                             # any child or remote request can start. One save per admission:
