@@ -90,6 +90,31 @@ class VMReaperTests(unittest.TestCase):
         backend = [(7, 'python', f'python -m project_build.vm_backend --vm {UUID} --snapshot /tmp/s')]
         self.assertRegex(vm_reaper.host_users(dict(uuid=UUID), 'linux', backend), '^python is using it')
 
+    def test_the_guests_own_parallels_process_is_not_a_use(self):
+        app = '/Applications/Parallels Desktop.app/Contents/MacOS/'
+        own = [(9, 'prl_vm_app', f'{app}/Parallels VM.app/Contents/MacOS/prl_vm_app --vm-name Build Deployment Manager '
+                                 f'(Linux) --uuid {{{UUID}}} --dir-uuid {{c6ea501b-d33e-4f42-83e5-e0da4d9b8ccc}}'),
+               (9, 'prl_macvm_app', f'{app}Parallels Mac VM.app/Contents/MacOS/prl_macvm_app --openvm /x/VM/Build '
+                                    f'Deployment Manager (macOS 14).macvm --uuid {{{UUID}}}'),
+               # The same lines as an older ps parser named them, cut at the first space.
+               (9, 'Parallels', f'{app}/Parallels VM.app/Contents/MacOS/prl_vm_app --uuid {{{UUID}}}')]
+        self.assertEqual(vm_reaper.host_users(dict(uuid=UUID), 'linux', own), '')
+        self.assertEqual(self.reap(1000, own)['kept'][0]['reason'], 'idle 0 of 30 min')
+        self.assertEqual(len(self.reap(1000 + 31 * 60, own)['shutdown']), 1)
+        stop = [(9, 'prlctl', f'{app}prlctl stop {UUID}')]
+        self.assertEqual(vm_reaper.host_users(dict(uuid=UUID), 'linux', stop), '')
+        work = [(9, 'prlctl', f'{app}prlctl exec {UUID} python3 /var/tmp/x/.manager-guest.py')]
+        self.assertRegex(vm_reaper.host_users(dict(uuid=UUID), 'linux', work), '^prlctl is using it')
+
+    def test_ps_lines_name_programs_kept_in_folders_with_spaces(self):
+        from build_manager.idle_reaper import program
+        files = {'/Applications/Parallels Desktop.app/Contents/MacOS/prlctl', '/usr/bin/ssh'}
+        self.assertEqual(program('/Applications/Parallels Desktop.app/Contents/MacOS/prlctl exec 1 ls',
+                                 files.__contains__), 'prlctl')
+        self.assertEqual(program('/usr/bin/ssh -o A=b host', files.__contains__), 'ssh')
+        self.assertEqual(program('python3 -m tool --vm 1', files.__contains__), 'python3')
+        self.assertEqual(program('/gone/Some App/tool run', files.__contains__), 'Some')
+
     def test_a_guest_started_by_hand_stays_until_the_manager_uses_it(self):
         vm_reaper.started_by_hand('linux', directory=self.directory, now=lambda: 2000.0)
         self.reap(2000)

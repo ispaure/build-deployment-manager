@@ -82,8 +82,23 @@ def processes(run=subprocess.run):
     for line in found.stdout.splitlines():
         parts = line.strip().split(None, 1)
         if len(parts) == 2:
-            rows.append((_seconds(parts[0]), Path(parts[1].split()[0]).name, parts[1]))
+            rows.append((_seconds(parts[0]), program(parts[1]), parts[1]))
     return rows
+
+
+def program(command, exists=os.path.isfile):
+    """The name of the program a ps command line runs, even from a folder with spaces in its name.
+
+    ps prints the path and arguments joined by spaces, so for a path such as
+    ``/Applications/Some App.app/Contents/MacOS/tool exec ...`` the program is the shortest
+    prefix that names a file; a command that is not such a path falls back to its first word.
+    """
+    words = command.split(' ')
+    if command.startswith('/') and not exists(words[0]):
+        for end in range(2, min(len(words), 16) + 1):
+            if exists(' '.join(words[:end])):
+                return Path(' '.join(words[:end])).name
+    return Path(command.split()[0]).name if command.split() else ''
 
 
 def _seconds(etime):

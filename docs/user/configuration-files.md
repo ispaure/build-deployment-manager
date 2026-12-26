@@ -169,7 +169,8 @@ No other guest is touched. A VM is in use while:
   command;
 - a host process works with it: any process naming its UUID, such as `prlctl`
   or a project's own VM backend, or `ssh`, `rsync` or `scp` to the build
-  machine;
+  machine. The VM's own Parallels process names its UUID too, for as long as the
+  VM runs, so it doesn't count, and neither does a `prlctl stop`;
 - it's being set up, started or stopped.
 
 A VM nothing uses is shut down once it has been idle for `vm_minutes` (30). Idle

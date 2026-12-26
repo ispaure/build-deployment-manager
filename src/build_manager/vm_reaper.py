@@ -10,8 +10,10 @@ A running guest is in use while:
 
 * Manager code that drives it holds a use marker (``in_use``), such as a guest
   workload or a macOS build machine command, or
-* a host process works with it: ``prlctl`` naming its UUID, or ``ssh``, ``rsync`` or
-  ``scp`` through the build machine's SSH alias, or
+* a host process works with it: any process naming its UUID, such as ``prlctl`` or a
+  project's own VM backend, or ``ssh``, ``rsync`` or ``scp`` through the build machine's
+  SSH alias. The guest's own Parallels process (``prl_vm_app``, ``prl_macvm_app``) names
+  its UUID for as long as it runs, so it is not a use, nor is a ``prlctl stop``; or
 * its provisioning lock is held (setup, start or stop in progress).
 
 A guest nothing uses is idle from the later of its last use (a marker ending, or
@@ -26,6 +28,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import time
 
 KINDS = ('linux', 'windows', 'macos')
@@ -125,6 +128,10 @@ def live_markers(root, kind, alive=None):
     return found
 
 
+# Parallels runs each guest in one of these; its command line carries the guest's UUID.
+GUEST_PROCESSES = ('prl_vm_app', 'prl_macvm_app')
+
+
 def host_users(record, kind, rows):
     """Why a host process uses the guest: the first one working with it, or ''."""
     from .mac_guest import HOST_ALIAS
@@ -132,7 +139,10 @@ def host_users(record, kind, rows):
     for _, name, command in rows:
         text = command.lower()
         # Any process naming the guest's UUID works with it: prlctl, or a project's own VM backend
-        # holding the guest for a whole run. A stop request is the one exception.
+        # holding the guest for a whole run. Not the guest's own process, which names it for as
+        # long as it runs, and not a stop request.
+        if name in GUEST_PROCESSES or re.search(r'/(%s)(\s|$)' % '|'.join(GUEST_PROCESSES), text):
+            continue
         if uuid and uuid in text and not (name == 'prlctl' and ' stop ' in f' {text} '):
             return f'{name} is using it: {command[:160]}'
         if kind == 'macos' and name in ('ssh', 'rsync', 'scp') and HOST_ALIAS in text:
