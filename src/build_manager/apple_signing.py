@@ -599,6 +599,10 @@ SEED_PLATFORMS = {
 }
 
 
+# The seed platforms that build to device destinations, registering each with the team.
+DEVICE_SEEDS = ('ios', 'tvos')
+
+
 def authentication_key(team, directory=None):
     """xcodebuild's App Store Connect key arguments for `team`, or [] when none is stored.
 
@@ -631,9 +635,9 @@ def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements
     installs a fresh "iOS Team Provisioning Profile". Each name in
     `entitlements` is requested too, so Xcode enables that capability on the App
     ID. `app_groups` are requested the same way. For a watchOS or tvOS bundle the seed is
-    built for that platform, and connected iPhones are not its destinations; an Apple TV is
-    registered by building to it once from Xcode. Returns '' on success,
-    otherwise a sentence for the person.
+    built for that platform. `devices` are the destinations for an iOS or tvOS seed (iPhones
+    and iPads, or Apple TVs), so building to each registers it with the team; a watchOS seed
+    builds for the generic destination. Returns '' on success, otherwise a sentence for the person.
     """
     if sys.platform != 'darwin':
         return 'Profiles can only be refreshed on a Mac.'
@@ -652,7 +656,7 @@ def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements
         if app_groups:
             requested[APP_GROUPS] = list(app_groups)
         (root / 'Seed.entitlements').write_bytes(plistlib.dumps(requested))
-        destinations = ['id=' + udid for udid in devices] if platform == 'ios' else []
+        destinations = ['id=' + udid for udid in devices] if platform in DEVICE_SEEDS else []
         destinations = destinations or [seed['destination']]
         for destination in destinations:
             try:
@@ -704,12 +708,16 @@ def newest_certificate(team):
         return ''
 
 
-def build_values(descriptor, path, *, refresh=True):
+def build_values(descriptor, path, *, refresh=True, devices=None):
     """The resolved signing a build receives, or None when the project has no Apple signing.
 
     ``refresh=False`` resolves from the installed profiles only, never asking Xcode for new
-    ones: what a tool run by hand outside a Manager run reads.
+    ones: what a tool run by hand outside a Manager run reads. ``devices`` is the run's
+    {platform: [UDID]} recipients: an iOS profile must cover the connected iPhones and iPads,
+    and a tvOS profile the selected Apple TVs, which are not always connected; a profile
+    that misses one is remade by building to it, which registers it with the team.
     """
+    selected = devices or {}
     declared = spec(descriptor)
     if not declared:
         return None
@@ -721,9 +729,12 @@ def build_values(descriptor, path, *, refresh=True):
     if refresh and team and values['apple.profile'] == AUTOMATIC:
         legacy = legacy_devices()
         devices = connected_devices(legacy)
+
+        def covered(platform):
+            return devices if platform == 'ios' else list(selected.get('tvos', ())) if platform == 'tvos' else []
         wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
         resolved = _refreshed_resolution(dict(declared, icloud=wants_icloud), values, resolved,
-                                         devices if declared['platform'] == 'ios' else [], platform=declared['platform'])
+                                         covered(declared['platform']), platform=declared['platform'])
         for udid in unregistered(resolved, legacy, installed_profiles()):
             resolved['problems'].append('Xcode cannot register device ' + udid + ' (iOS 16 or older). Add it once at '
                                         + DEVICES_PAGE + ', then build again so the profile is refreshed.')
@@ -742,7 +753,7 @@ def build_values(descriptor, path, *, refresh=True):
         target_values = {'apple.team': team, 'apple.profile': AUTOMATIC, 'apple.icloud': target['icloud']}
         row = resolve(target, target_values)
         if team and devices is not None:
-            row = _refreshed_resolution(target, target_values, row, devices if target['platform'] == 'ios' else [],
+            row = _refreshed_resolution(target, target_values, row, covered(target['platform']),
                                         platform=target['platform'])
         targets.append(dict({key: row[key] for key in ('bundle_id', 'profile', 'icloud_container', 'entitlements',
                                                        'app_groups', 'keychain_groups', 'problems')},

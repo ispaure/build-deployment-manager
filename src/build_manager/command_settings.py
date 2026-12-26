@@ -153,9 +153,10 @@ def save(descriptor, profile, changes, resets=()):
     return {}
 
 
-def environment(descriptor, profile):
+def environment(descriptor, profile, devices=None):
+    """The settings a project command receives; ``devices`` is {platform: [UDID]} of the run's recipients."""
     from .apple_signing import build_values
-    apple = build_values(descriptor, profile)
+    apple = build_values(descriptor, profile, devices=devices)
     if not entries(descriptor) and apple is None:
         return {}
     values = effective(descriptor, profile)[0] if entries(descriptor) else {}

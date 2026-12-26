@@ -2,7 +2,7 @@
 
 ## Apple TV and Apple Watch in the Devices hub
 
-Add paired Apple TVs and Apple Watches under **Manager settings → Devices**. An app that declares an Apple TV destination lists it separately from iPhone and iPad in its delivery plan. Select the TV for that project before building so its development profile can be checked against the selected device.
+Add paired Apple TVs and Apple Watches under **Manager settings → Devices**. An app that declares an Apple TV destination lists it separately from iPhone and iPad in its delivery plan. Select the TV for that project before building: if its development profile doesn't cover that TV yet, the Manager registers the TV with your team and remakes the profile before the build. Keep the TV on and awake for that first build.
 
 Apple Watch companion apps installed through a paired iPhone appear under the watch's own **Builds on this device** list. NOLF2 declares its Watch bundle separately and still builds it using the existing **Apple Watch companion** option for the iPhone package.
 

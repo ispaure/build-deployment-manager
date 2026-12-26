@@ -139,10 +139,6 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
     root = Path(root).resolve()
     workspace, snapshot, artifacts, identity = prepare_workspace(root, descriptor, output_root, cancelled)
     try:
-        environment = settings_environment(descriptor, profile)
-        settings_identity(identity, environment)
-        project_id = descriptor['project_id']
-        build_lock = {'native-build:' + project_id: 1}
         recipients, opens = {}, {}
         for name in selected:
             field = journey['destinations'][name].get('recipient_field')
@@ -150,6 +146,12 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
                 path = catalog / (journey['destinations'][name]['device_platform'] + '.ini')
                 recipients[field] = _recipients(field, overrides, path)
                 opens[field] = _opens(path)
+        # The selected Apple TVs reach signing, so a profile that misses one is remade for it first.
+        environment = settings_environment(descriptor, profile, devices={
+            field.split('.')[1]: list(devices) for field, devices in recipients.items()})
+        settings_identity(identity, environment)
+        project_id = descriptor['project_id']
+        build_lock = {'native-build:' + project_id: 1}
         # Builds can check signing coverage for exactly the selected recipients.
         build_environment = dict(environment, **{
             'BUILD_MANAGER_' + field.split('.')[1].upper() + '_DEVICES': json.dumps(list(devices))

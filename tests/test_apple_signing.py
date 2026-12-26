@@ -419,6 +419,56 @@ class TvTests(unittest.TestCase):
         self.assertIn('not for this app', ' '.join(apple_signing.resolve(apple_signing.spec(TV), pinned,
                                                                        [tv, wildcard])['problems']))
 
+    TV_UDID = '0000000000000000000000000000000000000a7c'
+
+    def test_a_selected_apple_tv_the_profile_misses_is_registered_by_a_refresh(self):
+        tv = dict(profile('77777777-7777-7777-7777-777777777777', 'TEAM000001.' + APP), platforms=['tvOS'], udids=[])
+        shelf = dict(profile('66666666-6666-6666-6666-666666666666', 'TEAM000001.' + APP + '.topshelf'),
+                     platforms=['tvOS'], udids=[self.TV_UDID.upper()])
+        ios = dict(APP_CLOUD, platforms=['iOS'], udids=[])
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[ios, tv, shelf]), \
+                mock.patch.object(apple_signing, 'connected_devices', return_value=['00008130-0000000000000001']), \
+                mock.patch.object(apple_signing, 'refresh', return_value='') as refresh:
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(TV, path, {'apple.team': 'TEAM000001'})
+            apple_signing.build_values(TV, path, devices={'tvos': [self.TV_UDID], 'ios': ['ignored']})
+        # The iOS app follows the connected iPhones, never the Apple TVs; the tvOS app's profile misses
+        # the selected Apple TV, so it is remade by building to it; the top shelf's already covers it.
+        self.assertEqual([(call.args[0], call.kwargs['platform'], call.args[3]) for call in refresh.call_args_list],
+                         [(APP, 'ios', ['00008130-0000000000000001']), (APP, 'tvos', [self.TV_UDID])])
+        apple_signing._refreshed.clear()
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'installed_profiles',
+                                  return_value=[dict(ios, udids=['000081300000000000000001']), tv, shelf]), \
+                mock.patch.object(apple_signing, 'connected_devices', return_value=['00008130-0000000000000001']), \
+                mock.patch.object(apple_signing, 'refresh', return_value='') as refresh:
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(TV, path, {'apple.team': 'TEAM000001'})
+            apple_signing.build_values(TV, path, devices={'tvos': [self.TV_UDID]})
+        self.assertEqual([(call.args[0], call.kwargs['platform'], call.args[3]) for call in refresh.call_args_list],
+                         [(APP, 'tvos', [self.TV_UDID])])
+
+    def test_the_run_passes_its_selected_apple_tvs_to_signing(self):
+        with mock.patch.object(apple_signing, 'build_values', return_value=None) as build_values:
+            environment(dict(), Path('/nonexistent/profile.json'), devices={'tvos': [self.TV_UDID]})
+        self.assertEqual(build_values.call_args.kwargs['devices'], {'tvos': [self.TV_UDID]})
+
+    def test_a_refresh_builds_to_each_ios_or_tvos_device_and_watchos_to_the_generic_destination(self):
+        ran = []
+
+        def run(argv, **options):
+            ran.append(argv[argv.index('-destination') + 1])
+            return mock.Mock(returncode=0, stdout='', stderr='')
+        with mock.patch.object(apple_signing.sys, 'platform', 'darwin'), \
+                mock.patch.object(apple_signing, 'authentication_key', return_value=[]), \
+                mock.patch.object(apple_signing.subprocess, 'run', side_effect=run):
+            for platform, devices in (('tvos', [self.TV_UDID]), ('ios', ['A', 'B']), ('watchos', ['A']),
+                                      ('tvos', [])):
+                self.assertEqual(apple_signing.refresh(APP, 'TEAM000001', devices=devices, platform=platform), '')
+        self.assertEqual(ran, ['id=' + self.TV_UDID, 'id=A', 'id=B', 'generic/platform=watchOS',
+                               'generic/platform=tvOS'])
+
     def test_the_tvos_seed_builds_a_tv_app(self):
         seed = apple_signing.SEED_PROJECT % dict(team='TEAM000001', bundle_id=APP, **apple_signing.SEED_PLATFORMS['tvos'])
         self.assertIn('SDKROOT = appletvos', seed)

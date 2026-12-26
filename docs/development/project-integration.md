@@ -781,8 +781,12 @@ bundle ID: `{"name": "tv", "bundle_id": "com.example.game", "platform": "tvos"}`
 Bundles are told apart by bundle ID and platform family: an iOS app with its
 extensions and watch apps, or a tvOS app with its extensions. Each platform
 uses only profiles Apple made for it. A tvOS refresh seed builds a tvOS app
-(SDK `appletvos`, device family 3); Xcode registers an Apple TV when it builds
-to it once. A profile without a declared App Group is a problem and starts
+(SDK `appletvos`, device family 3). A tvOS profile must cover the Apple TVs
+selected for the run, which reach the build as `BUILD_MANAGER_TVOS_DEVICES`:
+when it misses one, the seed builds to that Apple TV, which registers it with
+the team and remakes the profile before the project's own build. An Apple TV
+that isn't reachable then is skipped, and the build's signing check names it.
+A profile without a declared App Group is a problem and starts
 a refresh, which asks Xcode for the group. Development builds never use an App
 Store profile, and distribution never uses a development one.
 
