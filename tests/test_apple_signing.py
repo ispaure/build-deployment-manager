@@ -537,5 +537,76 @@ class GeneralSettingTests(unittest.TestCase):
         self.assertEqual(run('--clear-team')['general']['team'], '')
 
 
+class XcodeRefreshTests(unittest.TestCase):
+    """What `refresh` asks xcodebuild, and what it tells the person when Xcode says no."""
+    KEY = ['-authenticationKeyPath', '/keys/AuthKey.p8', '-authenticationKeyID', 'KEY', '-authenticationKeyIssuerID',
+           'ISSUER']
+    ONE, TWO = '00008110-000000000000001E', '00008120-000000000000002E'
+
+    def run_refresh(self, answers, devices=(), key=True, **options):
+        calls = []
+
+        def xcodebuild(command, **_):
+            calls.append(command)
+            code, output = answers.pop(0)
+            return mock.Mock(returncode=code, stdout=output, stderr='')
+        with mock.patch.object(apple_signing.sys, 'platform', 'darwin'), \
+                mock.patch.object(apple_signing, 'authentication_key', return_value=self.KEY if key else []), \
+                mock.patch.object(apple_signing.subprocess, 'run', side_effect=xcodebuild):
+            problem = apple_signing.refresh(APP, 'TEAM000001', devices=devices, **options)
+        destinations = [command[command.index('-destination') + 1] for command in calls]
+        keyed = ['-authenticationKeyPath' in command for command in calls]
+        return problem, destinations, keyed
+
+    def test_every_device_is_built_for_so_each_is_registered(self):
+        problem, destinations, _ = self.run_refresh([(0, ''), (0, '')], [self.ONE, self.TWO])
+        self.assertEqual((problem, destinations), ('', ['id=' + self.ONE, 'id=' + self.TWO]))
+
+    def test_an_unreachable_device_falls_back_to_the_generic_destination_instead_of_a_false_success(self):
+        unreachable = (70, 'xcodebuild: error: Unable to find a destination matching the provided destination')
+        problem, destinations, _ = self.run_refresh([unreachable, (0, '')], [self.ONE])
+        self.assertEqual((problem, destinations), ('', ['id=' + self.ONE, 'generic/platform=iOS']))
+        # The generic build's own failure is reported, not hidden behind the skipped device.
+        problem, destinations, _ = self.run_refresh([unreachable, (65, 'error: something else')], [self.ONE])
+        self.assertEqual(destinations, ['id=' + self.ONE, 'generic/platform=iOS'])
+        self.assertIn('could not refresh', problem)
+        # One reachable device is enough: no generic build.
+        problem, destinations, _ = self.run_refresh([unreachable, (0, '')], [self.ONE, self.TWO])
+        self.assertEqual((problem, destinations), ('', ['id=' + self.ONE, 'id=' + self.TWO]))
+
+    def test_a_refused_key_is_retried_with_the_xcode_account(self):
+        refused = (65, 'error: Authentication failed: The request could not be completed (bearer token).')
+        problem, destinations, keyed = self.run_refresh([refused, (0, '')], app_groups=['group.' + APP])
+        self.assertEqual((problem, keyed), ('', [True, False]))
+        self.assertEqual(destinations, ['generic/platform=iOS'] * 2)
+
+    def test_a_refused_key_with_no_account_says_what_happened_and_never_that_the_key_is_revoked(self):
+        refused = (65, 'error: Authentication failed: bearer token rejected')
+        problem, _, keyed = self.run_refresh([refused, (65, 'error: No Accounts: Add a new account in Accounts')],
+                                             app_groups=['group.' + APP])
+        self.assertEqual(keyed, [True, False])
+        self.assertIn('group.' + APP, problem)
+        self.assertIn('does not mean the key is revoked', problem)
+        self.assertIn('Xcode › Settings › Accounts', problem)
+        self.assertNotIn('Add an App Store Connect API key', problem)
+
+    def test_no_account_and_no_key_asks_for_either(self):
+        problem, _, keyed = self.run_refresh([(65, 'error: No Accounts')], key=False)
+        self.assertEqual(keyed, [False])
+        self.assertIn('Add an App Store Connect API key', problem)
+
+    def test_the_refresh_reason_comes_before_the_profile_gaps(self):
+        declared = apple_signing.spec(TARGETS)
+        values = {'apple.team': 'TEAM000001', 'apple.profile': 'automatic'}
+        bare = dict(APP_CLOUD, udids=[])
+        apple_signing._refreshed.clear()
+        with mock.patch.object(apple_signing, 'installed_profiles', return_value=[bare]), \
+                mock.patch.object(apple_signing, 'refresh', return_value='Xcode refused the key.'):
+            resolved = apple_signing._refreshed_resolution(declared, values, apple_signing.resolve(declared, values),
+                                                           [])
+        self.assertEqual(resolved['problems'][0], 'Xcode refused the key.')
+        self.assertIn(GROUP, ' '.join(resolved['problems'][1:]))
+
+
 if __name__ == '__main__':
     unittest.main()

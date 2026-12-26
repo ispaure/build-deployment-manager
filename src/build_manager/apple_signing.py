@@ -657,26 +657,85 @@ def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements
             requested[APP_GROUPS] = list(app_groups)
         (root / 'Seed.entitlements').write_bytes(plistlib.dumps(requested))
         destinations = ['id=' + udid for udid in devices] if platform in DEVICE_SEEDS else []
-        destinations = destinations or [seed['destination']]
-        for destination in destinations:
+        key = authentication_key(team)
+
+        def build(destination, key):
+            return subprocess.run(
+                ['/usr/bin/xcrun', 'xcodebuild', '-project', str(root / 'Seed.xcodeproj'), '-scheme', 'Seed',
+                 '-configuration', 'Release', '-destination', destination, '-derivedDataPath', str(root / 'build'),
+                 '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', *key, 'build'],
+                cwd=root, capture_output=True, text=True, timeout=timeout)
+
+        built = refused = False
+        change = _change(entitlements, app_groups, container)
+        # Each device, so Xcode registers it. When none can be reached (one paired only over the
+        # network may not be), the generic destination still makes the profile change: a refresh
+        # where nothing was built is not a success.
+        queue = list(destinations) or [seed['destination']]
+        while queue:
+            destination = queue.pop(0)
             try:
-                result = subprocess.run(
-                    ['/usr/bin/xcrun', 'xcodebuild', '-project', str(root / 'Seed.xcodeproj'), '-scheme', 'Seed',
-                     '-configuration', 'Release', '-destination', destination, '-derivedDataPath', str(root / 'build'),
-                     '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', *authentication_key(team),
-                     'build'],
-                    cwd=root, capture_output=True, text=True, timeout=timeout)
+                result = build(destination, key)
+                if result.returncode and key and _refused_key(result.stdout + result.stderr):
+                    # Xcode's signing service refused the key: the account signed in to Xcode may do.
+                    refused, key = True, []
+                    result = build(destination, key)
             except (OSError, subprocess.TimeoutExpired):
                 return 'Xcode did not finish refreshing the development profile.'
             if result.returncode:
                 output = result.stdout + result.stderr
-                if 'No Accounts' in output or 'No account' in output:
+                if refused and _no_account(output):
+                    return refused_key_message(bundle_id, change)
+                if _no_account(output):
                     return ('Add an App Store Connect API key to the TestFlight account (or sign in to Xcode › '
                             'Settings › Accounts) so Xcode can refresh the development profile.')
-                if 'not connected' in output or 'Unable to find a destination' in output:
-                    continue  # a device that went away: the others still count
+                if destination != seed['destination'] and _unreachable(output):
+                    if not (queue or built):
+                        queue.append(seed['destination'])
+                    continue  # a device that cannot be reached: the others, or the generic build, still count
                 return 'Xcode could not refresh the development profile for ' + bundle_id + '.'
+            built = True
     return ''
+
+
+def _no_account(output):
+    return 'No Accounts' in output or 'No account' in output
+
+
+def _unreachable(output):
+    return 'not connected' in output or 'Unable to find a destination' in output
+
+
+def _refused_key(output):
+    """Xcode's signing service turned the App Store Connect API key away."""
+    return any(text in output for text in ('Authentication failed', 'bearer token', 'NOT_AUTHORIZED',
+                                           'Unable to authenticate'))
+
+
+def _change(entitlements, app_groups, container):
+    """What the refresh asked Xcode to add to the App ID, in words."""
+    parts = []
+    if app_groups:
+        parts.append('the App Groups ' + ', '.join(app_groups))
+    if container:
+        parts.append('the iCloud container ' + container)
+    if entitlements:
+        parts.append('the capabilities ' + ', '.join(entitlements))
+    return ' and '.join(parts)
+
+
+def refused_key_message(bundle_id, change=''):
+    """Why Xcode could not refresh the profile when its signing service refused the API key.
+
+    The same key may still work for TestFlight uploads (App Store Connect's own API), so the
+    sentence never calls it revoked or expired: Xcode's automatic signing is what refused it.
+    """
+    what = ' to add ' + change if change else ''
+    return ('Xcode could not update the development profile for ' + bundle_id + what + ': its automatic '
+            'signing refused the App Store Connect API key ("Authentication failed"), and no Apple ID is '
+            'signed in to Xcode to try instead. This does not mean the key is revoked: App Store Connect '
+            'can still accept it for TestFlight uploads. Sign in to Xcode › Settings › Accounts with an '
+            'Apple ID of the team, or add it on the Apple Developer site, then build again.')
 
 
 def needs_refresh(declared, resolved, devices, profiles):
@@ -781,8 +840,9 @@ def _refreshed_resolution(declared, values, resolved, devices, *, platform='ios'
                           declared['container'] if declared['icloud'] else '', devices,
                           entitlements=wanted, app_groups=declared.get('app_groups', ()), platform=platform)
         resolved = resolve(declared, values)
-        if problem and not resolved['problems']:
-            resolved['problems'].append(problem)
+        if problem and problem not in resolved['problems']:
+            # Why the refresh failed comes first: the profile's own gaps follow from it.
+            resolved['problems'].insert(0, problem)
     return resolved
 
 
