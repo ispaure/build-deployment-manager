@@ -55,9 +55,11 @@ apple`). A project without its own team inherits it; the Apple signing rows and 
 values say where each came from: the project, the general setting or the Manager default.
 
 Current Xcode cannot see iPhones and iPads on iOS 16 and older, so it cannot
-register them. Those connected by USB (see legacy_ios) are still checked
-against the profile; one missing from it is reported with the Apple Developer
-page where it is added once by hand, after which a refresh covers it.
+register them. A run's recipient connected by USB (see legacy_ios) is still
+checked against the profile; one missing from it is reported with the Apple
+Developer page where it is added once by hand, after which a refresh covers it.
+A device the run does not install to never joins the profile's requirements,
+however it is connected: an old device that cannot be registered fails nobody's build.
 """
 import datetime
 import hashlib
@@ -558,6 +560,39 @@ def legacy_devices():
         return []
 
 
+def run_devices(descriptor, values):
+    """{platform: [UDID]}: the devices a run installs to, the recipients of its selected destinations.
+
+    ``values`` is the run's request: a journey names its destinations in ``intent``, a saved run's
+    delivery at the top level; a journey with no device destination installs to none, whatever
+    its recipient fields still hold. A request that names no destinations at all counts every
+    recipient field it fills. Fields are mapped to platforms as the device catalog does.
+    """
+    from .device_catalog import recipient_platforms_by_field
+    from .run_fields import parse_multiselect_ids
+    declared = (descriptor.get('journey') or {}).get('destinations', {})
+    intent = values.get('intent') or {}
+    chosen = values['destinations'] if 'destinations' in values else intent.get('destinations')
+    overrides = values.get('run_overrides') or {}
+    fields = ({declared[name]['recipient_field'] for name in chosen
+               if declared.get(name, {}).get('recipient_field')} if chosen is not None else
+              {field for field in recipient_platforms_by_field(descriptor) if field in overrides})
+    platforms = recipient_platforms_by_field(descriptor)
+    found = {}
+    for field in sorted(fields):
+        try:
+            udids = parse_multiselect_ids(overrides.get(field, '[]'))
+        except ValueError:
+            continue
+        platform = platforms.get(field) or field.split('.')[-1]
+        found.setdefault(platform, []).extend(udid for udid in udids if udid not in found.get(platform, []))
+    return found
+
+
+def _same_device(first, second):
+    return first.replace('-', '').upper() == second.replace('-', '').upper()
+
+
 def unregistered(resolved, devices, profiles):
     """The devices among `devices` that the resolved profile does not cover."""
     row = next((row for row in profiles if row['uuid'] == resolved['profile']), None)
@@ -772,11 +807,13 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
 
     ``refresh=False`` resolves from the installed profiles only, never asking Xcode for new
     ones: what a tool run by hand outside a Manager run reads. ``devices`` is the run's
-    {platform: [UDID]} recipients: an iOS profile must cover the connected iPhones and iPads,
-    and a tvOS profile the selected Apple TVs, which are not always connected; a profile
-    that misses one is remade by building to it, which registers it with the team.
+    {platform: [UDID]} recipients (see run_devices): an iOS profile must cover the selected
+    iPhones and iPads, and a tvOS profile the selected Apple TVs; a profile that misses one is
+    remade by building to it, which registers it with the team. Other connected devices are
+    not required. Only without ``devices`` (outside a run) does the iOS profile have to cover
+    every connected iPhone and iPad.
     """
-    selected = devices or {}
+    selected = devices
     declared = spec(descriptor)
     if not declared:
         return None
@@ -786,11 +823,16 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
     resolved = resolve(declared, values)
     legacy = devices = None
     if refresh and team and values['apple.profile'] == AUTOMATIC:
-        legacy = legacy_devices()
-        devices = connected_devices(legacy)
+        if selected is not None:
+            devices = list(selected.get('ios', ()))
+            legacy = [udid for udid in legacy_devices() if any(_same_device(udid, wanted) for wanted in devices)] \
+                if devices else []
+        else:
+            legacy = legacy_devices()
+            devices = connected_devices(legacy)
 
         def covered(platform):
-            return devices if platform == 'ios' else list(selected.get('tvos', ())) if platform == 'tvos' else []
+            return devices if platform == 'ios' else list((selected or {}).get('tvos', ())) if platform == 'tvos' else []
         wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
         resolved = _refreshed_resolution(dict(declared, icloud=wants_icloud), values, resolved,
                                          covered(declared['platform']), platform=declared['platform'])

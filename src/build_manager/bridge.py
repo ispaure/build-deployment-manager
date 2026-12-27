@@ -284,9 +284,11 @@ class ProjectBridge:
         request = dict(schema=1, action=action, values=values, account_defaults=account_defaults,
             settings_profile=str(self.registry.path.parent / row['name'] / 'profile.json'))
         if preparing and 'apple_signing' in descriptor:
-            from .apple_signing import build_values
-            # The project's builder signs with these and verifies the result itself.
-            request['apple_signing'] = build_values(descriptor, request['settings_profile'])
+            from .apple_signing import build_values, run_devices
+            # The project's builder signs with these and verifies the result itself. Only the
+            # devices this run installs to must be in the profile, not every connected one.
+            request['apple_signing'] = build_values(descriptor, request['settings_profile'],
+                                                    devices=run_devices(descriptor, values))
         from .registry import project_tools_directory
         request['tools_directory'] = str(project_tools_directory(descriptor['project_id']))
         if preparing and 'results_layout' in row:

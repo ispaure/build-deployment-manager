@@ -383,8 +383,9 @@ def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=
         if 'command_storage' in descriptor:
             from .command_storage import check_fresh_scope
             check_fresh_scope(workspace, descriptor['command_storage'], operation)
+        from .apple_signing import run_devices
         from .command_settings import environment as settings_environment
-        settings = settings_environment(descriptor, profile)
+        settings = settings_environment(descriptor, profile, devices=run_devices(descriptor, values))
         phases = command_phases(root, descriptor, operation, snapshot, artifact_directory, settings)
         settings_identity(identity, settings)
         # A warning, not a refusal: the names may come from somewhere this cannot see.

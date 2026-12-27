@@ -734,8 +734,12 @@ project's private `profile.json`, beside the project's own values, and never
 sends them to an adapter's `save_settings`.
 
 With **Automatic**, a new test device needs no visit to the Apple Developer
-site. Before a build receives its values, the Manager checks the connected
-iPhones and iPads (`devicectl`). If one is missing from the profile, or the
+site. Before a build receives its values, the Manager checks the iPhones and
+iPads the run installs to: the recipients of its selected destinations (see
+`apple_signing.run_devices`). Other connected devices are not required, so a
+Simulator-only plan needs no device in the profile, and an old device plugged
+in beside the others that Xcode cannot register fails nobody's build. If a
+recipient is missing from the profile, or the
 profile lacks the iCloud container, the Manager builds a one-file app with
 automatic signing, `-allowProvisioningUpdates` and
 `-allowProvisioningDeviceRegistration`. Xcode then registers each device,

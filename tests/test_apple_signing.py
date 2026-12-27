@@ -130,6 +130,48 @@ class RefreshTests(unittest.TestCase):
             apple_signing._refreshed.clear()
             self.assertEqual(apple_signing.build_values(DESCRIPTOR, path)['problems'], [])
 
+    def test_a_connected_device_the_run_does_not_install_to_is_not_required(self):
+        ipad = '6f2b0c1d9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c'
+        covered = dict(APP_CLOUD, udids=[self.PHONE.replace('-', '')])
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(apple_signing, 'legacy_devices', return_value=[ipad]), \
+                mock.patch.object(apple_signing, 'installed_profiles', return_value=[covered]), \
+                mock.patch.object(apple_signing, 'connected_devices', side_effect=AssertionError('not a recipient')), \
+                mock.patch.object(apple_signing, 'refresh', return_value='') as refresh:
+            path = Path(directory) / 'profile.json'
+            apple_signing.save(DESCRIPTOR, path, {'apple.team': 'TEAM000001'})
+            # A Simulator-only run, and a run to the covered phone: the old iPad plugged in beside
+            # them cannot be registered, yet it is no recipient, so neither run is held up by it.
+            for devices in ({}, {'ios': []}, {'ios': [self.PHONE]}):
+                with self.subTest(devices=devices):
+                    self.assertEqual(apple_signing.build_values(DESCRIPTOR, path, devices=devices)['problems'], [])
+            refresh.assert_not_called()
+            # Chosen as a recipient, it is still explained with the page to add it.
+            values = apple_signing.build_values(DESCRIPTOR, path, devices={'ios': [self.PHONE, ipad.upper()]})
+            self.assertEqual(len(values['problems']), 1)
+            self.assertIn(ipad, values['problems'][0])
+            self.assertIn(apple_signing.DEVICES_PAGE, values['problems'][0])
+
+    def test_a_run_installs_to_the_recipients_of_its_selected_destinations_only(self):
+        descriptor = dict(DESCRIPTOR, journey=dict(destinations={
+            'ios-device': dict(platforms=['ios'], recipient_field='devices.ios'),
+            'tv-device': dict(platforms=['tvos'], recipient_field='devices.tvos'),
+            'ios-simulator': dict(platforms=['ios'])}))
+        overrides = {'devices.ios': json.dumps([self.PHONE]), 'devices.tvos': json.dumps(['tv-1'])}
+        run_devices = apple_signing.run_devices
+        self.assertEqual(run_devices(descriptor, dict(intent=dict(destinations=['ios-simulator']),
+                                                      run_overrides=overrides)), {})
+        self.assertEqual(run_devices(descriptor, dict(intent=dict(destinations=[]), run_overrides=overrides)), {})
+        self.assertEqual(run_devices(descriptor, dict(intent=dict(destinations=['ios-device', 'ios-simulator']),
+                                                      run_overrides=overrides)), {'ios': [self.PHONE]})
+        self.assertEqual(run_devices(descriptor, dict(destinations=['tv-device'], run_overrides=overrides)),
+                         {'tvos': ['tv-1']})
+        # A request naming no destinations installs to whatever recipients it fills.
+        self.assertEqual(run_devices(descriptor, dict(run_overrides=overrides)),
+                         {'ios': [self.PHONE], 'tvos': ['tv-1']})
+        self.assertEqual(run_devices(descriptor, {}), {})
+        self.assertEqual(run_devices(DESCRIPTOR, dict(run_overrides=overrides)), {})
+
     def test_refresh_is_needed_for_an_uncovered_device_or_a_missing_container(self):
         declared = apple_signing.spec(DESCRIPTOR)
         covered = dict(APP_CLOUD, udids=[self.DUO.replace('-', '')])
@@ -428,12 +470,12 @@ class TvTests(unittest.TestCase):
         ios = dict(APP_CLOUD, platforms=['iOS'], udids=[])
         with TemporaryDirectory() as directory, \
                 mock.patch.object(apple_signing, 'installed_profiles', return_value=[ios, tv, shelf]), \
-                mock.patch.object(apple_signing, 'connected_devices', return_value=['00008130-0000000000000001']), \
+                mock.patch.object(apple_signing, 'connected_devices', side_effect=AssertionError('not a recipient')), \
                 mock.patch.object(apple_signing, 'refresh', return_value='') as refresh:
             path = Path(directory) / 'profile.json'
             apple_signing.save(TV, path, {'apple.team': 'TEAM000001'})
-            apple_signing.build_values(TV, path, devices={'tvos': [self.TV_UDID], 'ios': ['ignored']})
-        # The iOS app follows the connected iPhones, never the Apple TVs; the tvOS app's profile misses
+            apple_signing.build_values(TV, path, devices={'tvos': [self.TV_UDID], 'ios': ['00008130-0000000000000001']})
+        # The iOS app follows the selected iPhones, never the Apple TVs; the tvOS app's profile misses
         # the selected Apple TV, so it is remade by building to it; the top shelf's already covers it.
         self.assertEqual([(call.args[0], call.kwargs['platform'], call.args[3]) for call in refresh.call_args_list],
                          [(APP, 'ios', ['00008130-0000000000000001']), (APP, 'tvos', [self.TV_UDID])])
@@ -441,11 +483,10 @@ class TvTests(unittest.TestCase):
         with TemporaryDirectory() as directory, \
                 mock.patch.object(apple_signing, 'installed_profiles',
                                   return_value=[dict(ios, udids=['000081300000000000000001']), tv, shelf]), \
-                mock.patch.object(apple_signing, 'connected_devices', return_value=['00008130-0000000000000001']), \
                 mock.patch.object(apple_signing, 'refresh', return_value='') as refresh:
             path = Path(directory) / 'profile.json'
             apple_signing.save(TV, path, {'apple.team': 'TEAM000001'})
-            apple_signing.build_values(TV, path, devices={'tvos': [self.TV_UDID]})
+            apple_signing.build_values(TV, path, devices={'tvos': [self.TV_UDID], 'ios': ['00008130-0000000000000001']})
         self.assertEqual([(call.args[0], call.kwargs['platform'], call.args[3]) for call in refresh.call_args_list],
                          [(APP, 'tvos', [self.TV_UDID])])
 

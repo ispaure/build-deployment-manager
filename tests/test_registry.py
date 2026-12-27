@@ -42,6 +42,31 @@ print(json.dumps(dict(schema=1,result=commonUtils.__file__)))
         self.assertEqual(result['tools_directory'], str(cache_directory() / 'tools/fixture.context'))
         self.assertFalse(Path(result['tools_directory']).is_relative_to(root))
 
+    def test_signing_for_a_bridge_run_requires_only_the_devices_it_installs_to(self):
+        from unittest import mock
+        root = self.fixture('signed')
+        descriptor = json.loads((root / 'build-project.json').read_text())
+        descriptor.update(capabilities=dict(platforms=['ios'], operations=['Build']),
+                          apple_signing=dict(bundle_id='io.example.signed'), journey=dict(
+            schema=1, platforms={'ios': dict(label='iOS', operation='Build', backend='Local')}, destinations={
+                'ios-device': dict(label='Device', platforms=['ios'], recipient_field='devices.ios'),
+                'ios-simulator': dict(label='Simulator', platforms=['ios'])}),
+                          run_fields=[dict(id='devices.ios', label='Devices', kind='multiselect',
+                                           destinations=['ios-device'])])
+        (root / 'build-project.json').write_text(json.dumps(descriptor))
+        (root / 'bridge.py').write_text('import json,sys; r=json.load(sys.stdin); print(json.dumps(dict(schema=1,result=r)))')
+        key = self.registry.add(root)
+        bridge = ProjectBridge(self.registry, key)
+        row, descriptor = self.registry.resolve(key, trusted=True)
+        overrides = {'devices.ios': json.dumps(['00008130-0000000000000001'])}
+        with mock.patch('build_manager.bridge.check_storage_registration', return_value=(row, descriptor)), \
+                mock.patch('build_manager.apple_signing.build_values', return_value={}) as build_values:
+            # A Simulator run ignores the device recipients it still carries; a device run passes its own.
+            bridge.call('journey_plan', intent=dict(destinations=['ios-simulator']), run_overrides=overrides)
+            bridge.call('journey_plan', intent=dict(destinations=['ios-device']), run_overrides=overrides)
+        self.assertEqual([call.kwargs['devices'] for call in build_values.call_args_list],
+                         [{}, {'ios': ['00008130-0000000000000001']}])
+
     def test_bridge_names_its_project_for_simulator_ledger_records(self):
         root = self.fixture('labelled')
         (root / 'bridge.py').write_text('import json,os; print(json.dumps(dict(schema=1,result=['
