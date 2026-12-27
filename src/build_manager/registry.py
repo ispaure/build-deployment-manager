@@ -387,8 +387,13 @@ class Registry:
             # (including macOS /var -> /private/var) the same way on lookup.
             root = str(Path(selector).expanduser().resolve())
             matches = [key for key, row in data['projects'].items() if row['root'] == root]
-        if len(matches) != 1:
-            raise ValueError('Select a unique registered project ID, name or checkout path.')
+        if not matches:
+            raise ValueError(f'No registered project matches {selector!r}. Give a registration name, project '
+                             'ID, key or checkout path; build-manager list shows them.' if selector else
+                             'No project is selected. Give a registration name, project ID, key or checkout path.')
+        if len(matches) > 1:
+            raise ValueError(f'{selector!r} matches {len(matches)} registrations (' + ', '.join(sorted(matches))
+                             + '). Give one by its key or checkout path.')
         return matches[0]
 
     def resolve(self, key=None, *, trusted=False, storage=False, reviewed=False):

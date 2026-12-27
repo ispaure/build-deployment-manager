@@ -491,7 +491,7 @@ def execute(args, api):
     if command == 'add':
         return dict(registration=registry.add(args.path, name=args.name))
     if command == 'locate':
-        registry.locate(args.project, args.path)
+        registry.locate(registry.project_key(args.project), args.path)
         return dict(status='located')
     if command == 'set-results-layout':
         return registry.set_results_layout(registry.project_key(args.project), args.layout)
@@ -499,7 +499,8 @@ def execute(args, api):
         row, descriptor = registry.resolve(registry.project_key(args.project))
         return dict(registration=row, descriptor=descriptor)
     if command in ('select', 'remove', 'trust'):
-        getattr(registry, command)(args.project)
+        # Like --project elsewhere: a registration key, project ID, name or checkout path.
+        getattr(registry, command)(registry.project_key(args.project))
         return dict(status=command)
     if command == 'simulator':
         action = args.simulator_action

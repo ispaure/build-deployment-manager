@@ -67,6 +67,28 @@ print(json.dumps(dict(schema=1,result=commonUtils.__file__)))
         self.assertEqual([call.kwargs['devices'] for call in build_values.call_args_list],
                          [{}, {'ios': ['00008130-0000000000000001']}])
 
+    def test_cli_registration_commands_take_a_name_or_project_id(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from build_manager.cli import main
+        first, second = self.fixture('first'), self.fixture('second')
+        keys = self.registry.add(first, name='First One'), self.registry.add(second, name='Second One')
+
+        def cli(*argv):
+            output = StringIO()
+            with redirect_stdout(output):
+                code = main(['--registry', str(self.registry.directory), *argv])
+            return code, json.loads(output.getvalue().strip().splitlines()[-1])
+        self.assertEqual(cli('trust', 'First One')[0], 0)
+        self.assertTrue(self.registry.read()['projects'][keys[0]]['trusted'])
+        self.assertEqual(cli('select', '--project', 'fixture.second')[0], 0)
+        self.assertEqual(self.registry.read()['selected'], keys[1])
+        code, record = cli('remove', 'No Such Project')
+        self.assertEqual((code, record['error']['code']), (1, 'request_failed'))
+        self.assertIn("No registered project matches 'No Such Project'", record['error']['message'])
+        self.assertEqual(cli('remove', 'Second One')[0], 0)
+        self.assertEqual(list(self.registry.read()['projects']), [keys[0]])
+
     def test_bridge_names_its_project_for_simulator_ledger_records(self):
         root = self.fixture('labelled')
         (root / 'bridge.py').write_text('import json,os; print(json.dumps(dict(schema=1,result=['

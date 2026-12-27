@@ -204,7 +204,7 @@ print(json.dumps(dict(schema=1, result=result)))
         (second / 'build-project.json').write_bytes((root / 'build-project.json').read_bytes())
         self.invoke('add', second, '--name', 'Fixture worktree')
         failure = self.invoke('inspect', 'fixture.cli', code=1)
-        self.assertIn('unique registered', failure['error']['message'])
+        self.assertIn('matches 2 registrations', failure['error']['message'])
         self.assertEqual(self.invoke('inspect', 'Fixture worktree')['registration']['root'], str(second.resolve()))
         # --project works like the other commands; one project, given once.
         self.assertEqual(self.invoke('inspect', '--project', 'Fixture worktree')['registration']['root'],
