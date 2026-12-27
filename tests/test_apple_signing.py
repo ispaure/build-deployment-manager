@@ -631,6 +631,16 @@ class XcodeRefreshTests(unittest.TestCase):
         self.assertIn('Xcode › Settings › Accounts', problem)
         self.assertNotIn('Add an App Store Connect API key', problem)
 
+    def test_an_account_the_locked_mac_hides_is_not_called_signed_out(self):
+        refused = (65, 'error: Authentication failed: bearer token rejected')
+        hidden = (65, 'DVTDeveloperAccountManager: Failed to load credentials for ABC: Error '
+                      'Domain=DVTSecErrorDomain Code=-25308 "User interaction is not allowed."\n'
+                      'error: No Accounts: Add a new account in Accounts settings.')
+        for results, key in (([refused, hidden], True), ([hidden], False)):
+            problem, _, _ = self.run_refresh(results, key=key)
+            self.assertIn('Unlock the Mac', problem)
+            self.assertNotIn('no Apple ID', problem)
+
     def test_no_account_and_no_key_asks_for_either(self):
         problem, _, keyed = self.run_refresh([(65, 'error: No Accounts')], key=False)
         self.assertEqual(keyed, [False])

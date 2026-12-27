@@ -719,6 +719,8 @@ def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements
                 return 'Xcode did not finish refreshing the development profile.'
             if result.returncode:
                 output = result.stdout + result.stderr
+                if _no_account(output) and _account_unreadable(output):
+                    return account_unreadable_message(bundle_id, change)
                 if refused and _no_account(output):
                     return refused_key_message(bundle_id, change)
                 if _no_account(output):
@@ -735,6 +737,16 @@ def refresh(bundle_id, team, container='', devices=(), timeout=300, entitlements
 
 def _no_account(output):
     return 'No Accounts' in output or 'No account' in output
+
+
+def _account_unreadable(output):
+    """An Apple ID is signed in to Xcode, but the keychain would not hand over its credentials.
+
+    macOS answers -25308 "User interaction is not allowed" while the screen is locked. xcodebuild then
+    goes on to say "No Accounts", as if nobody had signed in.
+    """
+    return 'Failed to load credentials for' in output and (
+        '-25308' in output or 'User interaction is not allowed' in output)
 
 
 def _unreachable(output):
@@ -757,6 +769,14 @@ def _change(entitlements, app_groups, container):
     if entitlements:
         parts.append('the capabilities ' + ', '.join(entitlements))
     return ' and '.join(parts)
+
+
+def account_unreadable_message(bundle_id, change=''):
+    """Why the account signed in to Xcode could not be used: its credentials were locked away."""
+    what = ' to add ' + change if change else ''
+    return ('Xcode could not update the development profile for ' + bundle_id + what + ': an Apple ID is '
+            'signed in to Xcode, but macOS would not let the build read it. That happens while this Mac is '
+            'locked. Unlock the Mac, then build again. You do not need to sign in to Xcode again.')
 
 
 def refused_key_message(bundle_id, change=''):
