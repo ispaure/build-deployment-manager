@@ -807,8 +807,10 @@ missing host `ps` utility stops before project effects. POSIX teardown inventori
 and state, verifies session/group membership before signalling, and retires child
 subgroups as well as the bridge group. Missing inventory is an explicit teardown
 failure, not successful cancellation. A timed-out read-only teardown inventory
-gets at most one fresh attempt; each `ps` call is capped at one second and the
-remaining retirement budget. The termination grace and additional five-second
+gets at most two fresh attempts; each `ps` call is capped at five seconds and the
+remaining retirement budget, because a host running several builds at once can
+take seconds to list its processes. The launch probe likewise allows three
+ten-second reads before it reports the inventory unavailable. The termination grace and additional five-second
 forced-retirement window share fixed deadlines, so short test graces do not
 promise that an inventory fits within the grace alone. No request is retried,
 and signalling always requires a complete fresh inventory plus session/group

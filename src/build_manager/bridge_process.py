@@ -50,7 +50,13 @@ def session_groups(session, *, timeout=1):
 # (about 20 ms). Reuse a recent success; teardown still reads a fresh inventory
 # every time, so a later failure still fails closed.
 INVENTORY_PROBE_SECONDS = 60
-INVENTORY_PROBE_TIMEOUT = 5
+INVENTORY_PROBE_TIMEOUT = 10
+INVENTORY_PROBE_ATTEMPTS = 3
+# A listing normally takes about 0.1 s, but a Mac running several device builds
+# at once has taken over five seconds. Teardown reads stay inside the fixed
+# retirement deadline whatever these allow.
+TEARDOWN_READ_TIMEOUT = 5
+TEARDOWN_READ_ATTEMPTS = 3
 _inventory_verified_at = None
 
 
@@ -62,24 +68,27 @@ def require_inventory(*, clock=time.monotonic):
         return
     # This probe runs before a bridge starts, so nothing waits on it: a busy Mac with
     # builds, emulators and VMs running can take over a second to list its processes.
-    try:
-        session_groups(os.getsid(0), timeout=INVENTORY_PROBE_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        session_groups(os.getsid(0), timeout=INVENTORY_PROBE_TIMEOUT)
+    for attempt in range(INVENTORY_PROBE_ATTEMPTS):
+        try:
+            session_groups(os.getsid(0), timeout=INVENTORY_PROBE_TIMEOUT)
+            break
+        except subprocess.TimeoutExpired:
+            if attempt == INVENTORY_PROBE_ATTEMPTS - 1:
+                raise
     _inventory_verified_at = now
 
 
 def teardown_inventory(session, *, deadline):
-    """Retry one timed-out read, never an operation or unverified signal."""
+    """Retry timed-out reads within the deadline, never an operation or unverified signal."""
     original = None
-    for _ in range(2):
+    for _ in range(TEARDOWN_READ_ATTEMPTS):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             if original is not None:
                 raise original
             raise subprocess.TimeoutExpired('owned-session-inventory', 0)
         try:
-            return session_groups(session, timeout=min(1, remaining))
+            return session_groups(session, timeout=min(TEARDOWN_READ_TIMEOUT, remaining))
         except subprocess.TimeoutExpired as error:
             if original is None:
                 original = error

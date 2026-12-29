@@ -108,7 +108,7 @@ else:
             # addCleanup preserves a body failure separately from cleanup errors.
             bridge_process.stop_session(sentinel)
             self.assertIsNotNone(sentinel.returncode)
-            self.assertEqual(bridge_process.session_groups(sentinel.pid), {})
+            self.assertEqual(bridge_process.teardown_inventory(sentinel.pid, deadline=time.monotonic() + 20), {})
         self.addCleanup(retire_sentinel)
         started = time.monotonic()
         with self.assertRaisesRegex(ValueError, 'cancelled'):
@@ -138,16 +138,16 @@ class BridgeInventoryRetryTests(unittest.TestCase):
                 patch.object(bridge_process, 'session_groups', side_effect=[timeout, {70: [12]}]) as inventory:
             self.assertEqual(bridge_process.teardown_inventory(41, deadline=5), {70: [12]})
         self.assertEqual(inventory.call_count, 2)
-        self.assertEqual(inventory.call_args_list[0].kwargs, dict(timeout=1))
+        self.assertEqual(inventory.call_args_list[0].kwargs, dict(timeout=bridge_process.TEARDOWN_READ_TIMEOUT))
 
     def test_permanent_timeout_preserves_first_cause_and_limits_attempts(self):
         original = subprocess.TimeoutExpired('ps', 1)
         with patch.object(bridge_process.time, 'monotonic', return_value=0), \
-                patch.object(bridge_process, 'session_groups', side_effect=[original, subprocess.TimeoutExpired('ps', 1)]) as inventory:
+                patch.object(bridge_process, 'session_groups', side_effect=[original, *[subprocess.TimeoutExpired('ps', 1)] * 5]) as inventory:
             with self.assertRaises(subprocess.TimeoutExpired) as caught:
-                bridge_process.teardown_inventory(41, deadline=5)
+                bridge_process.teardown_inventory(41, deadline=60)
         self.assertIs(caught.exception, original)
-        self.assertEqual(inventory.call_count, 2)
+        self.assertEqual(inventory.call_count, bridge_process.TEARDOWN_READ_ATTEMPTS)
 
     def test_expired_budget_prevents_second_attempt_and_preserves_original(self):
         original = subprocess.TimeoutExpired('ps', .25)
@@ -197,7 +197,7 @@ class BridgeInventoryRetryTests(unittest.TestCase):
     def test_permanent_timeout_retains_last_inventory_without_resignalling_it(self):
         process = Mock(pid=41, returncode=-15)
         original = subprocess.TimeoutExpired('ps', 1)
-        with patch.object(bridge_process, 'session_groups', side_effect=[{70: [12]}, original, original]), \
+        with patch.object(bridge_process, 'session_groups', side_effect=[{70: [12]}, *[original] * bridge_process.TEARDOWN_READ_ATTEMPTS]), \
                 patch.object(bridge_process, 'signal_session') as signal_owned, \
                 patch.object(bridge_process.time, 'sleep'), \
                 patch.object(bridge_process, 'stop_process') as fallback:
@@ -272,6 +272,22 @@ class BridgeOwnershipUnitTests(unittest.TestCase):
             now[0] += bridge_process.INVENTORY_PROBE_SECONDS
             with self.assertRaises(OSError):
                 bridge_process.require_inventory(clock=lambda: now[0])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX host prerequisite')
+    def test_inventory_probe_waits_out_a_busy_host_but_not_forever(self):
+        slow = subprocess.TimeoutExpired('ps', bridge_process.INVENTORY_PROBE_TIMEOUT)
+        attempts = bridge_process.INVENTORY_PROBE_ATTEMPTS
+        with patch.object(bridge_process, '_inventory_verified_at', None), \
+                patch.object(bridge_process, 'session_groups', side_effect=[*[slow] * (attempts - 1), {}]) as inventory:
+            bridge_process.require_inventory(clock=lambda: 0)
+        self.assertEqual(inventory.call_count, attempts)
+        self.assertTrue(all(call.kwargs == dict(timeout=bridge_process.INVENTORY_PROBE_TIMEOUT)
+                            for call in inventory.call_args_list))
+        with patch.object(bridge_process, '_inventory_verified_at', None), \
+                patch.object(bridge_process, 'session_groups', side_effect=[slow] * (attempts + 1)) as inventory:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                bridge_process.require_inventory(clock=lambda: 0)
+        self.assertEqual(inventory.call_count, attempts)
 
     def windows_accounting(self, values):
         from build_manager.windows_process import WindowsProcess
