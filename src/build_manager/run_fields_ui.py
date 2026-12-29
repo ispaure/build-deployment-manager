@@ -5,7 +5,7 @@
 from queue import Queue,Empty
 from threading import Event
 from PySide6.QtCore import QRunnable,QThreadPool,QTimer,Signal,QEvent,Qt
-from PySide6.QtWidgets import QWidget,QFormLayout,QLabel,QLineEdit,QPlainTextEdit,QComboBox
+from PySide6.QtWidgets import QWidget,QFormLayout,QLabel,QLineEdit,QPlainTextEdit,QComboBox,QCheckBox
 
 
 class RunChoice(QComboBox):
@@ -22,6 +22,28 @@ class RunChoice(QComboBox):
     def setText(self, value):
         index = self.findData(value)
         if index >= 0:self.setCurrentIndex(index)
+
+    def setPlaceholderText(self, value):self.setToolTip(value)
+
+
+class RunSwitch(QCheckBox):
+    """An on/off input. Its caption says why it is greyed out; ``text`` is its value, as for other inputs."""
+    textChanged = Signal(str)
+
+    def __init__(self, row):
+        super().__init__()
+        self.setChecked(row['default'] == 'on')
+        self.toggled.connect(lambda _: self.textChanged.emit(self.text()))
+
+    def text(self):return 'on' if self.isChecked() else 'off'
+
+    def setText(self, value):
+        if value in ('on', 'off'):self.setChecked(value == 'on')
+
+    def set_reason(self, reason):
+        self.setEnabled(not reason)
+        super().setText(reason)
+        self.setAccessibleDescription(reason or self.toolTip())
 
     def setPlaceholderText(self, value):self.setToolTip(value)
 
@@ -88,7 +110,8 @@ class RunFieldsView(QWidget):
         from .recipient_ui import RecipientPicker
         groups = self.tester_groups(project)
         for row in self.fields:
-            field=(RunChoice(row) if row.get('kind') == 'choice' else
+            field=(RunSwitch(row) if row.get('kind') == 'switch' else
+                   RunChoice(row) if row.get('kind') == 'choice' else
                    GroupChoice(groups[row['id']]) if row['id'] in groups else RecipientPicker(
                 single_recipient=row.get('single_recipient', False)) if row.get('kind') == 'multiselect' else
                    QPlainTextEdit() if row.get('kind')=='multiline' else QLineEdit())
@@ -181,7 +204,23 @@ class RunFieldsView(QWidget):
 
     def mark_edited(self):
         self.edited.add(self.sender().property('runField'))
+        self.update_enabled()
         self.refresh_summaries()
+
+    def update_enabled(self):
+        """Grey out inputs that have no effect now. They stay visible and keep their value."""
+        from .run_fields import disabled_reason
+        values = {name: self.value(name) for name in self.controls}
+        for name, field in self.controls.items():
+            row = self.rows[name]
+            if 'enabled_when' not in row and 'unavailable' not in row:
+                continue
+            reason = disabled_reason(self.fields, row, values)
+            self.labels[name].setEnabled(not reason)
+            if isinstance(field, RunSwitch):
+                field.set_reason(reason)
+            else:
+                field.setEnabled(not reason)
 
     def value(self, name):
         field = self.controls[name]
@@ -294,6 +333,7 @@ class RunFieldsView(QWidget):
                 field=self.controls[name];field.blockSignals(True)
                 field.setPlainText(str(value)) if isinstance(field,QPlainTextEdit) else field.setText(str(value))
                 field.blockSignals(False)
+        self.update_enabled()
         self.refresh_summaries()
         self.defaults_loaded.emit()
 
@@ -328,6 +368,7 @@ class RunFieldsView(QWidget):
             if active:
                 self.active_fields.add(name)
             visible = visible or (active and target is self.form)
+        self.update_enabled()
         self.refresh_summaries()
         self.setVisible(visible or (bool(self.active_fields) and 'could not be loaded' in self.status.text()))
         self.updateGeometry()
@@ -351,6 +392,7 @@ class RunFieldsView(QWidget):
             self.edited.add(name)  # Pending defaults must not overwrite restored choices.
             field = self.controls[name]
             field.setPlainText(value) if isinstance(field, QPlainTextEdit) else field.setText(value)
+        self.update_enabled()
 
     def saved_values(self):
         return {name: field.toPlainText() if isinstance(field, QPlainTextEdit) else field.text()

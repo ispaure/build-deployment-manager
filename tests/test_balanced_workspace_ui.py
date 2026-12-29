@@ -12,7 +12,7 @@ import unittest
 
 from PySide6.QtCore import Qt, QCoreApplication, QEvent, QThreadPool
 from PySide6.QtGui import QFont, QTextCursor
-from PySide6.QtWidgets import QApplication, QTabBar, QTabWidget, QWidget, QFormLayout, QLineEdit, QComboBox, QSpinBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QTabBar, QTabWidget, QWidget, QFormLayout, QLineEdit, QComboBox, QSpinBox
 
 from build_manager.accounts_ui import AccountsDialog
 from build_manager.configuration_ui import ConfigurationView
@@ -210,6 +210,31 @@ class BalancedWorkspaceTests(unittest.TestCase):
         notes = fields.controls['notes']
         self.assertGreaterEqual(notes.viewport().height(), notes.fontMetrics().lineSpacing() * 3)
         self.assertEqual(notes.toPlainText(), 'Keep these notes')
+
+    def test_a_dependent_switch_is_greyed_out_and_keeps_its_value(self):
+        from types import SimpleNamespace
+        from build_manager.apple_signing import run_fields
+        def view(**signing):
+            fields = RunFieldsView(SimpleNamespace(run_fields=run_fields(dict(apple_signing=dict(
+                bundle_id='org.example.app', signed_choice=['Mac'], **signing)))))
+            fields.update_context('advanced', [], 'Mac')
+            fields.show()
+            return fields, fields.controls['apple.signed'], fields.controls['apple.icloud']
+        fields, signed, icloud = view(icloud=True)
+        self.assertEqual((signed.text(), icloud.text(), icloud.isEnabled()), ('on', 'on', True))
+        signed.click()
+        self.assertEqual((icloud.isVisible(), icloud.isEnabled(), icloud.text()), (True, False, 'on'))
+        self.assertEqual(QCheckBox.text(icloud), 'Needs Signed.')
+        self.assertEqual(fields.saved_values(), {'apple.signed': 'off'})
+        signed.click()
+        self.assertEqual((icloud.isEnabled(), icloud.isChecked(), QCheckBox.text(icloud)), (True, True, ''))
+        fields.restore({'apple.signed': 'off', 'apple.icloud': 'off'})
+        self.assertEqual((icloud.isEnabled(), icloud.text()), (False, 'off'))
+        fields.update_context('advanced', [], 'Phone')
+        self.assertEqual((fields.values(), fields.isVisible()), ({}, False))
+        fields, signed, icloud = view()
+        self.assertEqual((icloud.isVisible(), icloud.isEnabled(), icloud.text()), (True, False, 'off'))
+        self.assertIn('no iCloud container', QCheckBox.text(icloud))
 
     def test_native_entries_scale_when_created_late_and_shrink_on_reset(self):
         install_font_refresh(self.app)

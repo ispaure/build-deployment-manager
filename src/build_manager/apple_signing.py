@@ -76,7 +76,10 @@ import time
 PREFIX = 'apple.'
 SECTION = 'Apple signing'
 AUTOMATIC = 'automatic'
-FIELDS = {'bundle_id', 'platform', 'icloud', 'icloud_container', 'entitlements', 'app_groups', 'keychain_groups', 'targets'}
+FIELDS = {'bundle_id', 'platform', 'icloud', 'icloud_container', 'entitlements', 'app_groups', 'keychain_groups', 'targets',
+          'signed_choice'}
+# The run inputs of the operations in signed_choice. iCloud shares its project setting's name, which is its default.
+SIGNED, ICLOUD = 'apple.signed', 'apple.icloud'
 TARGET_FIELDS = {'name', 'bundle_id', 'platform', 'icloud', 'icloud_container', 'entitlements', 'app_groups',
                  'keychain_groups'}
 PLATFORMS = ('ios', 'watchos', 'tvos')
@@ -120,12 +123,17 @@ def spec(descriptor):
         return None
     if not isinstance(declared, dict) or set(declared) - FIELDS or 'bundle_id' not in declared:
         raise ValueError('apple_signing declares bundle_id, and optionally platform, icloud, icloud_container, '
-                         'entitlements, app_groups, keychain_groups and targets.')
+                         'entitlements, app_groups, keychain_groups, targets and signed_choice.')
     result = _bundle(declared, 'apple_signing')
     platform = declared.get('platform', 'ios')
     if platform not in APP_PLATFORMS:
         raise ValueError('apple_signing.platform must be ios or tvos.')
     result['platform'] = platform
+    operations = declared.get('signed_choice', [])
+    if (not isinstance(operations, list) or any(not isinstance(name, str) or not name for name in operations)
+            or len(set(operations)) != len(operations)):
+        raise ValueError('apple_signing.signed_choice lists the operations that can also build unsigned.')
+    result['signed_choice'] = tuple(operations)
     targets = declared.get('targets', [])
     if not isinstance(targets, list):
         raise ValueError('apple_signing.targets must be a list.')
@@ -174,6 +182,49 @@ def _bundle(declared, where):
         raise ValueError(where + '.keychain_groups must list keychain group names without the team prefix.')
     return dict(bundle_id=declared['bundle_id'], icloud=declared.get('icloud', False), container=container,
                 entitlements=tuple(entitlements), app_groups=tuple(groups), keychain_groups=tuple(keychain))
+
+
+def run_fields(descriptor):
+    """The Signed and iCloud sync inputs of the operations that offer the choice; [] when none does."""
+    declared = spec(descriptor)
+    if not declared or not declared['signed_choice']:
+        return []
+    operations = list(declared['signed_choice'])
+    icloud = dict(id=ICLOUD, label='iCloud sync', kind='switch', default='on' if declared['icloud'] else 'off',
+                  operations=operations, enabled_when={SIGNED: 'on'},
+                  description="Sign with this app's own iCloud container, " + declared['container'] + '.')
+    if not declared['icloud']:
+        icloud['unavailable'] = 'This project has no iCloud container.'
+    return [dict(id=SIGNED, label='Signed', kind='switch', default='on', operations=operations,
+                 description="Sign with the project's Apple team. An unsigned build has no iCloud sync."), icloud]
+
+
+def run_defaults(descriptor, path):
+    """{input: 'on' or 'off'} where the project's own setting decides a run input's default."""
+    declared = spec(descriptor)
+    if not declared or not declared['signed_choice'] or not declared['icloud']:
+        return {}
+    return {ICLOUD: 'on' if saved_values(declared, path)[0][ICLOUD] else 'off'}
+
+
+def run_choice(descriptor, operation, overrides):
+    """build_values arguments for a run's signing inputs. ``operation`` is None for a delivery.
+
+    Raises when the run asks for an unsigned build, or one without iCloud, where that is not offered.
+    """
+    declared = spec(descriptor)
+    chosen = {name: overrides[name] for name in (SIGNED, ICLOUD) if name in (overrides or {})}
+    if not declared or not declared['signed_choice'] or not chosen:
+        return {}
+    if operation not in declared['signed_choice']:
+        if 'off' in chosen.values():
+            raise ValueError('Signed and iCloud sync can only be turned off for '
+                             + ', '.join(declared['signed_choice']) + '. A delivery is always signed.')
+        return {}
+    result = dict(signed=chosen.get(SIGNED, 'on') == 'on')
+    if ICLOUD in chosen:
+        result['icloud'] = chosen[ICLOUD] == 'on'
+    return result
 
 
 GENERAL_ENVIRONMENT = 'BUILD_MANAGER_APPLE_SIGNING'
@@ -822,7 +873,23 @@ def newest_certificate(team):
         return ''
 
 
-def build_values(descriptor, path, *, refresh=True, devices=None):
+def unsigned_values(declared, values, origins):
+    """What an unsigned build receives: nothing to sign with, and nothing only a signature can grant.
+
+    The team and its App Store Connect key stay, for a project that signs its Mac app for
+    Developer ID as a separate step.
+    """
+    nothing = dict(profile='', icloud_container='', entitlements=[], app_groups=[], keychain_groups=[],
+                   problems=[], distribution_profile='')
+    team = values['apple.team']
+    return dict(nothing, signed=False, team=team, bundle_id=declared['bundle_id'], platform=declared['platform'],
+                targets=[dict(nothing, name=target['name'], bundle_id=target['bundle_id'], platform=target['platform'])
+                         for target in declared['targets']],
+                distribution={}, xcodebuild_authentication=authentication_key(team) if team else [],
+                origins=dict(team=origins['apple.team'], profile=origins['apple.profile']))
+
+
+def build_values(descriptor, path, *, refresh=True, devices=None, signed=True, icloud=None):
     """The resolved signing a build receives, or None when the project has no Apple signing.
 
     ``refresh=False`` resolves from the installed profiles only, never asking Xcode for new
@@ -830,8 +897,11 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
     {platform: [UDID]} recipients (see run_devices): an iOS profile must cover the selected
     iPhones and iPads, and a tvOS profile the selected Apple TVs; a profile that misses one is
     remade by building to it, which registers it with the team. Other connected devices are
-    not required, but see cover_listed: listed devices are added when Xcode can. Only without ``devices`` (outside a run) does the iOS profile have to cover
-    every connected iPhone and iPad.
+    not required, but see cover_listed: listed devices are added when Xcode can. Only without
+    ``devices`` (outside a run) does the iOS profile have to cover every connected iPhone and iPad.
+
+    ``signed`` and ``icloud`` are the run's own choice (see run_choice); ``icloud=None`` follows the
+    project setting. The result says ``signed`` only for a project that offers the choice.
     """
     selected = devices
     declared = spec(descriptor)
@@ -839,6 +909,10 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
         return None
     origins = {}
     values, _ = saved_values(declared, path, origins=origins)
+    if not signed:
+        return unsigned_values(declared, values, origins)
+    if icloud is not None and declared['icloud']:
+        values = dict(values, **{ICLOUD: icloud})
     team = values['apple.team']
     resolved = resolve(declared, values)
     legacy = devices = None
@@ -869,6 +943,8 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
         profiles = installed_profiles()
         store = {(bundle['bundle_id'], bundle['platform']): app_store_profile(bundle, team, profiles)
                  for bundle in (declared, *declared['targets'])}
+    if declared['signed_choice']:
+        values_out['signed'] = True
     values_out.update(platform=declared['platform'],
                       distribution_profile=store.get((declared['bundle_id'], declared['platform']), ''))
     targets = []

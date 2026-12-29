@@ -113,6 +113,13 @@ class ManagerAPI:
                 choices = dict(choices, goal='validate', run_overrides={
                     key: value for key, value in choices.get('run_overrides', {}).items() if key not in delivery_only})
         inputs = dict(choices.get('run_overrides', {}))
+        # A preset also remembers the signing inputs of work it isn't set to do.
+        from .apple_signing import ICLOUD, SIGNED
+        for row in getattr(bridge, 'run_fields', ()):
+            if row['id'] not in (SIGNED, ICLOUD):
+                continue
+            if choices.get('goal', 'advanced') != 'advanced' or choices.get('operation') not in row['operations']:
+                inputs.pop(row['id'], None)
         if run_overrides is not None:
             from .run_fields import validate_overrides
             inputs.update(validate_overrides(bridge.run_fields, run_overrides))

@@ -245,6 +245,11 @@ given when you review a plan or a saved action.
 - **Delivery** groups destinations under headings and shows fields for selected recipients. Each destination keeps a one-sentence description; hover over it for the full text. Settings that still hold their saved value (from the project or the preset) fold into one **Saved settings** line. Select **Change…** to edit them; a changed value stays visible. Per-run text, such as the message for testers, is always shown. Deselecting a destination excludes its inputs from this run. Add any required platform shown for a selected destination.
 - **Options** holds applicable per-run values such as a focused test pattern, build number override or release identifier. Opening it shows the next build numbers the project would reserve. Persistent defaults belong in **Project settings…**.
 
+Some project operations also show **Signed** and **iCloud sync**, both on by
+default and saved with the preset. Turn off **Signed** for a build without your
+Apple team's signature; it has no iCloud sync, so that switch is greyed out and
+keeps its value for later. Deliveries are always signed.
+
 **Source**, **Platforms**, **Delivery** and **Options** stay at the top while their page scrolls.
 
 The overview shows proposed work. Select a card to open its matching input.

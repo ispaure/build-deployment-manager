@@ -121,6 +121,7 @@ def _slug(text):
 def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None):
     from dataclasses import replace
     from .command_project import command_phases, prepare_workspace, settings_identity
+    from .apple_signing import run_choice
     from .command_settings import effective, environment as settings_environment
     intent = values.get('intent') or {}
     for key in ('pattern', 'suite', 'release_tag', 'build_override'):
@@ -134,6 +135,7 @@ def plan(root, descriptor, values, cancelled, *, output_root=None, profile=None)
     selected = intent.get('destinations', [])
     testing = 'host' in intent.get('platforms', [])
     overrides = values.get('run_overrides') or {}
+    run_choice(descriptor, None, overrides)  # A delivery is always signed.
     settings = effective(descriptor, profile)[0]
     catalog = Path(profile).parents[2] / 'devices' if profile else Path('/nonexistent')
     root = Path(root).resolve()

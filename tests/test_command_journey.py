@@ -162,6 +162,46 @@ class CommandJourneyTests(unittest.TestCase):
         plan = self.bridge().make_plan('Package', 'host', 'Local', run_overrides={'devices.ios': DEVICES})
         self.assertEqual([p.id for p in plan.phases], ['package'])
 
+    def signed_choice(self):
+        data = self.descriptor()
+        data['apple_signing'] = dict(bundle_id='org.example.route', icloud=True, signed_choice=['Package'])
+        (self.root / 'build-project.json').write_text(json.dumps(data))
+        bridge = self.bridge()
+        from build_manager import apple_signing
+        for name, value in (('installed_profiles', []), ('authentication_key', [])):
+            patch = mock.patch.object(apple_signing, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return bridge
+
+    def test_a_run_can_build_unsigned_and_the_step_and_review_both_say_so(self):
+        bridge = self.signed_choice()
+        self.assertEqual([row['id'] for row in bridge.run_fields][-2:], ['apple.signed', 'apple.icloud'])
+        self.assertEqual(bridge.run_defaults()['apple.icloud'], 'on')
+        plan = bridge.make_plan('Package', 'host', 'Local', run_overrides={'apple.signed': 'off', 'apple.icloud': 'on'})
+        settings = json.loads(plan.phases[0].environment['BUILD_MANAGER_SETTINGS'])
+        self.assertEqual((settings['apple.signed'], settings['apple.icloud_container']), (False, ''))
+        # iCloud had no effect, so the record doesn't claim it was on.
+        self.assertEqual(plan.source['run_overrides'], {'apple.signed': 'off'})
+        with self.assertRaisesRegex(ValueError, 'only be turned off for Package'):
+            bridge.make_plan('Build', 'host', 'Local', run_overrides={'apple.signed': 'off'})
+        with self.assertRaisesRegex(ValueError, 'on or off'):
+            bridge.make_plan('Package', 'host', 'Local', run_overrides={'apple.signed': 'maybe'})
+
+    def test_a_delivery_is_always_signed(self):
+        bridge = self.signed_choice()
+        with self.assertRaisesRegex(ValueError, 'always signed'):
+            bridge.make_journey('deliver', ['host'], ['testflight'], run_overrides={'apple.signed': 'off'})
+        # A delivery preset may still remember the inputs from an earlier choice of work.
+        from build_manager.api import ManagerAPI
+        api = ManagerAPI(self.registry.directory)
+        key = bridge.key
+        api.save_preset('Ship', dict(goal='deliver', selected_platforms=['host'], selected_destinations=['testflight'],
+                                     run_overrides={'apple.signed': 'off'}), project=key)
+        with mock.patch('build_manager.bridge.ProjectBridge.make_journey', return_value='plan') as make:
+            api.prepare_preset('Ship', project=key)
+        self.assertNotIn('apple.signed', make.call_args.kwargs.get('run_overrides', {}))
+
 
 class DeviceInstallTests(unittest.TestCase):
     def test_install_records_an_attempt_and_refuses_a_repeat(self):

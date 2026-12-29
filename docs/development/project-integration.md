@@ -623,6 +623,7 @@ then, an older Manager fails with a clear "too old" message instead of a
 | 1.2 | `signing`: `xcodebuild_arguments`, `export_options`, `resign`, `verify`, `identity`. |
 | 1.3 | tvOS bundles (`--platform tvos`), designated requirements and CDHashes (`requirements`, `verify --requirement/--certificate/--cdhash`), Developer ID signing and notarization. |
 | 1.4 | `check_profiles` / `check-profiles [--distribution]`; `verify(automatic=True)` / `verify --automatic`, with `resolved` and `profile_changed` on each bundle; `resign(package, None, …)` signs an .app in place, and returns `identity_sha1`; `profile_gaps`, and `installed` on check-profiles rows; `missing_store_profiles`. |
+| 1.5 | `signed` in `signing.values`, `False` when the run chose an unsigned build. |
 
 Manager-side changes need no version, because a project gets them from the
 values it is given. Examples are the profile ranking by declared
@@ -803,8 +804,45 @@ A profile without a declared App Group is a problem and starts
 a refresh, which asks Xcode for the group. Development builds never use an App
 Store profile, and distribution never uses a development one.
 
+##### Builds that can also be unsigned
+
+List the operations that can build either way:
+
+```json
+"apple_signing": {"bundle_id": "com.example.game", "icloud": true,
+                  "signed_choice": ["Build Mac App"]}
+```
+
+Choose work then shows **Signed** and **iCloud sync** for those operations. Both
+are saved per preset, and both are on by default. iCloud sync starts from the
+project's own **iCloud saves** setting. While Signed is off it is greyed out and
+keeps its value. A project without `"icloud": true` always shows it greyed out,
+with the reason. From the command line, pass `--run-value apple.signed=off` or
+`--run-value apple.icloud=off`.
+
+The step reads the result, never the two inputs. Both keys are `apple.*` in
+`BUILD_MANAGER_SETTINGS`, or in the request's `apple_signing` without the prefix:
+
+| Run | `apple.signed` | `apple.icloud_container` |
+| --- | --- | --- |
+| Signed, iCloud sync on | `true` | the container |
+| Signed, iCloud sync off | `true` | `""` |
+| Not signed | `false` | `""`, whatever iCloud sync holds |
+
+- An unsigned run also gets an empty `profile` and no entitlements, App Groups,
+  keychain groups or `problems`, so a missing profile never stops it. It keeps
+  `team` and `xcodebuild_authentication`, for a separate Developer ID step.
+- With iCloud sync on, `icloud_container` is still empty when the profile lacks
+  the container; `problems` then says so.
+- `signed` is sent only by projects that declare `signed_choice`. Read a missing
+  value as `true`, as `buildkit.signing.values` does.
+- `signing resign`, `xcodebuild-args` and `export-options` refuse an unsigned run.
+- A delivery is always signed. Turning either input off for one, or for an
+  operation that isn't listed, is an error.
+
 Builds receive the resolved values:
 - `team`, `bundle_id`.
+- `signed`: see [above](#builds-that-can-also-be-unsigned).
 - `profile`: the UUID, or empty when none is usable.
 - `icloud_container`: empty when off or unavailable.
 - `entitlements`: the capabilities that are on.

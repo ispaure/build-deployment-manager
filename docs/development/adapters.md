@@ -19,6 +19,13 @@ these controls with validation settings. They use the existing per-preset
 option resets it to its declared default, rather than inheriting a prior preset's
 debug override. Projects own the choice's meaning and enforcement.
 
+A field of kind `switch` is a checkbox whose value is `on` or `off`, with a
+required `default`. `enabled_when` maps another input's ID to the value it must
+hold: until it does, the field is greyed out, says what it needs, keeps its
+value and isn't sent to the plan. `unavailable` greys it out for good and gives
+the reason. `apple_signing.signed_choice` uses these; see
+[builds that can also be unsigned](project-integration.md#builds-that-can-also-be-unsigned).
+
 Set `single_recipient: true` on a `multiselect` field for a delivery route
 that accepts one device per run. Both new and retained delivery use the same
 picker and send the usual JSON array of device IDs. Choosing another device

@@ -35,6 +35,70 @@ def resolve(values, profiles):
     return apple_signing.resolve(declared, dict({'apple.team': 'TEAM000001'}, **values), profiles)
 
 
+class SignedChoiceTests(unittest.TestCase):
+    CHOICE = dict(apple_signing=dict(bundle_id=APP, icloud=True, signed_choice=['Mac']))
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / 'profile.json'
+        apple_signing.save(self.CHOICE, self.path, {'apple.team': 'TEAM000001'})
+        for name, value in (('installed_profiles', [APP_CLOUD]), ('connected_devices', []),
+                            ('authentication_key', ['-key'])):
+            patch = mock.patch.object(apple_signing, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def settings(self, descriptor=None, **overrides):
+        descriptor = descriptor or self.CHOICE
+        chosen = apple_signing.run_choice(descriptor, 'Mac', {'apple.' + key: value for key, value in overrides.items()})
+        return json.loads(environment(descriptor, self.path, **chosen)[ENVIRONMENT])
+
+    def test_a_build_reads_what_the_run_chose(self):
+        def read(**overrides):
+            values = self.settings(**overrides)
+            return values['apple.signed'], values['apple.icloud_container']
+        self.assertEqual(read(), (True, CONTAINER))
+        self.assertEqual(read(signed='on', icloud='on'), (True, CONTAINER))
+        self.assertEqual(read(signed='on', icloud='off'), (True, ''))
+        self.assertEqual(read(signed='off', icloud='on'), (False, ''))
+
+    def test_an_unsigned_build_needs_no_profile_and_asks_xcode_for_nothing(self):
+        apple_signing.installed_profiles.return_value = []
+        with mock.patch.object(apple_signing, '_refreshed_resolution', side_effect=AssertionError):
+            values = self.settings(signed='off')
+        self.assertEqual((values['apple.problems'], values['apple.profile'], values['apple.entitlements']), ([], '', []))
+        self.assertEqual(values['apple.team'], 'TEAM000001')
+        from build_manager.buildkit import signing
+        with self.assertRaisesRegex(signing.SigningError, 'unsigned'):
+            signing.xcodebuild_arguments(signing.values(values))
+        self.assertTrue(signing.values({})['signed'])
+
+    def test_icloud_starts_from_the_project_setting_and_the_run_can_override_it(self):
+        self.assertEqual(apple_signing.run_defaults(self.CHOICE, self.path), {'apple.icloud': 'on'})
+        apple_signing.save(self.CHOICE, self.path, {'apple.icloud': False})
+        self.assertEqual(apple_signing.run_defaults(self.CHOICE, self.path), {'apple.icloud': 'off'})
+        self.assertEqual(self.settings()['apple.icloud_container'], '')
+        self.assertEqual(self.settings(icloud='on')['apple.icloud_container'], CONTAINER)
+
+    def test_a_project_without_a_container_builds_and_says_why_icloud_is_off(self):
+        plain = dict(apple_signing=dict(bundle_id=APP, signed_choice=['Mac']))
+        row = apple_signing.run_fields(plain)[1]
+        self.assertEqual((row['default'], row['unavailable']), ('off', 'This project has no iCloud container.'))
+        values = self.settings(plain, signed='on', icloud='on')
+        self.assertEqual((values['apple.signed'], values['apple.icloud_container'], values['apple.problems']), (True, '', []))
+
+    def test_only_listed_operations_offer_it_and_other_projects_see_no_change(self):
+        self.assertEqual(apple_signing.run_fields(DESCRIPTOR), [])
+        self.assertNotIn('apple.signed', self.settings(DESCRIPTOR))
+        for operation in ('Phone', None):
+            self.assertEqual(apple_signing.run_choice(self.CHOICE, operation, {'apple.signed': 'on'}), {})
+            with self.assertRaisesRegex(ValueError, 'only be turned off for Mac'):
+                apple_signing.run_choice(self.CHOICE, operation, {'apple.signed': 'off'})
+        with self.assertRaisesRegex(ValueError, 'signed_choice'):
+            apple_signing.spec(dict(apple_signing=dict(bundle_id=APP, signed_choice='Mac')))
+
+
 class DeclarationTests(unittest.TestCase):
     def test_container_defaults_to_one_per_app(self):
         self.assertEqual(apple_signing.spec(DESCRIPTOR)['container'], CONTAINER)

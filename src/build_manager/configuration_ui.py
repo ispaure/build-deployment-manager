@@ -834,7 +834,8 @@ class ConfigurationView(QWidget):
         for name, field in self.run_fields.controls.items():
             if name in self.run_fields.edited and name not in choices.get('run_overrides', {}):
                 from PySide6.QtWidgets import QPlainTextEdit
-                value = str(self.run_fields.defaults.get(name, '[]' if next(row for row in self.run_fields.fields if row['id'] == name).get('kind') == 'multiselect' else ''))
+                row = self.run_fields.rows[name]
+                value = str(self.run_fields.defaults.get(name, '[]' if row.get('kind') == 'multiselect' else row.get('default', '')))
                 field.setPlainText(value) if isinstance(field, QPlainTextEdit) else field.setText(value)
                 self.run_fields.edited.discard(name)
         self.run_fields.restore(choices.get('run_overrides', {}))

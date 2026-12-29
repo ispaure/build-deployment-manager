@@ -98,8 +98,6 @@ def normalize(descriptor):
     entries(descriptor)
     if any(key in descriptor for key in ('bridge', 'interpreter')):
         raise ValueError('Command projects cannot also declare a custom adapter.')
-    if 'run_fields' in descriptor and 'journey' not in descriptor:
-        raise ValueError('Command projects derive run fields from their journey; remove run_fields.')
     if 'test_suites' in descriptor and 'test_route' not in descriptor:
         raise ValueError('Command projects declare selectable suites only with a test_route.')
     expected = dict(platforms=['host'], operations=list(operations), backends={'host': ['Local']})
@@ -119,16 +117,21 @@ def normalize(descriptor):
         validate_caches(descriptor, expected['operations'])
     if 'capabilities' in descriptor and descriptor['capabilities'] != expected:
         raise ValueError('Command capabilities are derived from operations; remove conflicting capabilities.')
+    from .apple_signing import run_fields as signing_fields
+    from .run_fields import validate_fields
+    fields, journey = signing_fields(descriptor), None
     if 'journey' in descriptor:
         from .command_journey import derive
         from .journeys import validate_capability
-        from .run_fields import validate_fields
-        journey, fields = derive(descriptor, operations, result.get('test_route'))
-        if 'run_fields' in descriptor and descriptor['run_fields'] != fields:
-            raise ValueError('Command projects derive run fields from their journey; remove run_fields.')
+        journey, delivery_fields = derive(descriptor, operations, result.get('test_route'))
+        fields = delivery_fields + fields
         validate_capability(journey, expected)
+        result['journey'] = journey
+    if 'run_fields' in descriptor and descriptor['run_fields'] != fields:
+        raise ValueError('Command projects derive run fields from their journey and Apple signing; remove run_fields.')
+    if fields:
         validate_fields(fields, expected, journey)
-        result.update(journey=journey, run_fields=fields)
+        result['run_fields'] = fields
     return dict(result, capabilities=expected)
 
 
@@ -383,9 +386,12 @@ def make_plan(root, descriptor, values, cancelled=lambda: False, *, output_root=
         if 'command_storage' in descriptor:
             from .command_storage import check_fresh_scope
             check_fresh_scope(workspace, descriptor['command_storage'], operation)
-        from .apple_signing import run_devices
+        from .apple_signing import run_choice, run_devices
         from .command_settings import environment as settings_environment
-        settings = settings_environment(descriptor, profile, devices=run_devices(descriptor, values))
+        signing = run_choice(descriptor, operation, values.get('run_overrides'))
+        settings = settings_environment(descriptor, profile, devices=run_devices(descriptor, values), **signing)
+        if signing:  # Shown in the review and kept with the run.
+            identity['run_overrides'] = {'apple.' + name: 'on' if on else 'off' for name, on in signing.items()}
         phases = command_phases(root, descriptor, operation, snapshot, artifact_directory, settings)
         settings_identity(identity, settings)
         # A warning, not a refusal: the names may come from somewhere this cannot see.

@@ -8,6 +8,9 @@ from .credentials import reject_secrets
 from .identifiers import IDENTIFIER
 
 
+SWITCH = ('on', 'off')
+
+
 def validate_fields(fields, capabilities, journey=None):
     if not isinstance(fields, list):
         raise ValueError('Run fields must be a list.')
@@ -15,7 +18,7 @@ def validate_fields(fields, capabilities, journey=None):
     for row in fields:
         if (not isinstance(row, dict) or not isinstance(row.get('id'), str)
                 or not IDENTIFIER.fullmatch(row['id']) or row['id'] in seen
-                or row.get('kind','text') not in {'text','multiline','multiselect','choice'}
+                or row.get('kind','text') not in {'text','multiline','multiselect','choice','switch'}
                 or not isinstance(row.get('label'),str) or not row['label']):
             raise ValueError('Run fields need unique IDs, labels and supported input kinds.')
         for key in ('operations','destinations'):
@@ -36,7 +39,17 @@ def validate_fields(fields, capabilities, journey=None):
                     any(not isinstance(k, str) or not k or not isinstance(v, str) or not v for k, v in options.items())
                     or row.get('default') not in options):
                 raise ValueError('Choice inputs need named options and a declared default.')
+        if row.get('kind') == 'switch' and row.get('default') not in SWITCH:
+            raise ValueError('Switch inputs default to "on" or "off".')
+        if not isinstance(row.get('unavailable', ''), str) or not isinstance(row.get('enabled_when', {}), dict):
+            raise ValueError('enabled_when maps input IDs to values, and unavailable is a reason in words.')
         seen.add(row['id'])
+    for row in fields:
+        # A condition names another plain input, so there is never a chain or a loop to resolve.
+        for name, value in row.get('enabled_when', {}).items():
+            other = next((item for item in fields if item['id'] == name), None)
+            if other is None or name == row['id'] or other.get('enabled_when') or not isinstance(value, str):
+                raise ValueError('enabled_when must name another input that has no condition of its own.')
     reject_secrets(fields)
     for name, row in (journey or {}).get('destinations', {}).items():
         if row.get('package_variants') and not any(
@@ -61,11 +74,29 @@ def validate_overrides(fields, values):
     for row in fields:
         if row.get('kind') == 'choice' and row['id'] in values and values[row['id']] not in row['options']:
             raise ValueError('Choose a declared option for ' + row['label'] + '.')
+        if row.get('kind') == 'switch' and row['id'] in values and values[row['id']] not in SWITCH:
+            raise ValueError(row['label'] + ' is on or off.')
         if row.get('kind') == 'multiselect' and row['id'] in values:
             recipients = parse_multiselect_ids(values[row['id']])
             if row.get('single_recipient') and len(recipients) > 1:
                 raise ValueError('Choose one recipient for ' + row['label'] + '.')
     return dict(values)
+
+
+def disabled_reason(fields, row, values):
+    """Why an input has no effect now, or ''. ``values`` lacks inputs left at their default."""
+    if row.get('unavailable'):
+        return row['unavailable']
+    rows = {item['id']: item for item in fields}
+    unmet = [rows[name]['label'] for name, wanted in row.get('enabled_when', {}).items()
+             if values.get(name, rows[name].get('default', '')) != wanted]
+    return 'Needs ' + ' and '.join(unmet) + '.' if unmet else ''
+
+
+def applied_values(fields, values):
+    """``values`` without the inputs that have no effect; a preset still keeps what they held."""
+    rows = {row['id']: row for row in fields}
+    return {name: value for name, value in values.items() if not disabled_reason(fields, rows[name], values)}
 
 
 def parse_multiselect_ids(value):

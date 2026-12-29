@@ -73,7 +73,7 @@ def setting_section(name, entry, run_fields):
     # Choose work can override them per preset or run (Firebase group).
     if separator and delivery_provider(prefix) in DELIVERY_LABELS:
         return (*DELIVERY, DELIVERY_LABELS[delivery_provider(prefix)])
-    if name in run_fields or entry.get('section') in ('Defaults for new runs', 'Run defaults'):
+    if (name in run_fields and prefix != 'apple') or entry.get('section') in ('Defaults for new runs', 'Run defaults'):
         return RUN_DEFAULTS
     if name in ('distribution.app-store', 'distribution.google-play'):
         return (*DELIVERY, DELIVERY_LABELS[name.partition('.')[2]])

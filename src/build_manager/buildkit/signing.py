@@ -19,7 +19,8 @@ what a build needs, so no project looks up profiles, identities or teams itself:
     python -m build_manager.buildkit.signing identity [--distribution | --developer-id] [--profile UUID]
     python -m build_manager.buildkit.signing check-profiles [--distribution] [--platform tvos]
 
-verify --automatic and check-profiles need API 1.4.
+verify --automatic and check-profiles need API 1.4; ``signed`` in the values needs 1.5. It is
+False when the run chose an unsigned build, and signing for a device or the App Store then stops.
 
 macOS apps distributed outside the App Store (API 1.3):
 
@@ -116,7 +117,7 @@ def values(source=None, *, environment=None, directory=None):
         raise SigningError('Signing values must be a JSON object.')
     if any(key.startswith('apple.') for key in source):
         source = {key[len('apple.'):]: value for key, value in source.items() if key.startswith('apple.')}
-    result = dict(team=source.get('team') or '', bundle_id=source.get('bundle_id') or '',
+    result = dict(signed=source.get('signed') is not False, team=source.get('team') or '', bundle_id=source.get('bundle_id') or '',
                   profile=source.get('profile') or '', icloud_container=source.get('icloud_container') or '',
                   entitlements=list(source.get('entitlements') or ()), app_groups=list(source.get('app_groups') or ()),
                   keychain_groups=list(source.get('keychain_groups') or ()),
@@ -170,6 +171,8 @@ def missing_store_profiles(bundle_ids):
 
 
 def require_ready(signing):
+    if signing.get('signed') is False:
+        raise SigningError('This run builds unsigned (Signed is off). Check apple.signed before signing.')
     if signing['problems']:
         raise SigningError('Apple signing is not ready: ' + '; '.join(signing['problems']))
     if not (signing['team'] and signing['bundle_id']):

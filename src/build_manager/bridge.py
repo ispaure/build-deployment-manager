@@ -284,11 +284,13 @@ class ProjectBridge:
         request = dict(schema=1, action=action, values=values, account_defaults=account_defaults,
             settings_profile=str(self.registry.path.parent / row['name'] / 'profile.json'))
         if preparing and 'apple_signing' in descriptor:
-            from .apple_signing import build_values, run_devices
+            from .apple_signing import build_values, run_choice, run_devices
             # The project's builder signs with these and verifies the result itself. Only the
             # devices this run installs to must be in the profile, not every connected one.
             request['apple_signing'] = build_values(descriptor, request['settings_profile'],
-                                                    devices=run_devices(descriptor, values))
+                                                    devices=run_devices(descriptor, values),
+                                                    **run_choice(descriptor, values.get('operation'),
+                                                                 values.get('run_overrides')))
         from .registry import project_tools_directory
         request['tools_directory'] = str(project_tools_directory(descriptor['project_id']))
         if preparing and 'results_layout' in row:
@@ -467,8 +469,9 @@ class ProjectBridge:
     def normalize_run_overrides(self, options):
         """Validate options['run_overrides'] in place against the declared run fields."""
         if 'run_overrides' in options:
-            from .run_fields import validate_overrides
-            options['run_overrides'] = validate_overrides(self.run_fields, options['run_overrides'])
+            from .run_fields import applied_values, validate_overrides
+            options['run_overrides'] = applied_values(
+                self.run_fields, validate_overrides(self.run_fields, options['run_overrides']))
 
     def retained_delivery_plan(self, run_directory, destinations, run_overrides=None):
         """Prepare delivery of a saved run to destinations, asking the adapter for its plan."""
@@ -478,10 +481,13 @@ class ProjectBridge:
 
     def run_defaults(self, *, cancelled=lambda: False):
         """Return run-field defaults, from the adapter for dynamic inputs or else from settings."""
+        from .apple_signing import ICLOUD, run_defaults
+        signing = (run_defaults(self.descriptor, self.settings_profile_path())
+                   if any(field['id'] == ICLOUD for field in self.run_fields) else {})
         if self.descriptor.get('dynamic_run_inputs') is True:
-            return self.call('run_defaults', cancelled=cancelled, timeout=30)
+            return dict(self.call('run_defaults', cancelled=cancelled, timeout=30), **signing)
         rows = self.load_settings(cancelled=cancelled)
-        return {field['id']:rows[field['id']]['value'] for field in self.run_fields if field['id'] in rows}
+        return {**{field['id']: rows[field['id']]['value'] for field in self.run_fields if field['id'] in rows}, **signing}
 
     def run_choices(self, *, cancelled=lambda: False):
         """Return the adapter's choices for multiselect run fields, or {} when there are none.

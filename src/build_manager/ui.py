@@ -1267,6 +1267,8 @@ class ManagerPanel(QWidget):
                         *self.configuration.destination_checks.values(), *self.configuration.run_controls.values(),
                         *self.configuration.run_fields.controls.values()):
             control.setEnabled(editable)
+        if editable:
+            self.configuration.run_fields.update_enabled()  # Some inputs depend on another.
         for control in (self.app_settings, self.settings, self.verify, self.storage_button,
                         self.resume, self.prepare, self.start, self.continue_run):
             control.setEnabled(not busy)

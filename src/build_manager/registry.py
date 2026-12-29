@@ -139,6 +139,9 @@ def read_project_descriptor(root):
     from .journeys import validate_capability
     validate_capability(data.get('journey'), capabilities)
     from .run_fields import validate_fields
+    from .apple_signing import run_fields as signing_fields
+    if signing_fields(data):
+        data['run_fields'] = [*data.get('run_fields', []), *signing_fields(data)]
     validate_fields(data.get('run_fields', []), capabilities, data.get('journey'))
     if 'test_route' in data:
         from .test_route import validate as validate_test_route
