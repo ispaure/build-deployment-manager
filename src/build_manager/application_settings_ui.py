@@ -5,7 +5,7 @@
 from pathlib import Path
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QFont
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QApplication, QDialog, QDialogButtonBox, QFormLayout,
     QLabel, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 from .profiles import load_profile, save_profile
 from .ui_components import style_dialog_buttons, install_font_refresh, style_utilities
@@ -70,6 +70,12 @@ class ApplicationSettingsDialog(QDialog):
         form.addRow('Test workers on this computer', self.host_workers)
         self.platform_workers.setToolTip('Combined ceiling for participating test phases on one platform, including separate runs.')
         self.host_workers.setToolTip('Shared ceiling across platforms and runs. Native builds and other applications need CPU headroom.')
+        self.notifications = QCheckBox('Notify me when a run or transfer finishes, fails or needs an unlock')
+        self.notifications.setToolTip('Shown by this computer while the Manager is open.')
+        from .notifications import enabled, supported
+        self.notifications.setChecked(enabled(self.path.parent))
+        if supported():
+            form.addRow('Notifications', self.notifications)
         layout.addLayout(form)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -123,7 +129,9 @@ class ApplicationSettingsDialog(QDialog):
         try:
             from .test_workers import configure
             configure(dict(per_platform=self.platform_workers.value(), host=self.host_workers.value()), self.worker_directory)
-            save_profile(self.path, {'text_size': self.size.value()}, allowed={'text_size'})
+            save_profile(self.path, {'text_size': self.size.value(),
+                         **({'notifications': True} if self.notifications.isChecked() else {})},
+                         allowed={'text_size', 'notifications'})
             apply_preferences(QApplication.instance(), self.path)
         except (OSError, ValueError, RuntimeError) as error:
             self.status.setText(str(error))

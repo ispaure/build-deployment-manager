@@ -68,6 +68,8 @@ def package_facts(path, *, signing=True):
                         ['/usr/bin/security', 'cms', '-D', '-i', str(copy)], stderr=subprocess.DEVNULL, timeout=30))
                 facts.update(udids=[value.replace('-', '').casefold() for value in data.get('ProvisionedDevices', [])],
                              all_devices=bool(data.get('ProvisionsAllDevices')))
+                if data.get('ExpirationDate'):
+                    facts['expires'] = data['ExpirationDate'].isoformat() + '+00:00'
             return facts
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, plistlib.InvalidFileException,
             subprocess.SubprocessError):
@@ -86,6 +88,10 @@ def find_package(build, *, checked=True):
                 return path
         except OSError:
             continue
+    from .kept_builds import find
+    path = find(build['sha256'])
+    if path is not None and (not checked or file_sha256(path) == build['sha256']):
+        return path
     raise CannotInstall('The latest build is no longer on this Mac: storage cleanup removed it. Build the app again.')
 
 
@@ -305,11 +311,12 @@ def _send(registry, entry, rows, operation, *, cancelled, event, run):
             continue
         waiting.append((row, facts, activity.Record(
             activity.TRANSFERS, state='queued', device=device, device_name=entry['label'], platform=entry['platform'],
-            detail='', package='', size=0, version='', build='', operation_id='', **facts)))
+            detail='', package='', size=0, version='', build='', operation_id='', request=True, **facts)))
     for row, facts, transfer in waiting:
         workspace = output = None
+        stop = activity.Stop(transfer, cancelled)
         try:
-            if cancelled is not None and cancelled.is_set():
+            if stop.is_set():
                 raise CannotInstall('Stopped before it started.')
             transfer.update(state='preparing')
             bridge = ProjectBridge(registry, row['project_key'])
@@ -321,19 +328,26 @@ def _send(registry, entry, rows, operation, *, cancelled, event, run):
                 plan = project_plan(bridge, row, device)
             output = prepare_writer(bridge.root, bridge.checked_results_directory()) / run_name(operation)
             transfer.update(run=str(output))
-            report = run(plan, output, confirmed=True, cancelled=cancelled, event=event)
+            report = run(plan, output, confirmed=True, cancelled=stop.event, event=event)
             passed = report['status'] == 'passed'
             detail = '' if passed else run_failure(report)
             state = 'installed' if passed else 'failed'
         except Exception as error:  # one app's problem never stops the next one
             passed, state, detail = False, 'failed', activity_text(error)
+        finally:
+            stop.close()
+        if not passed and stop.is_set():
+            state, detail = 'cancelled', ('Cancelled before anything was sent.' if output is None else
+                                          'Cancelled. The device keeps the build it had unless the copy had just finished.')
         if passed and workspace is not None:
             shutil.rmtree(workspace, ignore_errors=True)  # its receipt is kept with the run
         # When the installer wrote its own record, readers show that one instead (activity.transfers).
         transfer.close(keep=True, state=state, detail=detail)
         results.append(dict(facts, status=state, detail=detail, run=str(output) if output else ''))
     failed = any(row['status'] == 'failed' for row in results)
-    return dict(device=device, label=entry['label'], status='failed' if failed else 'passed', results=results)
+    stopped = any(row['status'] == 'cancelled' for row in results)
+    return dict(device=device, label=entry['label'], status='failed' if failed else 'cancelled' if stopped else 'passed',
+                results=results)
 
 
 def activity_text(error):

@@ -144,7 +144,7 @@ change requires another review.
 | Retry an eligible device installation with the same app and device | `retry-device RUN --step INSTALL_STEP --output NEW_PLAN`. For supported Android recovery, add `--connection IP:PORT`. |
 | Install the newest kept build of apps already on a listed device | `install-latest --device DEVICE_ID --all`, or `--app BUNDLE_ID`. This lists them; add `--confirm` to install. `--device-wait SECONDS` waits for a locked device. |
 | Install the build one saved run made on a listed device, even if it doesn't have the app yet | `send-build RUN --project PROJECT --device DEVICE_ID`. This lists the run's builds; add `--confirm` to install. |
-| List device transfers running now and recently finished | `transfers` |
+| List device transfers running now and recently finished | `transfers`. Add `--cancel REQUEST` to stop one started directly. |
 | Deliver eligible saved inputs to a new destination or recipients | `retained-delivery RUN --project PROJECT --destination ID --output NEW_PLAN`. Add declared recipient `--run-value` options as needed. |
 
 `install-latest` needs no separate plan: each app becomes its own saved run, one

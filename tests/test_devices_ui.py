@@ -35,7 +35,7 @@ class DevicesPageTests(unittest.TestCase):
     def row(self, app, *, status='source_differs', kept=True, source='Development'):
         path = str(self.package) if kept else '/gone/App.ipa'
         return dict(app=app, project=app.title(), platform='ios', build_status=status, source=source, version='1',
-                    build='1', installer='manager', newer=None, sha256='a', installed_at='2026-12-20T08:00:00+00:00',
+                    build='1', installer='manager', newer=None, operation='', sha256='a', installed_at='2026-12-20T08:00:00+00:00',
                     latest_build=dict(sha256='b', paths=[path], built_at='2026-12-22T08:00:00+00:00'))
 
     def show(self, *rows):
@@ -72,6 +72,37 @@ class DevicesPageTests(unittest.TestCase):
         self.assertEqual(first(self.row('one', kept=False)), ('Install latest build', False))
         self.view.transfers.rows = [dict(live=True, device=DUO, app='one')]
         self.assertEqual(first(self.row('one')), ('Already being sent', False))
+
+    def test_the_grid_shows_every_app_on_every_device_and_sends_to_an_empty_cell(self):
+        have = dict(self.row('one'), project_key='example')
+        have['latest_build'].update(step='build', run='/run/result.json')
+        self.view.installs = [have]
+        self.view.device_builds = lambda device: [have] if device == DUO else []
+        self.view.tabs.setCurrentIndex(2)
+        self.view.show_grid()
+        item = self.view.grid.topLevelItem(0)
+        self.assertEqual([item.text(column) for column in range(3)], ['One', 'Older', '—'])
+        menu = self.view.cell_menu(PAD, 'one')
+        self.assertEqual(self.menu(menu), [('Install latest build', True)])
+        with mock.patch.object(self.view, 'send_build') as send:
+            menu.actions()[0].trigger()
+        self.assertEqual((send.call_args.args[0], send.call_args.args[3]), ('example', [PAD]))
+        have['latest_build']['paths'] = ['/gone/App.ipa']
+        self.assertFalse(any(enabled for _, enabled in self.menu(self.view.cell_menu(PAD, 'one'))))
+
+    def test_a_copy_about_to_stop_opening_says_so(self):
+        from datetime import datetime, timedelta, timezone
+        self.show(self.row('one'))
+        self.view.expiries = {'a': (datetime.now(timezone.utc) + timedelta(days=5, hours=1)).isoformat()}
+        self.view.update_list()
+        self.view.list.setCurrentItem(self.view.list.topLevelItem(0))
+        self.assertIn('expires in 5 days', self.view.builds.topLevelItem(0).text(3))
+
+    def test_only_a_direct_transfer_offers_cancel(self):
+        view = self.view.transfers
+        live = dict(id='1', live=True, state='copying', device=DUO, app='one', started_at='2026-12-20T08:00:00+00:00')
+        self.assertEqual(self.menu(view.build_menu(live)), [('Part of a run: cancel it from the run', False)])
+        self.assertEqual(self.menu(view.build_menu(dict(live, request='1'))), [('Cancel transfer', True)])
 
     def test_replacing_a_store_copy_asks_first(self):
         with mock.patch.object(self.view, 'install_latest') as send, \

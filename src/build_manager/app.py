@@ -185,6 +185,9 @@ class ManagerWindow(QWidget):
         self.home_tabs.addTab(self.devices, 'Devices')
         self.home_tabs.setTabToolTip(0, 'Projects, open runs and run history')
         self.home_tabs.setTabToolTip(1, 'Test devices: the builds each project last installed and whether they can be reached')
+        from .application_settings_ui import preferences_path
+        from .notifications import Notifier
+        self.notifier = Notifier(preferences_path(self).parent, self)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.home_tabs)
         self.pages.addWidget(self.run_workspace)

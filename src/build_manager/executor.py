@@ -351,9 +351,15 @@ class Executor:
         with workspace_lock(output / 'supervisor.lock'), digest_scope(), activity.Record(
                 activity.RUNS, state='running', project=plan.project, project_id=plan.adapter.get('project_id') or '',
                 checkout=plan.adapter.get('checkout') or '', operation=plan.operation, output=str(output.resolve())):
-            return self._run_locked(plan, output, engine=engine, resume=resume,
+            report = self._run_locked(plan, output, engine=engine, resume=resume,
                 approvals=approvals, reconcile=reconcile, engine_review=engine_review, retry_failed=retry_failed,
                 preset=preset)
+            from .kept_builds import keep
+            try:
+                keep(output / 'result.json')
+            except Exception:  # a convenience copy never changes a run's outcome
+                pass
+            return report
 
     def _run_locked(self, plan, output, *, engine, resume, approvals, reconcile, engine_review, retry_failed, preset=None):
         from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED

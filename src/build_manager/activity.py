@@ -27,7 +27,7 @@ SILENT = 60  # seconds without a beat before a record whose process still exists
 KEEP = 200
 KEEP_DAYS = 14
 TRANSFERS, RUNS, EMULATORS = 'transfers', 'runs', 'emulators'
-FINISHED = ('installed', 'failed', 'not_installed', 'interrupted')
+FINISHED = ('installed', 'failed', 'not_installed', 'cancelled', 'interrupted')
 RECORD = re.compile(r'[0-9a-f]{32}\.json')
 MAX_BYTES = 65536
 
@@ -93,6 +93,8 @@ class Record:
             if self.stopped.is_set():
                 return
             self.stopped.set()
+            if self.path is not None:
+                self.path.with_suffix('.cancel').unlink(missing_ok=True)
             if keep:
                 self.values.update(facts, finished_at=now())
                 self._write()
@@ -163,11 +165,62 @@ def transfers(*, root=None, runs=()):
     an older Manager, writes no record of its own.
     """
     rows = read(TRANSFERS, root=root)
+    requests = {row['id']: row for row in rows if row.get('request')}
+    for row in requests.values():
+        row['request'] = row['id']
     replaced = {row.get('parent') for row in rows if row.get('parent')}
+    for row in rows:
+        request = requests.get(row.get('parent'))
+        if request is None:
+            continue
+        row.update(request=request['id'], run=request.get('run', ''), device_name=request.get('device_name', ''))
+        if request.get('finished_at') and row.get('state') != 'installed':
+            # The request knows how it ended, also when its installer was stopped.
+            row.update(state=request['state'], detail=request.get('detail') or row.get('detail') or '', live=False,
+                       finished_at=request['finished_at'])
+        elif request.get('live') and row.get('state') == 'interrupted':
+            row.update(state='verifying', live=True)
     known = {row.get('operation_id') for row in rows if row.get('operation_id')}
     rows = [row for row in rows if row['id'] not in replaced]
     rows += [row for row in runs if row.get('operation_id') not in known]
     return sorted(rows, key=lambda row: (not row.get('live'), _reversed(row.get('started_at', ''))))
+
+
+def request_cancel(identifier, *, root=None):
+    """Ask the process behind a direct transfer (transfers()['request']) to stop it, wherever it runs."""
+    folder = directory(TRANSFERS, root)
+    if folder is None or not RECORD.fullmatch(str(identifier) + '.json'):
+        raise ValueError('Choose a transfer from the list.')
+    row = next((row for row in read(TRANSFERS, root=root) if row['id'] == identifier), None)
+    if row is None or not row['live'] or not row.get('request'):
+        raise ValueError('This transfer is no longer running, or it belongs to a run. Cancel the run instead.')
+    (folder / (identifier + '.cancel')).touch()
+
+
+class Stop:
+    """One transfer's stop signal: its own cancel request, or its whole command being stopped."""
+
+    def __init__(self, record, outer=None):
+        self.event, self.ended = Event(), Event()
+        self.flag = record.path.with_suffix('.cancel') if record.path else None
+        self.outer = outer
+        self._look()
+        Thread(target=self._watch, daemon=True).start()
+
+    def _look(self):
+        if self.outer is not None and self.outer.is_set() or self.flag is not None and self.flag.exists():
+            self.event.set()
+
+    def _watch(self):
+        while not self.ended.wait(.5) and not self.event.is_set():
+            self._look()
+
+    def is_set(self):
+        self._look()
+        return self.event.is_set()
+
+    def close(self):
+        self.ended.set()
 
 
 def _reversed(text):
@@ -228,6 +281,7 @@ def prune(kind, *, root=None, clock=time.time):
         if kind != TRANSFERS or old or index >= KEEP:
             try:
                 path.unlink()
+                path.with_suffix('.cancel').unlink(missing_ok=True)
             except OSError:
                 pass
 

@@ -780,6 +780,11 @@ def _install(platform, device, package, receipt, identity, open_app, budget, sha
         raise NotInstalled(str(error) + ' Nothing was installed.') from error
     record = dict(schema=1, device=device, package=str(package), package_sha256=file_sha256(package), **prepared,
                   operation=os.environ.get('BUILD_MANAGER_OPERATION_ID'))
+    if platform != 'android':
+        from .latest_install import package_facts
+        expires = package_facts(package).get('expires')
+        if expires:
+            record['profile_expires'] = expires  # when this copy stops opening
     write_json(attempt, dict(record, status='unknown'))
     transfer.update(state='copying', app=record.get('bundleIdentifier') or record.get('packageName') or identity or '',
                     version=str(record.get('version') or record.get('versionName') or ''),

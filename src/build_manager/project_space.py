@@ -143,6 +143,7 @@ def shared_locations(home=None):
     path is a folder or file to measure, or a callable returning a SpaceNode.
     Everything here is measured only; nothing offers to delete it.
     """
+    from .kept_builds import folder as kept_builds
     from .storage_inventory import storage_index_path
     home = Path(home or Path.home())
     return [('iOS simulators (shared)', partial(simulator_space, home / 'Library/Developer/CoreSimulator/Devices'),
@@ -155,6 +156,8 @@ def shared_locations(home=None):
              'Symbols Xcode copies from each connected iOS version; measured only'),
             ('Gradle caches (shared)', home / '.gradle',
              'Gradle downloads and build caches for every Android project; measured only'),
+            *([('Latest device builds', kept, 'The newest installable build of each app, so it can be sent to another '
+                'device after cleanup; a newer build replaces it')] if (kept := kept_builds()) else []),
             ("Manager's storage index", storage_index_path(),
              'The Manager\'s own index of build storage measurements; measured only')]
 

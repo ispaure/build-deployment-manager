@@ -17,6 +17,8 @@ from .ui_components import HeadingLabel, style_button
 
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 REACHABLE_COLOURS = {True: DOT_COLOURS['passed'], False: DOT_COLOURS[None], None: DOT_COLOURS['awaiting_review']}
+GRID_WORDS = {'latest': 'Latest', 'same_source': 'Latest source', 'source_differs': 'Older', 'source_unknown': 'Unknown',
+              'on_device': 'On device'}
 BUILD_STATES = {
     'source_differs': (0, 'Source differs', DOT_COLOURS['awaiting_review']),
     'source_unknown': (1, 'Source unknown', DOT_COLOURS[None]),
@@ -71,9 +73,23 @@ class ReadInstalls(QRunnable):
             return
         self.results.put(('devices', devices, ''))
         try:
-            self.results.put(('installs', install_history(self.registry, self.cancelled.is_set), ''))
+            installs = install_history(self.registry, self.cancelled.is_set)
+            self.results.put(('installs', installs, ''))
         except Exception as error:
             self.results.put(('installs', [], str(error)))
+            self.results.put(('expiries', {}, ''))
+            return
+        from .device_inventory import device_builds
+        from .expiry import installed_expiry
+        expiries = {}
+        try:
+            for device in devices:
+                for row in device_builds(installs, device['id']):
+                    if row['sha256'] not in expiries and not self.cancelled.is_set():
+                        expiries[row['sha256']] = installed_expiry(row)
+        except Exception:  # a missing expiry only loses its warning
+            pass
+        self.results.put(('expiries', expiries, ''))
 
 
 class ReadStatuses(QRunnable):
@@ -251,10 +267,23 @@ class DevicesView(QWidget):
         self.transfers = TransfersView(registry, self)
         self.tabs.addTab(self.transfers, 'Transfers')
         self.tabs.setTabToolTip(1, 'Apps being sent to any device now, from here, a run or the command line')
+        # Every app against every device of the chosen platform.
+        self.grid = QTreeWidget()
+        self.grid.setRootIsDecorated(False)
+        self.grid.setAccessibleName('Which device has which build')
+        self.grid.setStyleSheet('QTreeWidget::item { padding: 4px 2px; }')
+        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self.grid_popup)
+        self.grid.itemDoubleClicked.connect(self.open_cell)
+        self.tabs.addTab(self.grid, 'All devices')
+        self.tabs.setTabToolTip(2, 'Which device has which build of every app. Right-click a cell to send one.')
+        self.tabs.currentChanged.connect(lambda *_: self.show_grid())
         self.transfers.counted.connect(self.count_transfers)
         self.transfers.settled.connect(self.refresh)
         self.transfers.retry_requested.connect(lambda device, app: self.install_latest(device, [app]))
         body.addWidget(self.tabs, 1)
+        self.reading_expiries = False
+        self.expiries = {}  # package SHA-256: when its signing expires
         self.sending = set()  # (device, app or None) asked for here and not finished
         self.signals = InstallSignals()
         self.signals.finished.connect(self.install_finished)
@@ -300,7 +329,7 @@ class DevicesView(QWidget):
     def refresh(self):
         if self.job is not None:
             self.job.cancelled.set()
-        self.loading = True
+        self.loading = self.reading_expiries = True
         self.observed.clear()
         self.app_errors.clear()
         self.job = ReadInstalls(self.registry, self.results)
@@ -327,6 +356,8 @@ class DevicesView(QWidget):
                 elif kind == 'installs':
                     self.installs, self.loading = value, False
                     self.error = self.error or error
+                elif kind == 'expiries':
+                    self.expiries, self.reading_expiries = value, False
                 elif kind == 'statuses':
                     self.statuses, self.status_error, self.checking = value, error, False
                 elif kind == 'apps':
@@ -338,7 +369,7 @@ class DevicesView(QWidget):
                 self.check_apps()
         except Empty:
             pass
-        if not self.loading and not self.checking and not self.reading_apps:
+        if not self.loading and not self.checking and not self.reading_apps and not self.reading_expiries:
             self.timer.stop()
 
     def showEvent(self, event):
@@ -361,6 +392,74 @@ class DevicesView(QWidget):
         self.timer.stop()
         if self.job is not None:
             self.job.cancelled.set()
+
+    # Every device ---------------------------------------------------------------
+
+    def show_grid(self):
+        """Apps down, devices across; drawn only while its tab shows."""
+        if self.tabs.currentWidget() is not self.grid:
+            return
+        devices = self.shown_devices()
+        held = {} if self.loading else {device['id']: {row['app']: row for row in self.device_builds(device['id'])}
+                                        for device in devices}
+        names = {app: row['project'] for rows in held.values() for app, row in rows.items()}
+        self.grid.clear()
+        self.grid.setColumnCount(len(devices) + 1)
+        self.grid.setHeaderLabels(['App', *(device['label'] for device in devices)])
+        for app, name in sorted(names.items(), key=lambda pair: (pair[1].casefold(), pair[0])):
+            item = QTreeWidgetItem([name])
+            item.setData(0, Qt.ItemDataRole.UserRole, app)
+            item.setToolTip(0, app)
+            for column, device in enumerate(devices, 1):
+                row = held[device['id']].get(app)
+                item.setData(column, Qt.ItemDataRole.UserRole, device['id'])
+                if row is None:
+                    item.setText(column, '—')
+                    item.setToolTip(column, 'Not installed, as far as the Manager knows.')
+                    continue
+                _, text, colour = BUILD_STATES[row['build_status']]
+                store = row.get('source') if row.get('source') in ('TestFlight', 'App Store', 'App Store / TestFlight') else ''
+                item.setText(column, store or GRID_WORDS[row['build_status']])
+                item.setIcon(column, self.icon(colour))
+                item.setToolTip(column, version_text(row) + ' · ' + (store or text))
+            self.grid.addTopLevelItem(item)
+        for column in range(self.grid.columnCount()):
+            self.grid.resizeColumnToContents(column)
+
+    def open_cell(self, item, column):
+        """Double-click: that device's own page."""
+        device = item.data(column, Qt.ItemDataRole.UserRole) if column else None
+        for index in range(self.list.topLevelItemCount()):
+            if device and self.list.topLevelItem(index).data(0, Qt.ItemDataRole.UserRole) == device:
+                self.list.setCurrentItem(self.list.topLevelItem(index))
+                self.tabs.setCurrentIndex(0)
+
+    def cell_menu(self, device, app):
+        """The app's own menu where the device has it; otherwise send it the newest build another device got."""
+        row = next((row for row in self.device_builds(device) if row['app'] == app), None)
+        if row is not None:
+            return self.build_menu(device, row)
+        from .latest_install import missing_reason
+        menu = QMenu(self)
+        platform = next(entry['platform'] for entry in self.devices if entry['id'] == device)
+        known = next((row for row in self.installs if row['app'] == app and row['platform'] == platform), None)
+        build = (known or {}).get('latest_build') or {}
+        if self.busy(device, app):
+            menu.addAction('Already being sent').setEnabled(False)
+        elif not build.get('step') or missing_reason(known):
+            menu.addAction('Install latest build').setEnabled(False)
+            menu.addAction((missing_reason(known) if build.get('step') else '')
+                           or 'No kept build to send. Start a run and choose this device.').setEnabled(False)
+        else:
+            menu.addAction('Install latest build', lambda: self.send_build(
+                known['project_key'], build['run'], dict(build, app=app), [device]))
+        return menu
+
+    def grid_popup(self, point):
+        item, column = self.grid.itemAt(point), self.grid.columnAt(point.x())
+        if item is not None and column > 0 and not self.loading:
+            self.popup(self.cell_menu(item.data(column, Qt.ItemDataRole.UserRole), item.data(0, Qt.ItemDataRole.UserRole)),
+                       self.grid, point)
 
     # Sending builds -------------------------------------------------------------
 
@@ -551,6 +650,7 @@ class DevicesView(QWidget):
             hint = 'No test devices yet. ' + hint
         self.hint.setText(hint)
         self.show_device()
+        self.show_grid()
 
     def show_device(self, *_):
         device = next((row for row in self.devices if row['id'] == self.current_id()), None)
@@ -563,6 +663,7 @@ class DevicesView(QWidget):
             self.empty.setText('')
             return
         from .device_inventory import PLATFORM_LABELS
+        from .expiry import WARN_DAYS, days_left, left_text
         from .workflow_icons import SOURCES, install_source
         status = self.statuses.get(device['id']) or {}
         self.title.setText(device['label'])
@@ -607,7 +708,14 @@ class DevicesView(QWidget):
             item.setToolTip(2, local_time(built_at) or 'Build time is unavailable in the saved records.')
             if installed_at:
                 item.setToolTip(4, local_time(installed_at) + (' · ' + row['operation'] if row['operation'] else ''))
+            days = None if install_source(row) not in ('Build Manager', 'Manager receipt') else days_left(
+                self.expiries.get(row['sha256'], ''))
+            if days is not None and days <= WARN_DAYS:
+                item.setText(3, text + ' · ' + left_text(days))
+                item.setIcon(3, self.icon(BUILD_STATES['source_differs'][2]))
             details = [f"Installed here: {version_text(row)}"]
+            if days is not None:
+                details.append('Its signing ' + left_text(days) + '; the app then stops opening until it is installed again.')
             if row['sha256']:
                 details[0] += f", package {row['sha256'][:12]}"
             if newer := row.get('newer'):

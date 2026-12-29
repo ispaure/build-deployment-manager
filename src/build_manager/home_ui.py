@@ -1,5 +1,6 @@
 """Home: every registered project, what is running and each project's saved runs."""
 from datetime import datetime, timezone
+from time import monotonic
 from queue import Empty, Queue
 from threading import Event
 
@@ -270,6 +271,21 @@ class ReadActive(QRunnable):
             self.results.put([])
 
 
+class ReadNotes(QRunnable):
+    """Expiry warnings for every project, from saved runs and installed signing profiles."""
+
+    def __init__(self, registry, histories, results):
+        super().__init__()
+        self.registry, self.histories, self.results = registry, histories, results
+
+    def run(self):
+        from .expiry import project_notes
+        try:
+            self.results.put(project_notes(self.registry, self.histories))
+        except Exception:  # a warning that can't be worked out never hides the page
+            self.results.put({})
+
+
 def live_signature():
     """Changes when a run starts or ends anywhere on this Mac; cheap enough to ask every two seconds."""
     from .activity import live_runs
@@ -319,6 +335,7 @@ class HomeView(QWidget):
         self.watch_timer.timeout.connect(self.watch)
         self.active_devices, self.active_results, self.reading_active = [], Queue(), False
         self.watched = 0
+        self.notes, self.note_results, self.notes_read = {}, Queue(), None
         self.live_views = {}
 
         layout = QVBoxLayout(self)
@@ -442,6 +459,12 @@ class HomeView(QWidget):
         self.active_list.itemActivated.connect(lambda item: self.open_run_requested.emit(item.data(Qt.ItemDataRole.UserRole)))
         active.addWidget(self.active_list)
         body.addWidget(self.active_box)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setAccessibleName('Expiry warnings')
+        self.note.setStyleSheet('color: ' + DOT_COLOURS['awaiting_review'] + ';')
+        self.note.hide()
+        body.addWidget(self.note)
 
         self.devices_box = QFrame()
         running = QVBoxLayout(self.devices_box)
@@ -624,6 +647,16 @@ class HomeView(QWidget):
             self.show_active()
         except Empty:
             pass
+        try:
+            self.notes = self.note_results.get_nowait()
+            self.show_notes()
+        except Empty:
+            pass
+        # Dates move slowly: once the history is in, then every hour.
+        if (not self.timer.isActive() and self.history and all(rows is not None for rows in self.history.values())
+                and (self.notes_read is None or monotonic() - self.notes_read > 3600)):
+            self.notes_read = monotonic()
+            QThreadPool.globalInstance().start(ReadNotes(self.registry, dict(self.history), self.note_results))
         self.watched += 1
         if not self.reading_active and self.watched % 3 == 1:
             self.reading_active = True
@@ -640,6 +673,11 @@ class HomeView(QWidget):
     def hideEvent(self, event):
         super().hideEvent(event)
         self.watch_timer.stop()
+
+    def show_notes(self):
+        notes = self.notes.get(self.key()) or []
+        self.note.setText('\n'.join(notes))
+        self.note.setVisible(bool(notes))
 
     def show_active(self):
         key = self.key()
@@ -770,6 +808,7 @@ class HomeView(QWidget):
         self.active_list.setFixedHeight(max(1, rows_shown) * max(self.active_list.sizeHintForRow(0), 20)
                                         + 2 * self.active_list.frameWidth() + 4)
         self.show_active()
+        self.show_notes()
         # A run still being prepared has nothing to open yet; the project list names it.
         rows = self.history.get(key)
         if rows is not None and any(row.get('preparing') for row in rows):

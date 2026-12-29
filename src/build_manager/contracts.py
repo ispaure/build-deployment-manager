@@ -26,6 +26,7 @@ def _child_environment(tests):
     environment['BUILD_MANAGER_REAPER'] = 'off'
     # Fixture installs and runs never appear in this host's Transfers and run lists.
     environment['BUILD_MANAGER_ACTIVITY'] = 'off'
+    environment['BUILD_MANAGER_LATEST_BUILDS'] = 'off'
     # A suite run inside a slot: its fixtures queue for their own slots, not the suite's.
     for name in ('BUILD_MANAGER_SLOT_CLASS', 'BUILD_MANAGER_SLOT_HELD'):
         environment.pop(name, None)

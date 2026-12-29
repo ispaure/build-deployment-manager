@@ -113,6 +113,50 @@ class LatestInstallTests(unittest.TestCase):
             answer = self.send([self.row()], lambda *_, **__: self.fail('sent twice'))
         self.assertEqual([row['status'] for row in answer['results']], ['skipped'])
 
+    def test_cancelling_one_app_leaves_the_next_one_going(self):
+        def run(plan, output, *, cancelled, **_):
+            if not seen:
+                seen.append(plan)
+                activity.request_cancel(next(row['request'] for row in activity.transfers() if row['state'] == 'preparing'))
+                self.assertTrue(cancelled.wait(3))
+                return dict(status='cancelled', phases=[])
+            self.assertFalse(cancelled.is_set())
+            return dict(status='passed', phases=[])
+        seen = []
+        answer = self.send([self.row(), self.row('com.example.two', platform='android')], run)
+        self.assertEqual([row['status'] for row in answer['results']], ['cancelled', 'installed'])
+        self.assertEqual(answer['status'], 'cancelled')
+
+    def test_a_kept_copy_replaces_a_package_cleanup_removed_and_only_the_newest_stays(self):
+        from build_manager import kept_builds
+        kept = self.root / 'kept'
+        with mock.patch.dict(os.environ, {kept_builds.OVERRIDE: str(kept)}):
+            def build(name, day, check='passed'):
+                run = self.root / name
+                run.mkdir()
+                path = run / 'App.ipa'
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr('Payload/App.app/Info.plist', plistlib.dumps(dict(
+                        CFBundleIdentifier=APP, DTPlatformName='iphoneos', CFBundleVersion=name)))
+                    archive.writestr('Payload/App.app/embedded.mobileprovision', b'<key>ProvisionedDevices</key>')
+                (run / 'plan.json').write_text(json.dumps(dict(project='Example', phases=[
+                    dict(id='build', effect='build'), dict(id='check', effect='test')])))
+                (run / 'result.json').write_text(json.dumps(dict(phases=[
+                    dict(id='build', status='passed', finished_at=f'2026-12-{day}T08:00:00+00:00',
+                         artifacts=[dict(path=str(path), sha256=file_sha256(path))]), dict(id='check', status=check)])))
+                return run / 'result.json', path, file_sha256(path)
+            first, _, old = build('one', 20)
+            self.assertEqual(kept_builds.keep(first), ['App.ipa'])
+            self.assertEqual(kept_builds.keep(first), [])
+            second, package, new = build('two', 22)
+            kept_builds.keep(second)
+            failed, _, bad = build('three', 23, check='failed')
+            self.assertEqual(kept_builds.keep(failed), [])
+            package.unlink()
+            found = latest_install.find_package(dict(sha256=new, paths=[str(package)]))
+            self.assertEqual(file_sha256(found), new)
+            self.assertEqual((kept_builds.find(old), kept_builds.find(bad)), (None, None))
+
     def test_a_locked_device_is_named_in_the_reason(self):
         report = dict(status='failed', phases=[dict(id='install', status='failed',
                                                     device_notice=dict(action='Unlock iPhone Duo.'))])

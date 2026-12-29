@@ -383,7 +383,9 @@ def parser_for_cli():
     send.add_argument('--confirm', action='store_true', help='Authorize the install; without it, only list the builds')
     send.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
                       help='How long the install waits for someone to unlock or wake the device (0-3600)')
-    sub.add_parser('transfers', help='List device transfers running now and recently finished, from any process')
+    listed = sub.add_parser('transfers', help='List device transfers running now and recently finished, from any process')
+    listed.add_argument('--cancel', metavar='REQUEST', help='Stop one started by install-latest, send-build or a window, '
+                        'by the request ID this list gives')
     retained = sub.add_parser('retained-delivery', help='Prepare a new project-owned delivery from a saved run; does not execute it')
     retained.add_argument('run_directory', type=Path)
     retained.add_argument('--project')
@@ -662,7 +664,10 @@ def execute(args, api):
         with cancellation() as cancelled:
             return install(registry, args.device, args.app, cancelled=cancelled)
     if command == 'transfers':
-        from .activity import transfers
+        from .activity import request_cancel, transfers
+        if args.cancel:
+            request_cancel(args.cancel)
+            return dict(request=args.cancel, cancellation='requested')
         return dict(transfers=transfers())
     if command == 'retained-delivery':
         if args.output.exists():

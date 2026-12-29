@@ -135,6 +135,8 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`; `reconcile` settles an install whose outcome is unknown. |
 | `device_notice` | Marker lines a device install prints when a locked or unreachable device must be unlocked or woken; parsed into `waiting_for_device` events. |
 | `reconcilers` | The Manager's `reconcile` callback for `resume --reconcile` and History: settles unknown device installs, refuses other steps. |
+| `kept_builds` | A copy of each app's newest installable build, so storage cleanup never forces a rebuild. |
+| `expiry` | What stops working soon: TestFlight builds, App Store profiles and development copies on devices. |
 | `latest_install` | Installs the newest kept build of apps already on a device, each as an ordinary saved run. |
 | `running_devices` | Running simulators and emulators, the project using each, and their screens. |
 | `device_inventory` | Devices tab data: catalog devices, verified installs from saved runs, captured-source comparisons and read-only reachability. |
@@ -202,6 +204,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `palette_ui` | Palette refresh after a theme change. |
 | `app_events` | One application event filter shared by font, palette and theme refreshers. |
 | `devices_ui` | Home's Devices tab. |
+| `notifications` | Optional desktop notifications for finished runs and transfers while a window is open. |
 | `transfers_ui` | The Devices tab's Transfers list and the detached install it starts. |
 | `send_build_ui` | The Send to device window: which test devices get a saved run's build. |
 | `live_view_ui` | A view-only window showing a simulator's or emulator's screen. |

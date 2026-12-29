@@ -112,7 +112,20 @@ Select a device to see:
 - **Transfers** lists the apps being sent to any device now and those recently
   finished, whether they were started here, by a run, in another window or from the
   command line. Select one to read why it failed or what it waits for.
-  **Clear finished** empties the list only.
+  **Clear finished** empties the list only. **Cancel transfer** stops one sent
+  directly from this page, a run or the command line; cancel an install that
+  belongs to a larger run from that run.
+- **All devices** shows every app against every device. Right-click a cell to
+  send the latest build there, or double-click it to open that device.
+
+A development copy on a device stops opening when its signing expires. **Status**
+says so during the last 14 days. Selecting a project in **Projects** also
+warns when its newest TestFlight build has 14 days or less left (Apple expires
+them after 90) or its App Store signing profile 30 days or less.
+
+To be told when a run or transfer finishes, fails or needs an unlock, turn on
+**Manager settings › General › Notifications**. They're off by default and
+appear only while the Manager is open.
 
 #### Install the latest build
 
@@ -128,7 +141,9 @@ the app come first. Tick one or more and choose **Send**.
 
 - Only builds from runs whose checks passed count as the latest.
   **Send to device…** offers any build the run kept.
-- A build that storage cleanup removed can't be sent; build the app again.
+- The Manager keeps a copy of each app's newest installable build, so cleaning up
+  a run doesn't remove it. An older build that cleanup removed can't be sent;
+  build the app again.
 - A build made before a device was listed may not be signed for it. New builds
   cover every listed device that Xcode can register.
 - The Manager asks before replacing a TestFlight or App Store copy, and never

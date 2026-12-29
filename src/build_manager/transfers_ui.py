@@ -24,7 +24,7 @@ STATES = {
     'copying': ('Copying and installing', 'running'), 'waiting': ('Waiting for the device', 'awaiting_review'),
     'verifying': ('Checking the installed app', 'running'), 'installed': ('Installed', 'passed'),
     'failed': ('Failed', 'failed'), 'not_installed': ('Not installed', 'failed'),
-    'interrupted': ('Interrupted', 'failed'),
+    'cancelled': ('Cancelled', 'cancelled'), 'interrupted': ('Interrupted', 'failed'),
 }
 UNLOCK_WAIT = 600
 
@@ -140,7 +140,7 @@ class TransfersView(QWidget):
     def __init__(self, registry, parent=None):
         super().__init__(parent)
         from .devices_ui import table
-        self.registry, self.labels = registry, {}
+        self.registry, self.labels, self.stopping = registry, {}, set()
         self.rows, self.runs, self.reading, self.scanned = [], [], False, 0
         self.live, self.dots, self.results = None, {}, Queue()
         layout = QVBoxLayout(self)
@@ -158,6 +158,10 @@ class TransfersView(QWidget):
         self.detail.setAccessibleName('Transfer details')
         row = QHBoxLayout()
         row.addWidget(self.detail, 1)
+        self.cancel_button = style_button(QPushButton('Cancel transfer'), 'quiet')
+        self.cancel_button.clicked.connect(lambda: self.cancel(self.current()))
+        self.cancel_button.hide()
+        row.addWidget(self.cancel_button, alignment=Qt.AlignmentFlag.AlignTop)
         self.clear_button = style_button(QPushButton('Clear finished'), 'quiet')
         self.clear_button.setToolTip('Empties this list only; installed apps and saved runs stay')
         self.clear_button.clicked.connect(self.clear_finished)
@@ -247,6 +251,8 @@ class TransfersView(QWidget):
 
     def show_detail(self):
         row = self.current()
+        self.cancel_button.setVisible(bool(row and row.get('live') and row.get('request')))
+        self.cancel_button.setEnabled(bool(row) and row.get('request') not in self.stopping)
         if row is None:
             self.detail.setText('Select a transfer for its details.' if self.rows else
                                 'No transfers yet. Installs started here, from a run or from the command line show here.')
@@ -256,6 +262,16 @@ class TransfersView(QWidget):
             version += f" ({row['build']})"
         self.detail.setText(' · '.join(part for part in (
             row.get('detail') or STATES.get(row.get('state'), ('',))[0], version, row.get('package')) if part))
+
+    def cancel(self, row):
+        from .activity import request_cancel
+        try:
+            request_cancel(row['request'])
+            self.stopping.add(row['request'])
+            self.show_detail()
+            self.say('Stopping…')
+        except (OSError, ValueError) as error:
+            self.say(str(error))
 
     def say(self, text):
         self.detail.setText(text)
@@ -267,6 +283,10 @@ class TransfersView(QWidget):
 
     def build_menu(self, row):
         menu = QMenu(self)
+        if row.get('live') and row.get('request'):
+            menu.addAction('Cancel transfer', lambda: self.cancel(row))
+        elif row.get('live'):
+            menu.addAction('Part of a run: cancel it from the run').setEnabled(False)
         if row.get('app') and not row.get('live') and row.get('state') != 'installed':
             menu.addAction('Send the latest build again', lambda: self.retry_requested.emit(row['device'], row['app']))
         if row.get('detail'):

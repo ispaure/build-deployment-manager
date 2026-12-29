@@ -240,6 +240,7 @@ def run_installs(result_path, project, row=None, *, build_history=None, saved=No
                              built_at=built_at if built_at <= installed_at else '',
                              installed_at=installed_at, run=str(result_path),
                              package=_argument(argv, '--package') or '',
+                             expires=str(receipt.get('profile_expires') or ''),
                              installer='manager' if 'build_manager.device_install' in argv else 'project',
                              operation=(row or {}).get('operation') or result.get('operation', '')))
     return installs

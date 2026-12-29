@@ -63,7 +63,9 @@ class HistoryRootsTests(unittest.TestCase):
         self.assertEqual([row['path'] for row in self.api.history(self.key)['runs']],
                          [str(old / 'result.json')])
         new, _ = self.saved_run(self.primary, 'same')
-        self.saved_run(self.evidence, 'unrelated')
+        # Evidence another tool wrote has no Manager plan, so it is no saved run.
+        unrelated, _ = self.saved_run(self.evidence, 'unrelated')
+        (unrelated / 'plan.json').unlink()
         self.cutover()
         os.utime(old / 'result.json', (100, 100))
         os.utime(new / 'result.json', (200, 200))

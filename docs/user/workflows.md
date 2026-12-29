@@ -62,7 +62,8 @@ the step say which device needs attention, once per device per run:
   install:** followed by the reason (locked too long, not unlocked since it
   restarted, or asleep, off Wi-Fi or turned off).
 - In the Manager window, the run's status line shows what to do. There is no
-  desktop notification, popup or sound.
+  popup or sound, and a desktop notification only if you turned on **Manager
+  settings › General › Notifications**.
 - The step waits up to 10 minutes. It checks the device every 15 seconds and
   tries again as soon as the device reports unlocked, or about once a minute
   while it is reachable but still reports locked, since that report is only a

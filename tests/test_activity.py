@@ -53,6 +53,36 @@ class ActivityTests(unittest.TestCase):
                 dict(id='y', operation_id='other', live=True, started_at='')]
         self.assertEqual({row['id'] for row in activity.transfers(runs=seen)}, {install.values['id'], 'y'})
 
+    def test_a_cancel_request_reaches_the_process_that_owns_the_transfer(self):
+        record = activity.Record(activity.TRANSFERS, state='copying', request=True)
+        stop = activity.Stop(record)
+        self.addCleanup(stop.close)
+        self.assertFalse(stop.is_set())
+        activity.request_cancel(record.values['id'])
+        self.assertTrue(stop.event.wait(3))
+        record.close(keep=True, state='cancelled')
+        self.assertEqual([path.suffix for path in (self.root / 'transfers').iterdir()], ['.json'])
+        with self.assertRaisesRegex(ValueError, 'no longer running'):
+            activity.request_cancel(record.values['id'])
+        with self.assertRaises(ValueError):
+            activity.request_cancel('../elsewhere')
+
+    def test_a_runs_own_install_cannot_be_cancelled_here(self):
+        record = activity.Record(activity.TRANSFERS, state='copying')
+        self.addCleanup(record.close)
+        with self.assertRaisesRegex(ValueError, 'Cancel the run'):
+            activity.request_cancel(record.values['id'])
+
+    def test_a_stopped_installer_shows_how_its_request_ended_and_where(self):
+        request = activity.Record(activity.TRANSFERS, state='preparing', request=True, run='/runs/one', device_name='Duo')
+        install = activity.Record(activity.TRANSFERS, state='copying', parent=request.values['id'], app='one')
+        row, = activity.transfers()
+        self.assertEqual((row['run'], row['device_name'], row['request']), ('/runs/one', 'Duo', request.values['id']))
+        request.close(keep=True, state='cancelled', detail='Cancelled.')
+        install.stopped.set()
+        row, = activity.transfers()
+        self.assertEqual((row['state'], row['detail'], row['live']), ('cancelled', 'Cancelled.', False))
+
     def test_a_running_reports_install_is_listed_without_a_record_of_its_own(self):
         run = self.root / 'run'
         run.mkdir()
