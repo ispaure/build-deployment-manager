@@ -50,9 +50,47 @@ def step_icons(phase, plan):
     return tuple(dict.fromkeys((*icons, *services)))
 
 
-@lru_cache(maxsize=6)
+@lru_cache(maxsize=32)
 def svg_data(name):
     return files('build_manager').joinpath('assets', 'icons', name + '.svg').read_bytes()
+
+
+def themed_icon(name, color, ratio=2):
+    """A bundled glyph as a list or tab icon, in the given text colour."""
+    from PySide6.QtGui import QIcon
+    return QIcon(WorkflowIcons.tinted(QSvgRenderer(svg_data(name)), color, ratio))
+
+
+def device_icon(platform, model='', label=''):
+    """The glyph for a test device: its model says which, else the name someone gave it."""
+    if platform in ('tvos', 'watchos', 'android'):
+        return {'tvos': 'device-tv', 'watchos': 'device-watch', 'android': 'device-android'}[platform]
+    for text in (model, label):
+        words = str(text).casefold()
+        if 'ipad' in words:
+            return 'device-ipad'
+        if 'duo' in words or 'iphone19,4' in words:
+            return 'device-duo'
+    return 'device-iphone'
+
+
+# What the Install source column shows: its words, glyph and explanation.
+SOURCES = {
+    'Build Manager': ('source-manager', 'Installed by Build Manager; the copy on the device matches its saved record.'),
+    'TestFlight': ('source-testflight', 'Installed from TestFlight, according to the device.'),
+    'App Store': ('source-store', 'Installed from the App Store, according to the device.'),
+    'App Store / TestFlight': ('source-store', 'A store copy. The device does not say whether it came from the App Store '
+                                               'or TestFlight.'),
+    'Development': ('source-development', 'A development copy with no matching Build Manager record, such as one from Xcode.'),
+    'Manager receipt': ('source-manager', 'From Build Manager’s records; the device has not confirmed it.'),
+}
+
+
+def install_source(row):
+    """The source to show for a build row: a development copy that matches a receipt is Build Manager's."""
+    if row.get('source') == 'Development' and row.get('installed_at'):
+        return 'Build Manager'
+    return row.get('source') or 'Unknown'
 
 
 class WorkflowIcons(QWidget):

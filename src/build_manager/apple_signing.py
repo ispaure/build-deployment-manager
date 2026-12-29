@@ -830,7 +830,7 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
     {platform: [UDID]} recipients (see run_devices): an iOS profile must cover the selected
     iPhones and iPads, and a tvOS profile the selected Apple TVs; a profile that misses one is
     remade by building to it, which registers it with the team. Other connected devices are
-    not required. Only without ``devices`` (outside a run) does the iOS profile have to cover
+    not required, but see cover_listed: listed devices are added when Xcode can. Only without ``devices`` (outside a run) does the iOS profile have to cover
     every connected iPhone and iPad.
     """
     selected = devices
@@ -856,6 +856,9 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
         wants_icloud = declared['icloud'] and values.get('apple.icloud', True)
         resolved = _refreshed_resolution(dict(declared, icloud=wants_icloud), values, resolved,
                                          covered(declared['platform']), platform=declared['platform'])
+        if selected is not None:
+            resolved = cover_listed(dict(declared, icloud=wants_icloud), values, resolved,
+                                    platform=declared['platform'])
         for udid in unregistered(resolved, legacy, installed_profiles()):
             resolved['problems'].append('Xcode cannot register device ' + udid + ' (iOS 16 or older). Add it once at '
                                         + DEVICES_PAGE + ', then build again so the profile is refreshed.')
@@ -876,6 +879,8 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
         if team and devices is not None:
             row = _refreshed_resolution(target, target_values, row, covered(target['platform']),
                                         platform=target['platform'])
+            if selected is not None:
+                row = cover_listed(target, target_values, row, platform=target['platform'])
         targets.append(dict({key: row[key] for key in ('bundle_id', 'profile', 'icloud_container', 'entitlements',
                                                        'app_groups', 'keychain_groups', 'problems')},
                             name=target['name'], platform=target['platform'],
@@ -888,6 +893,78 @@ def build_values(descriptor, path, *, refresh=True, devices=None):
     # Where the team and profile came from: project, general (host-wide) or default.
     values_out['origins'] = dict(team=origins['apple.team'], profile=origins['apple.profile'])
     return values_out
+
+
+def listed_devices(platform):
+    """The Manager's own devices of a platform (Manager settings › Devices)."""
+    from .device_catalog import read_device_labels
+    from .device_inventory import catalog_path
+    from .registry import config_directory
+    path = catalog_path(config_directory(), platform)
+    try:
+        return list(read_device_labels(path)) if path.is_file() else []
+    except (OSError, ValueError):
+        return []
+
+
+def reachable_devices(devices):
+    """Those of `devices` that Xcode can build to now; an unreadable device list means none."""
+    from .apple_devices import device_json
+    try:
+        rows = device_json(['list', 'devices'], timeout=20)['devices']
+    except (OSError, KeyError, RuntimeError, subprocess.SubprocessError):
+        return []
+    ready = {(row.get('hardwareProperties') or {}).get('udid') for row in rows
+             if (row.get('connectionProperties') or {}).get('tunnelState') != 'unavailable'
+             and (row.get('connectionProperties') or {}).get('pairingState') == 'paired'}
+    return [udid for udid in devices if udid in ready]
+
+
+COVER_RETRY = 6 * 3600  # a listed device Xcode would not add is not tried on every build
+
+
+def _cover_record():
+    from .registry import cache_directory
+    return cache_directory() / 'apple-listed-devices.json'
+
+
+def cover_listed(declared, values, resolved, *, platform):
+    """Also cover the listed devices this run does not install to, so a later install needs no rebuild.
+
+    Registering one reachable device makes Xcode remake the profile with every device of the
+    team, the offline ones included. Building for a device that is away changes nothing, so
+    with none in reach this does nothing. It never adds a problem: an unselected device that is
+    away, or that Xcode cannot register, must not fail the build.
+    """
+    if platform not in DEVICE_SEEDS or not resolved.get('profile'):
+        return resolved
+    missing = unregistered(resolved, listed_devices(platform), installed_profiles())
+    if not missing:
+        return resolved
+    from .profiles import load_profile, save_json
+    path = _cover_record()
+    try:
+        tried = load_profile(path) or {}
+    except (OSError, ValueError):
+        tried = {}
+    prefix = values['apple.team'] + '/' + declared['bundle_id'] + '/' + platform + '/'
+    missing = [udid for udid in missing if time.time() - float(tried.get(prefix + udid, 0) or 0) >= COVER_RETRY]
+    for udid in reachable_devices(missing):
+        problem = refresh(declared['bundle_id'], values['apple.team'],
+                          declared['container'] if declared['icloud'] else '', (udid,),
+                          entitlements=tuple(resolved['entitlements']), app_groups=declared.get('app_groups', ()),
+                          platform=platform)
+        latest = resolve(declared, values)
+        if not unregistered(latest, [udid], installed_profiles()):
+            return latest  # the remade profile holds every registered device
+        print('Signing does not cover the listed device ' + udid + ' yet; it is not part of this run.'
+              + (' ' + problem if problem else ''), file=sys.stderr, flush=True)
+        tried[prefix + udid] = time.time()
+        try:
+            save_json(path, dict(schema=1, values=tried))
+        except (OSError, ValueError):
+            pass
+    return resolved
 
 
 def _refreshed_resolution(declared, values, resolved, devices, *, platform='ios'):

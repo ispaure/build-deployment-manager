@@ -365,6 +365,25 @@ def parser_for_cli():
     which = launch.add_mutually_exclusive_group()
     which.add_argument('--list', action='store_true', help='Only list the run\'s launchable builds')
     which.add_argument('--index', type=int, help='Open the build with this index from --list')
+    latest = sub.add_parser('install-latest', help='Install the newest kept build of apps already on a listed device, '
+                                'without building; each is a saved run in its project')
+    latest.add_argument('--device', required=True, help='Device ID from Manager settings › Devices')
+    choice = latest.add_mutually_exclusive_group(required=True)
+    choice.add_argument('--app', action='append', default=None, help='Bundle or package ID; repeat for more')
+    choice.add_argument('--all', action='store_true', help='Every app on the device that has a newer build')
+    latest.add_argument('--confirm', action='store_true', help='Authorize the installs; without it, only list them')
+    latest.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
+                        help='How long an install waits for someone to unlock or wake the device (0-3600)')
+    send = sub.add_parser('send-build', help='Install the build a saved run made on a listed device, whether or not it '
+                          'has the app yet; nothing is built')
+    send.add_argument('run_directory', type=Path)
+    send.add_argument('--project')
+    send.add_argument('--device', required=True, help='Device ID from Manager settings › Devices')
+    send.add_argument('--sha256', help='Which package, when the run made several for this device')
+    send.add_argument('--confirm', action='store_true', help='Authorize the install; without it, only list the builds')
+    send.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
+                      help='How long the install waits for someone to unlock or wake the device (0-3600)')
+    sub.add_parser('transfers', help='List device transfers running now and recently finished, from any process')
     retained = sub.add_parser('retained-delivery', help='Prepare a new project-owned delivery from a saved run; does not execute it')
     retained.add_argument('run_directory', type=Path)
     retained.add_argument('--project')
@@ -620,6 +639,31 @@ def execute(args, api):
         if not 0 <= index < len(items):
             raise ValueError('Choose a build index from --list.')
         return dict(builds=rows, launched=index, message=launch(items[index], progress=lambda text: print(text, file=sys.stderr, flush=True)))
+    if command in ('install-latest', 'send-build'):
+        from .device_notice import MAX_WAIT, WAIT_ENVIRONMENT
+        from .latest_install import device_packages, install, rows_for, send_run, signing_issue
+        if not 0 <= args.device_wait <= MAX_WAIT:
+            raise ArgumentError('--device-wait takes 0 to ' + str(MAX_WAIT) + ' seconds.')
+        if command == 'send-build':
+            key, result = registry.project_key(args.project), args.run_directory / 'result.json'
+            if not args.confirm:
+                return dict(run=str(args.run_directory), device=args.device, installed=None, builds=[
+                    dict(name=row['name'], sha256=row['sha256'], platform=row['platform'], app=row['app'],
+                         issue=signing_issue(row, args.device)) for row in device_packages(result)])
+            os.environ[WAIT_ENVIRONMENT] = str(args.device_wait)
+            with cancellation() as cancelled:
+                return send_run(registry, key, result, args.device, args.sha256, cancelled=cancelled)
+        if not args.confirm:
+            entry, rows = rows_for(registry, args.device, args.app)
+            return dict(device=args.device, label=entry['label'], installed=None, apps=[
+                dict(app=row['app'], project=row['project'], status=row['build_status'],
+                     built_at=row['latest_build'].get('built_at', '')) for row in rows])
+        os.environ[WAIT_ENVIRONMENT] = str(args.device_wait)
+        with cancellation() as cancelled:
+            return install(registry, args.device, args.app, cancelled=cancelled)
+    if command == 'transfers':
+        from .activity import transfers
+        return dict(transfers=transfers())
     if command == 'retained-delivery':
         if args.output.exists():
             raise ValueError('Choose a new plan path; preserve existing evidence.')
@@ -661,9 +705,15 @@ def execute(args, api):
                 bridge.checked_results_directory()
             elif args.output.exists():
                 raise ValueError('Use a fresh output directory or resume the retained run.')
-            prepared = api.prepare_preset(args.preset, project=bridge.key if bridge else args.project,
-                run_overrides=assignments(args.run_value) if args.run_value else None,
-                exclude_destinations=args.exclude_destination)
+            from . import activity
+            project = api.registry.read()['projects'].get(bridge.key, {}) if bridge else {}
+            # Preparing can take minutes and has no saved run yet: other windows see this instead.
+            with activity.Record(activity.RUNS, state='preparing', project=project.get('name', ''),
+                                 project_id=project.get('project_id', ''), checkout=project.get('root', ''),
+                                 operation=args.preset, output=''):
+                prepared = api.prepare_preset(args.preset, project=bridge.key if bridge else args.project,
+                    run_overrides=assignments(args.run_value) if args.run_value else None,
+                    exclude_destinations=args.exclude_destination)
             if bridge is not None:
                 from .test_storage import prepare_writer, run_name
                 args.output = prepare_writer(bridge.root, bridge.checked_results_directory()) / run_name(
@@ -731,7 +781,7 @@ def _main(argv, guard):
         result = execute(args, ManagerAPI(args.registry))
         status = result.get('status')
         code = ({'passed': 0, 'awaiting_review': 3, 'cancelled': 130}.get(status, 1)
-                if command in ('run', 'resume', 'start') else 1 if command == 'check-project' and (
+                if command in ('run', 'resume', 'start', 'install-latest', 'send-build') and status else 1 if command == 'check-project' and (
                     status == 'failed' or args.strict and status != 'passed') else 0)
         if command == 'tooling':
             code = 0 if result['ready'] else 1

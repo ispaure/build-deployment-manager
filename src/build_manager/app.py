@@ -170,6 +170,7 @@ class ManagerWindow(QWidget):
         self.home.add_requested.connect(self.add_from_home)
         self.home.space_requested.connect(lambda key: self.guarded(lambda: self.open_space(key)))
         self.home.cleanup_requested.connect(lambda key, run: self.guarded(lambda: self.open_cleanup(key, run)))
+        self.home.send_requested.connect(lambda key, run: self.guarded(lambda: self.open_send_build(key, run, reveal=True)))
         self.home.locate_requested.connect(lambda key: self.guarded(lambda: self.locate_key(key)))
         self.home.remove_requested.connect(lambda key: self.guarded(lambda: self.remove_key(key)))
         # Home holds two tabs under the Manager bar: Projects and the shared test Devices.
@@ -395,6 +396,20 @@ class ManagerWindow(QWidget):
         panel.open_history(item, in_tab=True)
         self.show_run_view(panel)
         return panel
+
+    def open_send_build(self, key, run, panel=None, *, reveal=False):
+        """Pick test devices for a saved run's build; Transfers then shows each install."""
+        from .send_build_ui import SendBuildDialog
+        dialog = SendBuildDialog(self.registry, key, run, (panel.window() if panel else None) or self)
+        if dialog.exec():
+            devices = dialog.chosen()
+            self.devices.send_build(key, run, dialog.package(), devices)
+            if reveal:
+                self.home_tabs.setCurrentWidget(self.devices)
+            elif panel is not None:
+                panel.status.setText('Sending to ' + (dialog.names() if len(devices) < 3 else f'{len(devices)} devices')
+                                     + '. Follow it in Home › Devices › Transfers.')
+        dialog.deleteLater()
 
     def open_space(self, key):
         from .project_space import shared_locations
@@ -954,6 +969,7 @@ class ManagerWindow(QWidget):
             panel.past_runs.hide()
             panel.idle.connect(self.recheck_close)
             panel.settings_saved.connect(lambda: self.project_settings_saved(panel))
+            panel.send_requested.connect(lambda run: self.guarded(lambda: self.open_send_build(key, run, panel)))
         else:
             panel = QWidget(self)
             QVBoxLayout(panel)

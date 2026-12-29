@@ -89,6 +89,14 @@ def _summary_row(path, signature):
     return row
 
 
+def saved_row(path):
+    """One run's summary row, or None when its report cannot be read."""
+    try:
+        return _summary_row(Path(path), _signature(Path(path).stat()))
+    except (OSError, ValueError):
+        return None
+
+
 def progress(report, directory):
     """What Home shows of a run beyond its status: the project, the steps running now with
     their labels and start times, and for a failed run the step and a short reason."""

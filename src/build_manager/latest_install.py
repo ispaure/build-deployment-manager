@@ -1,0 +1,341 @@
+# Copyright (c) 2026 ispaure
+# SPDX-License-Identifier: MIT
+
+"""Install the newest kept build of an app on one device, without building anything.
+
+``install`` takes one or more apps already on a device, finds the newest package
+the Manager's saved runs hold for each and installs them one after the other. Every
+install is an ordinary saved run in its project, with the usual checks: the exact
+recorded bytes, the signing profile, the installed identity read back. One app's
+failure never stops the next, and its reason stays in Transfers.
+
+A project whose own tool installs its app keeps that tool: the install is prepared
+through its ``retained_delivery_plan``.
+"""
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+import zipfile
+
+from . import activity
+
+OPERATION = 'Install latest build'
+SEND = 'Send build'
+TOKEN = 'BUILD_MANAGER_TRANSFER'
+DEVICE_SDKS = {'iphoneos': 'ios', 'appletvos': 'tvos'}
+STORE = ('TestFlight', 'App Store', 'App Store / TestFlight')
+_PLIST = re.compile(r'(?:Payload/)?[^/]+\.app/Info\.plist')
+_PROFILE = re.compile(r'(?:Payload/)?[^/]+\.app/embedded\.mobileprovision')
+
+
+class CannotInstall(ValueError):
+    """Why the latest build cannot go on this device, and what to do."""
+
+
+def package_facts(path, *, signing=True):
+    """{bundle_id, version, build, title, platform, signed} of a zipped iOS or tvOS app; {} for anything else.
+
+    ``signing`` also decodes its profile: {udids, all_devices}.
+    """
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            info = [name for name in names if _PLIST.fullmatch(name)]
+            if len(info) != 1:
+                return {}
+            values = plistlib.loads(archive.read(info[0]))
+            facts = dict(bundle_id=str(values.get('CFBundleIdentifier') or ''),
+                         version=str(values.get('CFBundleShortVersionString') or ''),
+                         build=str(values.get('CFBundleVersion') or ''),
+                         title=str(values.get('CFBundleDisplayName') or values.get('CFBundleName') or ''),
+                         platform=DEVICE_SDKS.get(str(values.get('DTPlatformName') or '').casefold(), ''))
+            profile = [name for name in names if _PROFILE.fullmatch(name)]
+            # The profile's plist sits in clear inside its signature. One naming no device is for the store.
+            facts['signed'] = len(profile) == 1 and any(
+                key in archive.read(profile[0]) for key in (b'<key>ProvisionedDevices</key>', b'<key>ProvisionsAllDevices</key>'))
+            if signing and len(profile) == 1 and sys.platform == 'darwin':
+                with TemporaryDirectory(prefix='build-manager-profile-') as folder:
+                    copy = Path(folder) / 'embedded.mobileprovision'
+                    copy.write_bytes(archive.read(profile[0]))
+                    data = plistlib.loads(subprocess.check_output(
+                        ['/usr/bin/security', 'cms', '-D', '-i', str(copy)], stderr=subprocess.DEVNULL, timeout=30))
+                facts.update(udids=[value.replace('-', '').casefold() for value in data.get('ProvisionedDevices', [])],
+                             all_devices=bool(data.get('ProvisionsAllDevices')))
+            return facts
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, plistlib.InvalidFileException,
+            subprocess.SubprocessError):
+        return {}
+
+
+def find_package(build, *, checked=True):
+    """The kept file of a build whose bytes still match its record, or CannotInstall."""
+    from commonUtils.runtime.streams import file_sha256
+    if not build.get('sha256'):
+        raise CannotInstall('The saved runs do not say which package was installed. Build the app again.')
+    for value in build.get('paths', ()):
+        path = Path(value)
+        try:
+            if path.is_file() and (not checked or file_sha256(path) == build['sha256']):
+                return path
+        except OSError:
+            continue
+    raise CannotInstall('The latest build is no longer on this Mac: storage cleanup removed it. Build the app again.')
+
+
+def missing_reason(row):
+    """Why an app row's latest build cannot be sent, as far as a quick look tells; '' when it may."""
+    if row.get('installer') != 'manager':
+        return ''  # the project's own tool finds its package
+    try:
+        find_package(row['latest_build'], checked=False)
+    except CannotInstall as error:
+        return str(error)
+    return ''
+
+
+_packages = {}
+
+
+def device_packages(result_path):
+    """The packages of one saved run that a physical device can take, one per distinct file.
+
+    Quick enough for a menu: it reads each package's directory and Info.plist, not its signing.
+    Each is a run_packages row with {app, title, platform, version, build, file}.
+    """
+    from .device_inventory import run_packages
+    path = Path(result_path)
+    try:
+        state = path.stat()
+    except OSError:
+        return []
+    key = (str(path), state.st_mtime_ns, state.st_size)
+    if key not in _packages:
+        found = {}
+        for package in run_packages(path, settled=False):
+            try:
+                file = find_package(package, checked=False)
+            except CannotInstall:
+                continue
+            if file.suffix.casefold() == '.apk' or package['name'].casefold().endswith('.apk'):
+                facts = dict(bundle_id='', version='', build='', title=Path(package['name']).stem, platform='android')
+            else:
+                facts = package_facts(file, signing=False)
+                if not facts.get('platform') or not facts['signed']:
+                    continue  # a Simulator, Mac, unsigned or store build
+            found.setdefault(package['sha256'], dict(package, app=facts['bundle_id'], version=facts['version'],
+                                                     build=facts['build'], title=facts['title'] or package['name'],
+                                                     platform=facts['platform'], file=str(file)))
+        if len(_packages) > 512:
+            _packages.clear()
+        _packages[key] = list(found.values())
+    return [package for package in _packages[key] if Path(package['file']).is_file()]
+
+
+def signing_issue(package, device):
+    """Why a package cannot run on a device because of its signing; '' when it can, as far as known."""
+    if package['platform'] == 'android':
+        return ''
+    facts = package_facts(package['file'])
+    if 'udids' not in facts or facts['all_devices'] or device.replace('-', '').casefold() in facts['udids']:
+        return ''
+    return ('This build is for the App Store, not for direct installs.' if not facts['udids'] else
+            'Not signed for this device. Build the app again to include it.')
+
+
+def choose(row, device, label=''):
+    """(package path, build) to install for an app row of the Devices page."""
+    label = label or device
+    build = row['latest_build']
+    path = find_package(build)
+    if row['platform'] == 'android':
+        return path, build
+    facts = package_facts(path)
+    if facts.get('bundle_id') and facts['bundle_id'] != row['app']:
+        raise CannotInstall('The latest package is ' + facts['bundle_id'] + ', not ' + row['app'] + '. Build the app again.')
+    if 'udids' in facts and not facts['all_devices'] and device.replace('-', '').casefold() not in facts['udids']:
+        raise CannotInstall('The latest build is not signed for ' + label + '. Build the app again: new builds '
+                            'cover every listed device Xcode can register.')
+    return path, build
+
+
+def workspace_root():
+    from .registry import cache_directory
+    return cache_directory() / 'latest-installs'
+
+
+def manager_plan(row, device, *, label, opens, token, operation=OPERATION):
+    """The plan that installs a kept package with the Manager's own installer."""
+    from .command_journey import DEVICE_INSTALL_BUDGET, MANAGER_SOURCE
+    from .device_install import NOT_INSTALLED, checked_device
+    from .models import Phase, Plan
+    checked_device(device)
+    path, build = choose(row, device, label)
+    original = json.loads((Path(build['run']).parent / 'plan.json').read_text(encoding='utf-8'))
+    platform = row['platform']
+    workspace = workspace_root() / uuid4().hex
+    receipt = workspace / 'receipts' / 'install.json'
+    environment = dict(PYTHONPATH=os.pathsep.join((str(MANAGER_SOURCE), str(MANAGER_SOURCE.parent / 'vendor'))),
+                       PYTHONHOME='', PYTHONUNBUFFERED='1')
+    tool = (sys.executable, '-B', '-m', 'build_manager.device_install')
+    ready = Phase('ready-device', (*tool, 'ready', platform, '--device', device), str(MANAGER_SOURCE), timeout=90,
+                  environment=environment, effect='inspect', kind='connection', label='Connect to ' + label,
+                  section='delivery')
+    install = Phase('install-latest', (*tool, 'install', platform, '--device', device, '--package', str(path),
+                    '--receipt', str(receipt), '--sha256', build['sha256'],
+                    *(('--package-name' if platform == 'android' else '--bundle-id', row['app']) if row['app'] else ()),
+                    *(('--open',) if opens else ()), '--budget', str(DEVICE_INSTALL_BUDGET)), str(MANAGER_SOURCE),
+                    timeout=DEVICE_INSTALL_BUDGET + 60, not_performed_exit_codes=(NOT_INSTALLED,),
+                    dependencies=(ready.id,), environment=dict(environment, **{TOKEN: token}), effect='deploy',
+                    kind='device', approval_required=False, artifacts=(str(receipt),),
+                    resources={f'device:{platform}:{device}': 1}, label='Install on ' + label, section='delivery')
+    # The original source record stays, so the Devices page still knows what this build was made from.
+    return Plan(original['project'], operation, original.get('source') or {}, (ready, install), str(workspace),
+                effect='deploy', capacities={f'device:{platform}:{device}': 1},
+                settings=dict(original_run=str(Path(build['run']).parent), package_sha256=build['sha256']),
+                adapter=original.get('adapter') or {})
+
+
+def project_plan(bridge, row, device):
+    """The project's own delivery of its latest kept run, to this one device."""
+    from .adapter_sdk import supports
+    if not supports(bridge, 'retained_delivery_plan'):
+        raise CannotInstall('This project installs its app with its own tool, which cannot send a saved build. '
+                            'Use New run… and choose this device.')
+    declared = (bridge.journey_capability or {}).get('destinations', {})
+    name = next((name for name, value in declared.items() if value.get('recipient_field') and row['platform'] in (
+        value.get('device_platform'), *([] if value.get('device_platform') else value.get('platforms', [])))), None)
+    if name is None:
+        raise CannotInstall('This project declares no delivery to this kind of device.')
+    return bridge.retained_delivery_plan(str(Path(row['latest_build']['run']).parent), [name],
+                                         {declared[name]['recipient_field']: json.dumps([device])})
+
+
+def run_failure(report):
+    """Why a run did not install, in one line."""
+    if report.get('status') == 'awaiting_review':
+        return 'Waiting for your approval: open the run in the project’s run history.'
+    for row in report.get('phases', []):
+        if row.get('status') in ('failed', 'timeout', 'unknown', 'cancelled', 'error'):
+            notice = (row.get('device_notice') or {}).get('action')
+            tail = [line.strip() for line in str(row.get('summary') or '').splitlines() if line.strip()]
+            reason = str(notice or row.get('error') or (tail[-1] if tail else 'The step ' + row['id'] + ' failed.'))
+            # The connect step says what it waits for; by now it has given up.
+            return re.sub(r'^Waiting for ', 'Could not reach ', reason)[:500]
+    return str(report.get('error') or 'The install did not finish.')[:500]
+
+
+def rows_for(registry, device, apps=None):
+    """(device row, [app rows]) for the named apps on a device, or every one with a newer build."""
+    from .device_inventory import (APPLE_SYSTEMS, apple_apps, catalog_devices, device_builds, install_history,
+                                   live_device_builds, project_app_ids, updatable)
+    entry = next((row for row in catalog_devices(registry.directory) if row['id'] == device), None)
+    if entry is None:
+        raise ValueError('Choose a device listed in Manager settings › Devices.')
+    installs = install_history(registry)
+    recorded, observed = device_builds(installs, device), None
+    if entry['platform'] in APPLE_SYSTEMS:
+        try:
+            identities = project_app_ids(registry, entry['platform'])
+            for row in recorded:
+                identities.setdefault(row['app'], row['project'])
+            observed = apple_apps(device, identities)
+        except Exception:  # asleep or away: the receipts still say what to send
+            observed = None
+    rows = live_device_builds(recorded, observed, entry['platform'], installs)
+    if apps is None:
+        return entry, [row for row in rows if updatable(row)]
+    found = {row['app']: row for row in rows}
+    missing = [app for app in apps if not found.get(app, {}).get('latest_build')]
+    if missing:
+        raise ValueError('No recorded build to install for: ' + ', '.join(missing))
+    return entry, [found[app] for app in dict.fromkeys(apps)]
+
+
+def install(registry, device, apps=None, *, cancelled=None, event=None, run=None):
+    """Install the newest kept build of each app on a device, one after the other.
+
+    ``apps`` None means every app on the device that has a newer build. Returns
+    {device, status, results: [{app, project, status, detail, run}]}.
+    """
+    entry, rows = rows_for(registry, device, apps)
+    return _send(registry, entry, rows, OPERATION, cancelled=cancelled, event=event, run=run)
+
+
+def send_run(registry, key, result_path, device, sha256=None, *, cancelled=None, event=None, run=None):
+    """Install the build one saved run made on a device, whether or not it has the app yet."""
+    from .device_inventory import catalog_devices, install_history
+    entry = next((row for row in catalog_devices(registry.directory) if row['id'] == device), None)
+    if entry is None:
+        raise ValueError('Choose a device listed in Manager settings › Devices.')
+    path = Path(result_path)
+    path = path if path.name == 'result.json' else path / 'result.json'
+    packages = [row for row in device_packages(path) if row['platform'] == entry['platform']
+                and sha256 in (None, row['sha256'])]
+    if not packages:
+        raise ValueError('This run kept no build for ' + entry['label'] + '.')
+    if len(packages) > 1:
+        raise ValueError('This run has several builds for ' + entry['label'] + '. Choose one with --sha256: '
+                         + ', '.join(row['name'] + ' ' + row['sha256'] for row in packages))
+    package, project = packages[0], registry.read()['projects'][key]
+    # A project that installs with its own tool keeps using it.
+    known = install_history(registry, only=key)
+    used = next((row for row in known if row['app'] == package['app']), known[0] if known else {})
+    row = dict(app=package['app'], project=project.get('name') or key, project_key=key, platform=entry['platform'],
+               installer=used.get('installer', 'manager'), latest_build=package, delivered=package)
+    return _send(registry, entry, [row], SEND, cancelled=cancelled, event=event, run=run)
+
+
+def _send(registry, entry, rows, operation, *, cancelled, event, run):
+    from .bridge import ProjectBridge
+    from .api import run_plan
+    from .test_storage import prepare_writer, run_name
+    run, device = run or run_plan, entry['id']
+    waiting, results = [], []
+    for row in rows:
+        facts = dict(app=row['app'], project=row['project'])
+        if row['app'] and activity.busy(device, row['app']):
+            results.append(dict(facts, status='skipped', detail='This app is already being sent to ' + entry['label'] + '.'))
+            continue
+        waiting.append((row, facts, activity.Record(
+            activity.TRANSFERS, state='queued', device=device, device_name=entry['label'], platform=entry['platform'],
+            detail='', package='', size=0, version='', build='', operation_id='', **facts)))
+    for row, facts, transfer in waiting:
+        workspace = output = None
+        try:
+            if cancelled is not None and cancelled.is_set():
+                raise CannotInstall('Stopped before it started.')
+            transfer.update(state='preparing')
+            bridge = ProjectBridge(registry, row['project_key'])
+            if row['installer'] == 'manager':
+                plan = manager_plan(row, device, label=entry['label'], opens=entry['opens'], token=transfer.values['id'],
+                                    operation=operation)
+                workspace = Path(plan.workspace)
+            else:
+                plan = project_plan(bridge, row, device)
+            output = prepare_writer(bridge.root, bridge.checked_results_directory()) / run_name(operation)
+            transfer.update(run=str(output))
+            report = run(plan, output, confirmed=True, cancelled=cancelled, event=event)
+            passed = report['status'] == 'passed'
+            detail = '' if passed else run_failure(report)
+            state = 'installed' if passed else 'failed'
+        except Exception as error:  # one app's problem never stops the next one
+            passed, state, detail = False, 'failed', activity_text(error)
+        if passed and workspace is not None:
+            shutil.rmtree(workspace, ignore_errors=True)  # its receipt is kept with the run
+        # When the installer wrote its own record, readers show that one instead (activity.transfers).
+        transfer.close(keep=True, state=state, detail=detail)
+        results.append(dict(facts, status=state, detail=detail, run=str(output) if output else ''))
+    failed = any(row['status'] == 'failed' for row in results)
+    return dict(device=device, label=entry['label'], status='failed' if failed else 'passed', results=results)
+
+
+def activity_text(error):
+    from .device_install import failure_text
+    return failure_text(error)

@@ -24,6 +24,8 @@ def _child_environment(tests):
     environment = dict(os.environ)
     # Tests never shut down this host's simulators; the reaper's tests call it with fakes.
     environment['BUILD_MANAGER_REAPER'] = 'off'
+    # Fixture installs and runs never appear in this host's Transfers and run lists.
+    environment['BUILD_MANAGER_ACTIVITY'] = 'off'
     # A suite run inside a slot: its fixtures queue for their own slots, not the suite's.
     for name in ('BUILD_MANAGER_SLOT_CLASS', 'BUILD_MANAGER_SLOT_HELD'):
         environment.pop(name, None)

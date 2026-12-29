@@ -6,7 +6,7 @@ from threading import Event
 from PySide6.QtCore import QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QPushButton, QSplitter, QToolButton, QTreeWidget, QTreeWidgetItem,
+                               QListWidgetItem, QMenu, QPushButton, QSplitter, QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 from .history_ui import RunHistoryView
@@ -99,13 +99,49 @@ def last_success_text(rows, now=None):
     return (ago(row.get('started_at', ''), now) or 'Yes') if row else 'Never'
 
 
+def headline(rows):
+    """The run the project list describes: one going on now, wherever it was started, else the newest."""
+    return next((row for row in rows or () if row.get('live')), rows[0] if rows else None)
+
+
+def live_count(rows):
+    return sum(bool(row.get('live')) for row in rows or ())
+
+
+def with_live_runs(rows, records, project):
+    """Mark the runs some process controls now, and add those that saved runs do not show.
+
+    ``records`` are activity.live_runs(): a run being prepared has no saved run yet, and one
+    writing to a folder of its own is outside the project's results. A run recorded as
+    running whose process is gone stays in History but is not called live.
+    """
+    from pathlib import Path
+    from .activity import run_alive
+    from .history import saved_row
+    rows = [dict(row, live=run_alive(row['path'])) if row.get('status') in ('running', 'queued') and row.get('path')
+            else row for row in rows]
+    listed = {str(Path(row['path']).parent.resolve()) for row in rows if row.get('path')}
+    for record in records:
+        root = record.get('checkout')
+        if root != project.get('root') if root else record.get('project') != project.get('name'):
+            continue
+        if record.get('state') == 'preparing':
+            rows.append(dict(path='', status='queued', live=True, preparing=True, operation=record.get('operation', ''),
+                             started_at=record['started_at'], project=record.get('project', '')))
+        elif record.get('output') and record['output'] not in listed:
+            row = saved_row(Path(record['output']) / 'result.json')
+            if row is not None:
+                rows.append(dict(row, live=True))
+    return newest_first(rows)
+
+
 def last_run_state(rows, busy=False, unavailable=False):
     """The Last run column's state: running, the newest run's outcome, or None."""
     if busy:
         return 'running'
     if unavailable:
         return 'unreadable'
-    return rows[0]['status'] if rows else None
+    return headline(rows)['status'] if rows else None
 
 
 def last_run_text(state, rows):
@@ -190,6 +226,11 @@ class ReadProjects(QRunnable):
             self.results.put((None, queue_snapshot(), '', []))  # the host line, for what runs wait on
         except Exception:  # a queue that can't be read only loses the waiting detail
             self.results.put((None, {}, '', []))
+        from .activity import live_runs
+        try:
+            records, projects = live_runs(), self.registry.read()['projects']
+        except (OSError, ValueError):
+            records, projects = [], {}
         for key in self.keys:
             if self.cancelled.is_set():
                 return
@@ -197,6 +238,7 @@ class ReadProjects(QRunnable):
                 primary, extras, plan_required = run_listing(ProjectBridge(self.registry, key))
                 rows = newest_first(recent_runs(primary, 100, self.cancelled.is_set, extra_directories=extras,
                                                 plan_required=plan_required)) if primary else []
+                rows = with_live_runs(rows, records, projects.get(key, {}))
             except Exception as error:  # a moved or broken checkout is shown, never raised
                 self.results.put((key, [], str(error), []))
                 continue
@@ -213,6 +255,30 @@ class ReadProjects(QRunnable):
             self.results.put((key, rows, '', builds))
 
 
+class ReadActive(QRunnable):
+    """The simulators and emulators running now; reading never changes one."""
+
+    def __init__(self, registry, results):
+        super().__init__()
+        self.registry, self.results = registry, results
+
+    def run(self):
+        from .running_devices import active
+        try:
+            self.results.put(active(self.registry))
+        except Exception:  # an unreadable list hides the section, never the page
+            self.results.put([])
+
+
+def live_signature():
+    """Changes when a run starts or ends anywhere on this Mac; cheap enough to ask every two seconds."""
+    from .activity import live_runs
+    try:
+        return frozenset((row['id'], row.get('state')) for row in live_runs())
+    except (OSError, ValueError):
+        return frozenset()
+
+
 class HomeView(QWidget):
     """The window opens here: pick a project, start a run or open a saved one."""
     new_run_requested = Signal(str)
@@ -222,6 +288,7 @@ class HomeView(QWidget):
     settings_requested = Signal(str)
     add_requested = Signal()
     locate_requested = Signal(str)
+    send_requested = Signal(str, str)  # registration, a saved run's result.json
     cleanup_requested = Signal(str, str)
     space_requested = Signal(str)
     remove_requested = Signal(str)
@@ -245,6 +312,14 @@ class HomeView(QWidget):
         self.live_timer.setSingleShot(True)
         self.live_timer.setInterval(10000)
         self.live_timer.timeout.connect(self.refresh)
+        # Runs started by the CLI, an agent or another window announce themselves (activity).
+        self.signature = frozenset()
+        self.watch_timer = QTimer(self)
+        self.watch_timer.setInterval(2000)
+        self.watch_timer.timeout.connect(self.watch)
+        self.active_devices, self.active_results, self.reading_active = [], Queue(), False
+        self.watched = 0
+        self.live_views = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
@@ -303,7 +378,6 @@ class HomeView(QWidget):
         self.new_run_button = style_button(QPushButton('New run…'), 'primary')
         self.new_run_button.setToolTip('Start a custom run or one from a saved preset')
         # Saved presets start a run in one click.
-        from PySide6.QtWidgets import QMenu
         self.preset_button = QToolButton()
         self.preset_button.setText('From preset')
         self.preset_button.setAccessibleName('New run from a saved preset')
@@ -368,6 +442,19 @@ class HomeView(QWidget):
         self.active_list.itemActivated.connect(lambda item: self.open_run_requested.emit(item.data(Qt.ItemDataRole.UserRole)))
         active.addWidget(self.active_list)
         body.addWidget(self.active_box)
+
+        self.devices_box = QFrame()
+        running = QVBoxLayout(self.devices_box)
+        running.setContentsMargins(0, 8, 0, 0)
+        running.addWidget(HeadingLabel('Active simulators and emulators', section=True))
+        self.device_list = QListWidget()
+        self.device_list.setAccessibleName('Active simulators and emulators for this project')
+        self.device_list.setToolTip('Click to watch its screen. Right-click for more.')
+        self.device_list.itemClicked.connect(lambda item: self.watch_device(item.data(Qt.ItemDataRole.UserRole)))
+        self.device_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.device_list.customContextMenuRequested.connect(self.active_menu)
+        running.addWidget(self.device_list)
+        body.addWidget(self.devices_box)
 
         history_row = QHBoxLayout()
         history_row.setContentsMargins(0, 8, 0, 0)
@@ -522,8 +609,86 @@ class HomeView(QWidget):
             self.show_project()
         if all(value is not None for value in self.history.values()):
             self.timer.stop()
-            if any(rows and rows[0].get('status') in {'running', 'queued'} for rows in self.history.values()):
+            if any(live_count(rows) for rows in self.history.values()):
                 self.live_timer.start()
+
+    def watch(self):
+        """Every two seconds while shown: notice runs started elsewhere, and what simulators run."""
+        signature = live_signature()
+        if signature != self.signature:
+            self.signature = signature
+            self.refresh()
+        try:
+            self.active_devices = self.active_results.get_nowait()
+            self.reading_active = False
+            self.show_active()
+        except Empty:
+            pass
+        self.watched += 1
+        if not self.reading_active and self.watched % 3 == 1:
+            self.reading_active = True
+            QThreadPool.globalInstance().start(ReadActive(self.registry, self.active_results))
+        # An older Manager announces nothing: look at the saved runs themselves now and then.
+        if self.watched % 15 == 0 and not self.live_timer.isActive() and not self.timer.isActive():
+            self.refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.watch_timer.start()
+        self.watch()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.watch_timer.stop()
+
+    def show_active(self):
+        key = self.key()
+        rows = [row for row in self.active_devices if key in row['projects']]
+        shown = [self.device_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.device_list.count())]
+        if shown != rows:
+            self.device_list.clear()
+            for row in rows:
+                item = QListWidgetItem(' · '.join(part for part in (
+                    row['name'], row['system'] if row['system'] not in row['name'] else '',
+                    'running ' + ', '.join(row['running']) if row['running'] else '', row['purpose']) if part))
+                item.setData(Qt.ItemDataRole.UserRole, row)
+                self.device_list.addItem(item)
+            visible = min(len(rows), 4)
+            self.device_list.setFixedHeight(max(1, visible) * max(self.device_list.sizeHintForRow(0), 20)
+                                            + 2 * self.device_list.frameWidth() + 4)
+        self.devices_box.setVisible(bool(rows))
+
+    def watch_device(self, row):
+        """Show the device's screen in a window of its own; a second click brings that window back."""
+        from .live_view_ui import LiveView
+        view = self.live_views.get(row['id'])
+        if view is None:
+            view = self.live_views[row['id']] = LiveView(row, self.window())
+            view.destroyed.connect(lambda *_, key=row['id']: self.live_views.pop(key, None))
+        view.show()
+        view.raise_()
+        view.activateWindow()
+
+    def build_active_menu(self, row):
+        menu = QMenu(self.device_list)
+        menu.addAction('Watch its screen', lambda: self.watch_device(row))
+        if row['kind'] == 'simulator':
+            menu.addAction('Open in Simulator', lambda: self.open_simulator(row))
+        return menu
+
+    def open_simulator(self, row):
+        from .running_devices import open_window
+        try:
+            open_window(row)
+        except Exception as error:
+            self.show_launch_error('Could not open the simulator', str(error))
+
+    def active_menu(self, point):
+        item = self.device_list.itemAt(point)
+        if item is not None:
+            menu = self.build_active_menu(item.data(Qt.ItemDataRole.UserRole))
+            menu.exec(self.device_list.viewport().mapToGlobal(point))
+            menu.deleteLater()
 
     def set_running(self, running):
         """running: {project key: [(label, state, view), ...]} for the window's open run tabs."""
@@ -539,6 +704,7 @@ class HomeView(QWidget):
             row = data.get(key, {})
             busy = [entry for entry in self.running.get(key, []) if entry[1] == 'Running']
             rows = self.history.get(key)
+            top = headline(rows)
             unavailable = key in self.errors
             item.setText(NAME_COLUMN, row.get('name', key))
             item.setData(NAME_COLUMN, SORT_ROLE, row.get('name', key).casefold())
@@ -552,24 +718,29 @@ class HomeView(QWidget):
             state = last_run_state(rows, bool(busy), unavailable)
             text = last_run_text(state, rows)
             # What the newest run waits for or runs now, or why it failed, from its record and the host line.
-            activity, detail = describe(rows[0], self.queue) if rows and not unavailable else ('', '')
-            if activity and (state == rows[0].get('status') or state == 'running'
-                             and rows[0].get('status') in {'running', 'queued'}):
+            activity, detail = describe(top, self.queue) if rows and not unavailable else ('', '')
+            if rows and top.get('preparing'):
+                text = 'Preparing · ' + (top.get('operation') or 'run')
+            elif rows and top.get('status') in {'running', 'queued'} and top.get('live') is False:
+                text, detail = 'Interrupted', 'The process that ran it is gone. Open the run to settle it.'
+            elif activity and (state == top.get('status') or state == 'running'
+                               and top.get('status') in {'running', 'queued'}):
                 text = compact(activity)
             else:
                 detail = ''
-            if len(busy) > 1:
-                text += f' ({len(busy)})'
+            going = max(len(busy), live_count(rows))
+            if going > 1:
+                text += f' ({going})'
             item.setText(RESULT_COLUMN, text)
             item.setData(RESULT_COLUMN, SORT_ROLE, RESULT_ORDER.get(state, 1))
             item.setToolTip(RESULT_COLUMN, ('This checkout could not be read: ' + self.errors[key]) if unavailable else
                             '\n'.join(part for part in (' · '.join(part for part in (
-                                rows[0].get('operation', ''), ago(rows[0].get('started_at', ''))) if part), detail)
+                                top.get('operation', ''), ago(top.get('started_at', ''))) if part), detail)
                                 if part) if rows else '')
             # A run whose steps all wait in the host line is grey, not the blue of working.
             # One that waits for someone to unlock a device is amber, like a run that needs approval.
-            colour = (DOT_COLOURS['awaiting_review'] if rows and waiting_for_device(rows[0]) else
-                      DOT_COLOURS[None] if detail and waiting_only(rows[0], self.queue) else
+            colour = (DOT_COLOURS['awaiting_review'] if rows and waiting_for_device(top) else
+                      DOT_COLOURS[None] if detail and waiting_only(top, self.queue) else
                       DOT_COLOURS.get(state, DOT_COLOURS[None]))
             if colour not in self.dots:
                 self.dots[colour] = dot(colour)
@@ -598,7 +769,11 @@ class HomeView(QWidget):
         rows_shown = min(self.active_list.count(), 4)
         self.active_list.setFixedHeight(max(1, rows_shown) * max(self.active_list.sizeHintForRow(0), 20)
                                         + 2 * self.active_list.frameWidth() + 4)
+        self.show_active()
+        # A run still being prepared has nothing to open yet; the project list names it.
         rows = self.history.get(key)
+        if rows is not None and any(row.get('preparing') for row in rows):
+            rows = [row for row in rows if not row.get('preparing')]
         self.builds_button.setVisible(bool(self.builds.get(key)))
         self.update_quick(row)
         self.update_latest(rows)
@@ -612,7 +787,7 @@ class HomeView(QWidget):
         self.open_saved_button.setEnabled(self.history_view.tree.currentItem() is not None)
 
     def open_latest(self):
-        rows = self.history.get(self.key())
+        rows = [row for row in self.history.get(self.key()) or () if row.get('path')]
         if rows:
             self.saved_run_requested.emit(self.key(), rows[0]['path'])
 
@@ -677,7 +852,6 @@ class HomeView(QWidget):
         from pathlib import Path
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
-        from PySide6.QtWidgets import QMenu
         folder = Path(item.data(0, Qt.ItemDataRole.UserRole)).parent
         menu = QMenu(tree)
         menu.addAction('Open', self.open_saved)
@@ -688,6 +862,11 @@ class HomeView(QWidget):
             menu.addSection('Open a build')
             self.launcher.add_menu_actions(menu, builds)
         menu.addSeparator()
+        from .latest_install import device_packages
+        result = item.data(0, Qt.ItemDataRole.UserRole)
+        if device_packages(result):
+            menu.addAction('Send to device…', lambda: self.send_requested.emit(self.key(), str(result)))
+            menu.addSeparator()
         remove = menu.addAction('Clean up this run…', lambda: self.cleanup_requested.emit(self.key(), str(folder)))
         remove.setToolTip('Opens storage cleanup with this run selected; pinned, held and active runs are kept')
         running = item.data(0, Qt.ItemDataRole.UserRole + 1) in {'running', 'queued'}
@@ -719,7 +898,6 @@ class HomeView(QWidget):
 
     def build_project_menu(self, key):
         """Right-click on a project: start a run, its settings, or open its latest builds."""
-        from PySide6.QtWidgets import QMenu
         menu = QMenu(self.projects)
         menu.addAction('New run…', lambda: self.new_run_requested.emit(key))
         menu.addAction('Project settings…', lambda: self.settings_requested.emit(key))
@@ -758,3 +936,4 @@ class HomeView(QWidget):
             self.job.cancelled.set()
         self.timer.stop()
         self.live_timer.stop()
+        self.watch_timer.stop()

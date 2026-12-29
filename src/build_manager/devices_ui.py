@@ -8,9 +8,9 @@ from datetime import datetime
 from queue import Empty, Queue
 from threading import Event
 
-from PySide6.QtCore import QRunnable, QThreadPool, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-                               QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QSplitter, QMenu, QTabBar, QMessageBox, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .home_ui import DOT_COLOURS, ago, dot
 from .ui_components import HeadingLabel, style_button
@@ -176,6 +176,17 @@ class DevicesView(QWidget):
         self.refresh_button.clicked.connect(self.refresh)
         top.addWidget(self.refresh_button)
         side.addLayout(top)
+        # Apple or Android; hidden while the list has only one of them.
+        self.family = QTabBar()
+        self.family.setAccessibleName('Device platform')
+        self.family.setDrawBase(False)
+        self.family.setExpanding(False)
+        for name in ('Apple', 'Android'):
+            self.family.addTab(name)
+        self.family.currentChanged.connect(lambda *_: self.update_list())
+        self.family.hide()
+        side.addWidget(self.family)
+        self.glyphs = {}
         self.list = table(['Device', 'Build status', 'Reachable'], 'Test devices')
         comparison = 'Compared with the latest recorded install of each app on the same platform.'
         self.list.headerItem().setToolTip(1, comparison)
@@ -219,17 +230,37 @@ class DevicesView(QWidget):
             form.addRow(name, label)
         body.addLayout(form)
         body.addSpacing(8)
-        body.addWidget(HeadingLabel('Builds on this device', section=True))
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setAccessibleName('Builds and transfers')
+        page = QWidget()
+        builds = QVBoxLayout(page)
+        builds.setContentsMargins(0, 6, 0, 0)
         self.builds = table(['Project', 'Version', 'Built', 'Status', 'Installed', 'Install source'], 'Builds on this device')
         self.builds.headerItem().setToolTip(2, 'When the installed package was built, from the Manager’s saved build records.')
         self.builds.headerItem().setToolTip(3, comparison)
         self.builds.headerItem().setToolTip(4, 'When this version was installed on the selected device.')
         self.builds.sortByColumn(0, Qt.SortOrder.AscendingOrder)
-        body.addWidget(self.builds, 1)
+        builds.addWidget(self.builds, 1)
         self.empty = QLabel()
         self.empty.setWordWrap(True)
         self.empty.setStyleSheet('color: palette(placeholder-text);')
-        body.addWidget(self.empty)
+        builds.addWidget(self.empty)
+        self.tabs.addTab(page, 'Builds on this device')
+        from .transfers_ui import InstallSignals, TransfersView
+        self.transfers = TransfersView(registry, self)
+        self.tabs.addTab(self.transfers, 'Transfers')
+        self.tabs.setTabToolTip(1, 'Apps being sent to any device now, from here, a run or the command line')
+        self.transfers.counted.connect(self.count_transfers)
+        self.transfers.settled.connect(self.refresh)
+        self.transfers.retry_requested.connect(lambda device, app: self.install_latest(device, [app]))
+        body.addWidget(self.tabs, 1)
+        self.sending = set()  # (device, app or None) asked for here and not finished
+        self.signals = InstallSignals()
+        self.signals.finished.connect(self.install_finished)
+        for view, handler in ((self.list, self.device_popup), (self.builds, self.build_popup)):
+            view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            view.customContextMenuRequested.connect(handler)
         splitter.addWidget(right)
         splitter.setSizes([380, 820])
         self.dots = {}
@@ -240,6 +271,31 @@ class DevicesView(QWidget):
         if colour not in self.dots:
             self.dots[colour] = dot(colour)
         return self.dots[colour]
+
+    def glyph(self, name):
+        color = self.palette().text().color()
+        if (name, color.rgba()) not in self.glyphs:
+            from .workflow_icons import themed_icon
+            self.glyphs[name, color.rgba()] = themed_icon(name, color, max(2, self.devicePixelRatioF()))
+        return self.glyphs[name, color.rgba()]
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        # Glyphs take the text colour: draw them again after a light/dark switch.
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, 'dots'):
+            self.update_list()
+
+    def shown_devices(self):
+        """The devices of the chosen platform tab, or all of them when there is only one platform."""
+        android = [row for row in self.devices if row['platform'] == 'android']
+        apple = [row for row in self.devices if row['platform'] != 'android']
+        self.family.setVisible(bool(android and apple))
+        for index, (name, rows) in enumerate((('apple', apple), ('android', android))):
+            self.family.setTabText(index, f"{name.capitalize()} ({len(rows)})")
+            self.family.setTabIcon(index, self.glyph(name))
+        if not android or not apple:
+            return self.devices
+        return android if self.family.currentIndex() == 1 else apple
 
     def refresh(self):
         if self.job is not None:
@@ -265,6 +321,7 @@ class DevicesView(QWidget):
                 kind, value, error = self.results.get_nowait()
                 if kind == 'devices':
                     self.devices, self.error = value, error
+                    self.transfers.labels = self.labels()
                     self.checking = False
                     self.check_statuses()
                 elif kind == 'installs':
@@ -291,16 +348,133 @@ class DevicesView(QWidget):
         else:
             self.check_statuses()
         self.status_timer.start()
+        self.transfers.start()
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self.status_timer.stop()
+        self.transfers.stop()
 
     def stop(self):
         self.status_timer.stop()
+        self.transfers.stop()
         self.timer.stop()
         if self.job is not None:
             self.job.cancelled.set()
+
+    # Sending builds -------------------------------------------------------------
+
+    def count_transfers(self, count):
+        self.tabs.setTabText(1, f'Transfers ({count})' if count else 'Transfers')
+
+    def newer_builds(self, device):
+        from .device_inventory import updatable
+        return [] if self.loading else [row for row in self.device_builds(device) if updatable(row)]
+
+    def busy(self, device, app=None):
+        """Whether this app, or anything when app is None, is on its way to the device."""
+        return (any(key == device and (app is None or name in (None, app)) for key, name in self.sending)
+                or any(row.get('live') and row.get('device') == device and app in (None, row.get('app'))
+                       for row in self.transfers.rows))
+
+    def build_menu(self, device, row):
+        """Right-click on an app: send its latest kept build to this device."""
+        from .latest_install import missing_reason
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        if self.busy(device, row['app']):
+            menu.addAction('Already being sent').setEnabled(False)
+        elif row['build_status'] == 'latest':
+            menu.addAction('Already the latest build').setEnabled(False)
+        elif not row.get('latest_build'):
+            action = menu.addAction('Install latest build')
+            action.setEnabled(False)
+            action.setToolTip('No build of this app is recorded in the saved runs. Start a run to build it.')
+        elif missing_reason(row):
+            menu.addAction('Install latest build').setEnabled(False)
+            menu.addAction(missing_reason(row)).setEnabled(False)
+        else:
+            when = ago(row['latest_build'].get('built_at', ''))
+            action = menu.addAction('Install latest build' + (f' · built {when}' if when else ''),
+                                    lambda: self.request_install(device, row))
+            action.setToolTip('Sends the newest kept build to this device. Nothing is built, and the app keeps its data.')
+        return menu
+
+    def device_menu(self, device):
+        """Right-click on a device: send every newer build at once."""
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        from .latest_install import missing_reason
+        newer = [row for row in self.newer_builds(device) if not self.busy(device, row['app'])]
+        rows = [row for row in newer if not missing_reason(row)]
+        gone = [row['project'] for row in newer if row not in rows]
+        if rows:
+            label = 'Install 1 newer build' if len(rows) == 1 else f'Install {len(rows)} newer builds'
+            action = menu.addAction(label, lambda: self.install_latest(device, [row['app'] for row in rows]))
+            action.setToolTip('\n'.join(row['project'] for row in rows))
+        elif not gone:
+            menu.addAction('Reading builds…' if self.loading else 'Builds are being sent' if self.busy(device) else
+                           'No newer builds to install').setEnabled(False)
+        if gone:
+            menu.addAction('Newer build no longer kept, build again: ' + ', '.join(gone)).setEnabled(False)
+        return menu
+
+    def request_install(self, device, row):
+        if row.get('source') in ('TestFlight', 'App Store', 'App Store / TestFlight'):
+            answer = QMessageBox.question(self, 'Replace the store copy?',
+                f"{row['project']} on this device came from {row['source']}. Installing the latest build replaces it "
+                'with a development copy.', QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.install_latest(device, [row['app']])
+
+    def install_latest(self, device, apps):
+        from .transfers_ui import InstallJob, install_arguments
+        apps = [app for app in apps if not self.busy(device, app)]
+        if not apps:
+            return
+        self.sending |= {(device, app) for app in apps}
+        self.tabs.setCurrentIndex(1)
+        self.transfers.say('Finding the latest build…' if len(apps) == 1 else 'Finding the latest builds…')
+        InstallJob(install_arguments(self.registry.directory, device, apps), device, self.signals).start()
+
+    def send_build(self, key, result, package, devices):
+        """Send one saved run's build to each device; each device installs on its own."""
+        from .transfers_ui import InstallJob, send_arguments
+        for device in devices:
+            if self.busy(device, package['app']) if package['app'] else False:
+                continue
+            self.sending.add((device, package['app']))
+            InstallJob(send_arguments(self.registry.directory, device, key, result, package['sha256']), device,
+                       self.signals).start()
+        self.tabs.setCurrentIndex(1)
+        self.transfers.say('Preparing the build…')
+
+    def install_finished(self, device, problem):
+        self.sending = {key for key in self.sending if key[0] != device}
+        self.transfers.refresh()
+        self.refresh()
+        if problem:
+            self.transfers.say(problem)
+
+    def device_popup(self, point):
+        item = self.list.itemAt(point)
+        if item is not None:
+            self.list.setCurrentItem(item)
+            self.popup(self.device_menu(item.data(0, Qt.ItemDataRole.UserRole)), self.list, point)
+
+    def build_popup(self, point):
+        item, device = self.builds.itemAt(point), self.current_id()
+        row = next((row for row in self.device_builds(device) if item and
+                    row['app'] == item.data(0, Qt.ItemDataRole.UserRole)), None) if device else None
+        if row is not None:
+            self.popup(self.build_menu(device, row), self.builds, point)
+
+    @staticmethod
+    def popup(menu, view, point):
+        menu.exec(view.viewport().mapToGlobal(point))
+        menu.deleteLater()
 
     # Showing ------------------------------------------------------------------
 
@@ -311,7 +485,7 @@ class DevicesView(QWidget):
         from .device_inventory import device_builds, live_device_builds
         row = next((row for row in self.devices if row['id'] == device), None)
         return live_device_builds(device_builds(self.installs, device), self.observed.get(device),
-                                  row['platform'] if row else '')
+                                  row['platform'] if row else '', self.installs)
 
     def select_device(self, *_):
         self.show_device()
@@ -339,8 +513,11 @@ class DevicesView(QWidget):
         self.list.blockSignals(True)
         self.list.clear()
         from .device_inventory import PLATFORM_LABELS
-        for order, row in enumerate(self.devices):
+        from .workflow_icons import device_icon
+        for order, row in enumerate(self.shown_devices()):
             item = SortedItem([row['label'], '', ''])
+            model = (self.statuses.get(row['id']) or {}).get('model', '')
+            item.setIcon(0, self.glyph(device_icon(row['platform'], model, row['label'])))
             item.setData(0, Qt.ItemDataRole.UserRole, row['id'])
             item.setData(0, SORT_ROLE, order)
             item.setToolTip(0, f"{PLATFORM_LABELS[row['platform']]} · {row['id']}")
@@ -386,6 +563,7 @@ class DevicesView(QWidget):
             self.empty.setText('')
             return
         from .device_inventory import PLATFORM_LABELS
+        from .workflow_icons import SOURCES, install_source
         status = self.statuses.get(device['id']) or {}
         self.title.setText(device['label'])
         name = status.get('name')
@@ -415,12 +593,17 @@ class DevicesView(QWidget):
             rank, text, colour = BUILD_STATES[state]
             built_at, installed_at = row.get('built_at', ''), row['installed_at']
             item = SortedItem([row['project'], version_text(row), ago(built_at) or '—', text,
-                               ago(installed_at) or '—', row.get('source', 'Unknown')])
+                               ago(installed_at) or '—', install_source(row)])
+            glyph, meaning = SOURCES.get(install_source(row), ('', 'The device does not say where this copy came from.'))
+            if glyph:
+                item.setIcon(5, self.glyph(glyph))
+            item.setToolTip(5, meaning)
             item.setData(2, SORT_ROLE, built_at)
             item.setData(3, SORT_ROLE, rank)
             item.setData(4, SORT_ROLE, installed_at)
             item.setIcon(3, self.icon(colour))
             item.setToolTip(0, row['app'])
+            item.setData(0, Qt.ItemDataRole.UserRole, row['app'])
             item.setToolTip(2, local_time(built_at) or 'Build time is unavailable in the saved records.')
             if installed_at:
                 item.setToolTip(4, local_time(installed_at) + (' · ' + row['operation'] if row['operation'] else ''))
@@ -429,7 +612,8 @@ class DevicesView(QWidget):
                 details[0] += f", package {row['sha256'][:12]}"
             if newer := row.get('newer'):
                 where = labels.get(newer['device'], newer['device'])
-                detail = f"Latest recorded: {version_text(newer)} on {where}, {local_time(newer['installed_at'])}"
+                detail = (f"Latest recorded: {version_text(newer)} on {where}, {local_time(newer['installed_at'])}"
+                          if newer['installed_at'] else f"Latest build: made {local_time(newer['built_at'])}, not installed yet")
                 if newer['sha256']:
                     detail += f", package {newer['sha256'][:12]}"
                 details.append(detail)

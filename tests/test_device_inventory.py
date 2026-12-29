@@ -331,5 +331,45 @@ class DevicesViewTests(unittest.TestCase):
         view.stop()
 
 
+class LatestBuildTests(unittest.TestCase):
+    OLD, NEW, OTHER = 'a' * 64, 'b' * 64, 'c' * 64
+
+    def package(self, sha, day, *, step='build', name='App.ipa', run=None):
+        return dict(step=step, name=name, sha256=sha, paths=['/kept/' + sha[:4] + '.ipa'],
+                    built_at=f'2026-12-{day}T08:00:00+00:00', run=run or 'run-' + day, source_fingerprint='source-' + day)
+
+    def row(self, device, sha, day):
+        return dict(install('app', device, sha, f'2026-12-{day}T09:00:00+00:00', source='source-' + day),
+                    package='', installer='manager')
+
+    def test_a_build_nothing_received_yet_makes_every_older_copy_updatable(self):
+        rows = device_inventory.attach_latest_builds([self.row(DUO, self.OLD, '20')], [
+            self.package(self.OLD, '20'), self.package(self.NEW, '22'),
+            self.package(self.OTHER, '23', step='simulator', name='App-sim.zip')])
+        shown, = device_builds(rows, DUO)
+        self.assertEqual(shown['latest_build']['sha256'], self.NEW)
+        self.assertEqual((shown['build_status'], shown['newer']['installed_at']), ('source_differs', ''))
+        self.assertTrue(device_inventory.updatable(shown))
+        self.assertFalse(device_inventory.updatable(dict(shown, source='TestFlight')))
+
+    def test_a_device_keeps_its_own_variant_when_one_run_makes_two(self):
+        both = [self.package(self.OLD, '20', name='iPad.ipa', run='r1'), self.package('d' * 64, '20', name='Phone.ipa', run='r1'),
+                self.package(self.NEW, '22', name='Phone.ipa', run='r2'), self.package(self.OTHER, '22', name='iPad.ipa', run='r2')]
+        rows = device_inventory.attach_latest_builds([self.row(DUO, self.NEW, '22'), self.row(IPAD, self.OLD, '20')], both)
+        self.assertEqual([row['latest_build']['sha256'] for row in rows], [self.NEW, self.OTHER])
+
+    def test_a_run_with_a_failed_check_offers_no_build_but_a_failed_delivery_does(self):
+        with TemporaryDirectory() as directory:
+            run = Path(directory)
+            write(run / 'plan.json', dict(phases=[dict(id='build', effect='build'), dict(id='check', effect='test'),
+                                                  dict(id='send', effect='deploy')]))
+            for check, send, count in (('passed', 'failed', 1), ('failed', 'skipped', 0)):
+                result = write(run / 'result.json', dict(phases=[
+                    dict(id='build', status='passed', finished_at='2026-12-20T08:00:00+00:00',
+                         artifacts=[dict(path='/run/App.ipa', original_path='/work/App.ipa', sha256=self.NEW)]),
+                    dict(id='check', status=check), dict(id='send', status=send)]))
+                self.assertEqual(len(device_inventory.run_packages(result)), count)
+
+
 if __name__ == '__main__':
     unittest.main()

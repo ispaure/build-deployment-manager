@@ -28,6 +28,8 @@ last run is blue while running, green after a completed run, amber when a run
 needs approval or was cancelled, red after a failure and grey before the first
 run. The list sorts by **Last success**, newest first; click a heading to sort
 by another column. Hover over a time or outcome for the date and operation.
+A run that is still being prepared shows as **Preparing**. A run whose process
+stopped without finishing shows as **Interrupted**.
 Select a project to see its checkout path, a **Latest run** card (outcome, when,
 how long, and how many runs completed in the last 30 days), its **Open runs** and
 its **Run history**.
@@ -75,10 +77,18 @@ Xcode › **Devices and Simulators**.
 **Project settings…** and **Add project…** are there too. If a checkout cannot be
 read, **Locate checkout…** appears.
 
+#### Active simulators and emulators
+
+When a project has simulators or emulators running, they are listed above its
+run history. The list includes one the project borrowed from the shared pool,
+one running its app and one used by a tool from its checkout. Click one to watch
+its screen in a small view-only window that updates about once a second. To use
+a simulator, choose **Open in Simulator** there or in its right-click menu.
+
 ### Devices
 
 The **Devices** tab lists the shared test devices from **Manager settings ›
-Devices**. **Build status** summarizes source differences and unknown
+Devices**, with **Apple** and **Android** tabs when you have both. **Build status** summarizes source differences and unknown
 comparisons, and **Reachable** shows whether the device can be reached now.
 Select a device to see:
 
@@ -96,7 +106,36 @@ Select a device to see:
   means both builds captured the same files, even if a rebuild for another
   device produced a different package. **Source differs** means the captured
   files changed, and **Source unknown** means the saved records cannot establish
-  a match. Hover over the status for both packages.
+  a match. Hover over the status for both packages. **Install source** shows
+  whether the copy came from Build Manager, TestFlight, the App Store or
+  another development tool such as Xcode.
+- **Transfers** lists the apps being sent to any device now and those recently
+  finished, whether they were started here, by a run, in another window or from the
+  command line. Select one to read why it failed or what it waits for.
+  **Clear finished** empties the list only.
+
+#### Install the latest build
+
+Right-click an app under **Builds on this device** and choose **Install latest
+build** to send its newest kept build to that device. Nothing is built, and the
+app keeps its data. Right-click a device and choose **Install newer builds** to
+update every outdated app on it, one after another. If one fails, the others
+continue.
+
+To put an app on a device that doesn't have it yet, right-click a finished run in
+**Run history**, or open the run, and choose **Send to device…**. Devices without
+the app come first. Tick one or more and choose **Send**.
+
+- Only builds from runs whose checks passed count as the latest.
+  **Send to device…** offers any build the run kept.
+- A build that storage cleanup removed can't be sent; build the app again.
+- A build made before a device was listed may not be signed for it. New builds
+  cover every listed device that Xcode can register.
+- The Manager asks before replacing a TestFlight or App Store copy, and never
+  includes one in **Install newer builds**.
+- If the device is locked, the install waits up to 10 minutes for it.
+- An install continues if you close the Manager, and is saved in the project's
+  run history.
 
 Install records come from the projects' saved runs, so deleting a run removes
 its record. When the Manager can read an Apple device's installed app list,

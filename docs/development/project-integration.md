@@ -746,7 +746,16 @@ automatic signing, `-allowProvisioningUpdates` and
 enables the container on the App ID and installs a fresh "iOS Team
 Provisioning Profile". A failed refresh, for example with no account in
 Xcode › Settings › Accounts, becomes one of the `problems`, and is not retried
-for 10 minutes. A pinned profile is never refreshed. Run the same refresh by
+for 10 minutes.
+
+The profile is also kept ready for the other devices in **Manager settings ›
+Devices**, so sending a build to one of them later needs no rebuild. When a
+listed device is missing and Xcode can reach it, the same refresh runs for it,
+and Xcode then includes every device registered with the team. A listed device
+that is away or refused never becomes a problem, and is not tried again for 6
+hours. The run still installs only to its recipients.
+
+A pinned profile is never refreshed. Run the same refresh by
 hand with `python -m build_manager.apple_signing BUNDLE_ID TEAM --icloud
 --refresh`.
 

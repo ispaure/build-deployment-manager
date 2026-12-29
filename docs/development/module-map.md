@@ -131,9 +131,12 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | --- | --- |
 | `deployment_commands` | Interactive project deployment commands. |
 | `retained_delivery` | Fresh delivery from retained inputs. |
+| `activity` | Live records of device transfers, runs and emulators, written by whichever process does the work and read by every window. |
 | `device_install` | Installs one package on one iOS or Android device, then opens it only with `--open`; `reconcile` settles an install whose outcome is unknown. |
 | `device_notice` | Marker lines a device install prints when a locked or unreachable device must be unlocked or woken; parsed into `waiting_for_device` events. |
 | `reconcilers` | The Manager's `reconcile` callback for `resume --reconcile` and History: settles unknown device installs, refuses other steps. |
+| `latest_install` | Installs the newest kept build of apps already on a device, each as an ordinary saved run. |
+| `running_devices` | Running simulators and emulators, the project using each, and their screens. |
 | `device_inventory` | Devices tab data: catalog devices, verified installs from saved runs, captured-source comparisons and read-only reachability. |
 | `device_retry` | Reviewed device reinstallation. |
 | `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system, plus the checkout's own launch script for this system; never on test infrastructure. |
@@ -199,6 +202,9 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `palette_ui` | Palette refresh after a theme change. |
 | `app_events` | One application event filter shared by font, palette and theme refreshers. |
 | `devices_ui` | Home's Devices tab. |
+| `transfers_ui` | The Devices tab's Transfers list and the detached install it starts. |
+| `send_build_ui` | The Send to device window: which test devices get a saved run's build. |
+| `live_view_ui` | A view-only window showing a simulator's or emulator's screen. |
 | `home_ui` | Home screen: Projects tab. |
 | `history_ui` | Saved-run list. |
 | `configuration_ui` | Choose work. |

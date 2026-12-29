@@ -101,11 +101,62 @@ class StorageTests(unittest.TestCase):
 
 
 
+def no_listed_devices(case):
+    """Keep this Mac's own device list out of a test."""
+    listed = mock.patch.object(apple_signing, 'listed_devices', return_value=[])
+    case.addCleanup(listed.stop)
+    return listed.start()
+
+
+class ListedDeviceTests(unittest.TestCase):
+    DUO, IPAD, AWAY = '00008160-001E79182260000A', '00008027-001511563611002E', '00008130-001C30122612001C'
+
+    def setUp(self):
+        apple_signing._refreshed.clear()
+        no_listed_devices(self).return_value = [self.DUO, self.IPAD, self.AWAY]
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / 'profile.json'
+        apple_signing.save(DESCRIPTOR, self.path, {'apple.team': 'TEAM000001'})
+        self.covered = dict(APP_CLOUD, udids=[self.DUO.replace('-', '')])
+        for name, options in (('legacy_devices', dict(return_value=[])),
+                              ('installed_profiles', dict(side_effect=lambda: [self.covered])),
+                              ('_cover_record', dict(return_value=Path(folder.name) / 'tried.json'))):
+            patch = mock.patch.object(apple_signing, name, **options)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def build(self, reachable, refresh):
+        with mock.patch.object(apple_signing, 'reachable_devices',
+                               side_effect=lambda devices: [udid for udid in devices if udid in reachable]), \
+                mock.patch.object(apple_signing, 'refresh', side_effect=refresh) as called:
+            values = apple_signing.build_values(DESCRIPTOR, self.path, devices={'ios': [self.DUO]})
+        return values, called
+
+    def test_one_reachable_listed_device_refreshes_the_profile_for_all_of_them(self):
+        def refresh(*_, **__):
+            self.covered['udids'] = [udid.replace('-', '') for udid in (self.DUO, self.IPAD, self.AWAY)]
+            return ''
+        values, called = self.build([self.IPAD], refresh)
+        self.assertEqual(values['problems'], [])
+        self.assertEqual([call.args[3] for call in called.call_args_list], [(self.IPAD,)])
+        self.assertEqual(self.build([self.IPAD], refresh)[1].call_count, 0)
+
+    def test_a_device_that_is_away_or_refused_never_fails_the_build_and_is_not_retried_at_once(self):
+        values, called = self.build([], lambda *_, **__: '')
+        self.assertEqual((values['problems'], called.call_count), ([], 0))
+        values, called = self.build([self.IPAD], lambda *_, **__: 'No account')
+        self.assertEqual((values['problems'], called.call_count), ([], 1))
+        values, called = self.build([self.IPAD], lambda *_, **__: 'No account')
+        self.assertEqual((values['problems'], called.call_count), ([], 0))
+
+
 class RefreshTests(unittest.TestCase):
     DUO, PHONE = '00008160-001E79182260000A', '00008130-001C30122612001C'
 
     def setUp(self):
         apple_signing._refreshed.clear()
+        no_listed_devices(self)
         legacy = mock.patch.object(apple_signing, 'legacy_devices', return_value=[])
         legacy.start()
         self.addCleanup(legacy.stop)
@@ -399,6 +450,7 @@ TV = dict(apple_signing=dict(bundle_id=APP, targets=[dict(name='tv', bundle_id=A
 
 class TvTests(unittest.TestCase):
     def setUp(self):
+        no_listed_devices(self)
         apple_signing._refreshed.clear()
         for name in ('legacy_devices', 'connected_devices'):
             patcher = mock.patch.object(apple_signing, name, return_value=[])

@@ -316,7 +316,13 @@ class AndroidEmulator:
 
     @contextmanager
     def session(self,image,model):
+        from . import activity
+        shown = None
         try:
-            yield self.start(image,model)
+            record = self.start(image,model)
+            # Lets Home list the emulator under its project while it runs.
+            shown = activity.Record(activity.EMULATORS, name=record['name'], serial=record['serial'], model=model,
+                                    project=os.environ.get('BUILD_MANAGER_PROJECT', ''))
+            yield record
         finally:
             self.cleanup()

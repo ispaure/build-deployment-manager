@@ -68,6 +68,7 @@ class ManagerPanel(QWidget):
     idle = Signal()
     retained_run_requested = Signal(object)
     settings_saved = Signal()
+    send_requested = Signal(str)  # this run's result.json
     selection_changed = Signal(dict)
 
     def __init__(self, project, parent=None):
@@ -373,6 +374,10 @@ class ManagerPanel(QWidget):
         self.launcher = LaunchController(self, status=lambda text: self.status.setText(self.redact(text)),
                                          error=self.show_launch_error)
         self.launch_build = self.launcher.button
+        self.send_device = QPushButton('Send to device…')
+        self.send_device.setToolTip('Install this run\'s build on your test devices. Nothing is built again.')
+        self.send_device.clicked.connect(lambda: self.send_requested.emit(self.saved_result()))
+        self.send_device.hide()
         self.launcher.changed.connect(lambda: (self.run_view.refresh_artifact_launch(),
                                                self.run_view.refresh_selection_launch()))
         self.run_view.set_selection_launcher(lambda steps: [item for item in self.launcher.items if item.step in steps])
@@ -433,7 +438,7 @@ class ManagerPanel(QWidget):
         for left, right in (
                 ((), (self.prepare,)),
                 ((self.back,), (self.start,)),
-                ((self.cancel,), (self.open_results, self.run_problems, self.launch_build, self.retry_device,
+                ((self.cancel,), (self.open_results, self.run_problems, self.launch_build, self.send_device, self.retry_device,
                                   self.continue_run, self.more_run_actions)),
                 ((self.refresh_history_button, self.resume), (self.view_history_button,))):
             page = QWidget()
@@ -694,6 +699,8 @@ class ManagerPanel(QWidget):
         launch_actions = self.launcher.refresh(self.run_view.facts.values(), self.run_view.evidence_root)
         self.run_view.results_workspace.flow.set_card_actions(retry_actions, launch_actions, several=(
             'Launch…', 'Choose which of this card\'s builds to open. The run and its evidence stay unchanged.'))
+        from .latest_install import device_packages
+        self.send_device.setVisible(bool(self.saved_result() and device_packages(self.saved_result())))
         self.retry_device.setVisible(retryable)
         self.retry_device.setEnabled(retryable and not getattr(self, 'is_busy', False))
         self.retained_delivery.setEnabled(bool(self.result) and not getattr(self, 'is_busy', False))
@@ -703,13 +710,20 @@ class ManagerPanel(QWidget):
             row.get('status') == 'awaiting_review' for row in self.run_view.facts.values()))
         unknown = self.run_view.outcome == 'unknown' or any(row.get('status') == 'unknown' for row in self.run_view.facts.values())
         primary = self.run_problems if unknown else self.continue_run if approval else self.run_problems if problems else (
-            self.continue_run if review else self.launch_build if self.launcher.available() else self.open_results)
+            self.continue_run if review else self.launch_build if self.launcher.available()
+            else self.send_device if not self.send_device.isHidden() else self.open_results)
         # One filled next step; the other run actions stay reachable as quiet commands.
-        for button in (self.open_results, self.run_problems, self.launch_build, self.continue_run):
+        for button in (self.open_results, self.run_problems, self.launch_build, self.send_device, self.continue_run):
             style_button(button, 'primary' if button is primary else 'quiet')
         # The results folder is a footer button only when it is the next step.
         self.open_results.setVisible(primary is self.open_results)
         self.more_run_actions.setVisible(bool(self.run_overflow_entries()))
+
+    def saved_result(self):
+        """The finished run's report on this page, or '' while it works or before one exists."""
+        from pathlib import Path
+        root = self.run_view.evidence_root
+        return str(Path(root) / 'result.json') if root and self.result and not getattr(self, 'is_busy', False) else ''
 
     def run_overflow_entries(self):
         entries = []

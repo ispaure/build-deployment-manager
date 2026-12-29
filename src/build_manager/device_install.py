@@ -363,9 +363,14 @@ class Notices:
     is one. No desktop notification, popup or sound, in the CLI or the Manager window.
     """
 
-    def __init__(self):
+    def __init__(self, transfer=None):
+        self.transfer = transfer  # the activity record other windows read, or None
         self.announced = set()
         self.waiting_now = {}  # device: the state it is waited for in
+
+    def stage(self, state, **facts):
+        if self.transfer is not None:
+            self.transfer.update(state=state, detail=facts.pop('detail', ''), **facts)
 
     @staticmethod
     def _line(kind, device, state, name, wait_seconds=0):
@@ -378,6 +383,7 @@ class Notices:
             return
         self.waiting_now[device] = state
         name = name or device_name(device)
+        self.stage('waiting', detail=ACTION[state].format(name=name), device_name=name)
         if device not in self.announced:
             self.announced.add(device)
             then = (' Waiting up to ' + minutes(wait_seconds) + '.' if wait_seconds >= 1 else
@@ -392,6 +398,7 @@ class Notices:
     def ready(self, device, name=None):
         """The waited-for device is back and is being tried again (only after a waiting notice)."""
         if device in self.waiting_now:
+            self.stage('copying')
             self._line('device_ready', device, self.waiting_now.pop(device), name or device_name(device))
 
 
@@ -500,6 +507,8 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None,
     while True:
         copies += 1
         remaining = deadline - clock()
+        if copies > 1 and device not in notices.waiting_now:
+            notices.stage('copying', attempt=copies)
         try:
             device_json(['device', 'install', 'app', '--device', device, str(app)],
                         timeout=int(min(600, remaining)), keep_errors=True)
@@ -579,6 +588,8 @@ def ios_install(device, package, bundle_id=None, *, platform='ios', deadline=Non
         else:
             coredevice_install(device, app, expected, previous, deadline=deadline, notices=notices,
                                clock=clock, sleep=sleep)
+    if notices is not None:
+        notices.stage('verifying')
     installed = verified_listing(device, expected['bundleIdentifier'], transport)
     if installed is None or any(installed.get(key) != value for key, value in expected.items()):
         raise RuntimeError('The installed app differs from the prepared package; installation is unverified.')
@@ -710,10 +721,49 @@ def android_open(device, package_name):
 
 # Commands ----------------------------------------------------------------
 
-def install(platform, device, package, receipt, identity=None, open_app=False, budget=INSTALL_BUDGET):
+def install(platform, device, package, receipt, identity=None, open_app=False, budget=INSTALL_BUDGET, sha256=None):
+    """Install one package and record it, live, where every Manager window can see it."""
+    from . import activity
+    device, package = checked_device(device), Path(package)
+    transfer = activity.Record(activity.TRANSFERS, state='preparing', device=device, platform=platform,
+                               package=package.name, size=_size(package), app=identity or '',
+                               project=os.environ.get('BUILD_MANAGER_PROJECT', ''),
+                               operation_id=os.environ.get('BUILD_MANAGER_OPERATION_ID', ''),
+                               parent=os.environ.get('BUILD_MANAGER_TRANSFER', ''))
+    try:
+        record = _install(platform, device, package, receipt, identity, open_app, budget, sha256, transfer)
+    except BaseException as error:
+        transfer.close(keep=True, state='not_installed' if isinstance(error, (NotInstalled, DeviceUnavailable)) else
+                       'failed', detail=failure_text(error))
+        raise
+    transfer.close(keep=True, state='installed', detail='')
+    return record
+
+
+def _size(package):
+    try:
+        return package.stat().st_size if package.is_file() else 0
+    except OSError:
+        return 0
+
+
+def failure_text(error):
+    """One readable line: the tool's own last error line for a failed command, else the message."""
+    if isinstance(error, subprocess.CalledProcessError):
+        lines = [line.strip() for line in str(error.stderr or '').splitlines() if line.strip()]
+        named = [line for line in lines if line.startswith('ERROR')]
+        return (named or lines[-1:] or ['The install command failed (exit code ' + str(error.returncode) + ').'])[0][:500]
+    if isinstance(error, KeyboardInterrupt):
+        return 'Stopped before it finished.'
+    return (str(error) or type(error).__name__)[:500]
+
+
+def _install(platform, device, package, receipt, identity, open_app, budget, sha256, transfer):
     deadline = time.monotonic() + budget
-    notices = Notices()
-    device, package, receipt = checked_device(device), Path(package), Path(receipt)
+    notices = Notices(transfer)
+    receipt = Path(receipt)
+    if sha256 and file_sha256(package) != sha256:
+        raise ValueError('The package changed since it was chosen; nothing was installed.')
     attempt = receipt.with_name(receipt.stem + '.attempt.json')
     if receipt.exists() or attempt.exists():
         raise ValueError('Reconcile the recorded installation on ' + device + ' before retrying.')
@@ -731,6 +781,9 @@ def install(platform, device, package, receipt, identity=None, open_app=False, b
     record = dict(schema=1, device=device, package=str(package), package_sha256=file_sha256(package), **prepared,
                   operation=os.environ.get('BUILD_MANAGER_OPERATION_ID'))
     write_json(attempt, dict(record, status='unknown'))
+    transfer.update(state='copying', app=record.get('bundleIdentifier') or record.get('packageName') or identity or '',
+                    version=str(record.get('version') or record.get('versionName') or ''),
+                    build=str(record.get('bundleVersion') or record.get('versionCode') or ''))
     try:
         record.update(next(steps))
     except NotInstalled:
@@ -808,6 +861,7 @@ def arguments_parser():
     parser.add_argument('--receipt', type=Path)
     parser.add_argument('--bundle-id', help='Expected iOS bundle ID')
     parser.add_argument('--package-name', help='Expected Android package name')
+    parser.add_argument('--sha256', help='Install only if the package still has this SHA-256')
     parser.add_argument('--open', action='store_true', help='Open the app once it is installed and verified')
     parser.add_argument('--budget', type=int, default=INSTALL_BUDGET,
                         help='Seconds the install may take, waits for an unlock included; '
@@ -831,7 +885,7 @@ def main(argv=None):
         return 0
     install(args.platform, device, args.package, args.receipt,
             args.package_name if args.platform == 'android' else args.bundle_id, open_app=args.open,
-            budget=args.budget)
+            budget=args.budget, sha256=args.sha256)
     return 0
 
 

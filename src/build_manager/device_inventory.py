@@ -115,15 +115,92 @@ def _package_build_times(plan, passed):
     return times
 
 
-def run_installs(result_path, project, row=None, *, build_history=None):
+def _settled_builds(plan, result):
+    """Whether every step short of delivery passed: a failed check disqualifies the run's builds.
+
+    A locked phone or an upload that failed says nothing about the build itself.
+    """
+    effects = {phase.get('id'): (phase.get('effect') if phase.get('effect', 'inherit') != 'inherit'
+                                 else plan.get('effect'), phase.get('kind')) for phase in plan.get('phases', [])}
+    for row in result.get('phases', []):
+        effect, kind = effects.get(row.get('id'), ('', ''))
+        if effect in ('deploy', 'upload', 'publish', 'dispatch') or kind == 'connection':
+            continue
+        if row.get('status') in ('failed', 'timeout', 'error', 'cancelled', 'unknown', 'running'):
+            return False
+    return True
+
+
+def run_packages(result_path, saved=None, *, settled=True):
+    """The packages one saved run built: [{step, name, sha256, paths, built_at, run, source_fingerprint}].
+
+    ``settled`` leaves out a run whose checks failed.
+    """
+    folder = Path(result_path).parent
+    plan, result = saved or (_read_json(folder / 'plan.json'), _read_json(result_path) or {})
+    if not plan or settled and not _settled_builds(plan, result):
+        return []
+    built = {phase.get('id') for phase in plan.get('phases', [])
+             if (phase.get('effect') if phase.get('effect', 'inherit') != 'inherit' else plan.get('effect')) == 'build'}
+    fingerprint, packages = None, []
+    for row in result.get('phases', []):
+        if row.get('id') not in built or row.get('status') != 'passed':
+            continue
+        for artifact in row.get('artifacts') or ():
+            if not isinstance(artifact, dict) or not FILE_DIGEST.fullmatch(str(artifact.get('sha256') or '')):
+                continue
+            original = str(artifact.get('original_path') or artifact.get('path') or '')
+            if Path(original).suffix.casefold() not in ('.zip', '.ipa', '.apk'):
+                continue
+            if fingerprint is None:
+                fingerprint = _source_fingerprint(plan.get('source'))
+            packages.append(dict(step=row['id'], name=Path(original).name, sha256=artifact['sha256'],
+                                 paths=[path for path in (artifact.get('path'), original) if path],
+                                 built_at=_utc(row.get('finished_at'), fallback=''), run=str(result_path),
+                                 source_fingerprint=fingerprint))
+    return packages
+
+
+def attach_latest_builds(installs, packages):
+    """Give every install the newest build of its app: ``latest_build`` and the ``delivered`` package.
+
+    A build counts as the same app when the same step made the same file as the package
+    last installed, so another variant or a Simulator build is never offered.
+    """
+    newest = {}
+    for row in sorted(installs, key=lambda row: row['installed_at'], reverse=True):
+        newest.setdefault((row['app'], row['platform']), row)
+    kinds, beside = {}, {}
+    for package in packages:
+        kinds.setdefault(package['sha256'], set()).add((package['step'], package['name']))
+        beside.setdefault(package['run'], set()).add((package['step'], package['name']))
+    for row in installs:
+        last = newest[(row['app'], row['platform'])]
+        mine, theirs = kinds.get(row['sha256'], set()), kinds.get(last['sha256'], set())
+        if mine and theirs and not mine & theirs and any(mine & made and theirs & made for made in beside.values()):
+            last = row  # one run makes both packages: this device has another variant of the app
+        same = [package for package in packages if last['sha256'] and package['sha256'] == last['sha256']]
+        paths = list(dict.fromkeys([*(path for package in same for path in package['paths']),
+                                    *([last['package']] if last.get('package') else [])]))
+        delivered = dict(sha256=last['sha256'], paths=paths, built_at=last['built_at'], run=last['run'],
+                         source_fingerprint=last['source_fingerprint'], version=last['version'], build=last['build'])
+        later = [package for package in packages if any(
+            (package['step'], package['name']) == (made['step'], made['name'])
+            and package['built_at'] > made['built_at'] for made in same)]
+        row['delivered'] = delivered
+        row['latest_build'] = max(later, key=lambda package: package['built_at']) if later else delivered
+        row['installer'] = last.get('installer', 'project')
+    return installs
+
+
+def run_installs(result_path, project, row=None, *, build_history=None, saved=None):
     """The verified device installs recorded by one saved run.
 
     The run's own ``device-installs/`` copy comes first; older runs fall back to
     the receipt in the prepared workspace while retention still keeps it.
     """
     folder = Path(result_path).parent
-    plan = _read_json(folder / 'plan.json')
-    result = _read_json(result_path) or {}
+    plan, result = saved or (_read_json(folder / 'plan.json'), _read_json(result_path) or {})
     if not plan:
         return []
     passed = {phase.get('id'): phase for phase in result.get('phases', []) if phase.get('status') == 'passed'}
@@ -162,6 +239,8 @@ def run_installs(result_path, project, row=None, *, build_history=None):
                              source_fingerprint=fingerprint,
                              built_at=built_at if built_at <= installed_at else '',
                              installed_at=installed_at, run=str(result_path),
+                             package=_argument(argv, '--package') or '',
+                             installer='manager' if 'build_manager.device_install' in argv else 'project',
                              operation=(row or {}).get('operation') or result.get('operation', '')))
     return installs
 
@@ -197,8 +276,27 @@ def _utc(moment, *, fallback=None):
     return value.astimezone(timezone.utc).isoformat()
 
 
-def install_history(registry, cancelled=lambda: False, limit=100):
-    """Every verified install in the projects' saved runs, newest first."""
+_read_runs = {}  # result path: (its time and size, installs, packages, build times)
+
+
+def _run_records(row, project):
+    """(installs, packages, build times) of one saved run, kept in memory while its report is unchanged."""
+    path = Path(row['path'])
+    try:
+        state = path.stat()
+    except OSError:
+        return [], [], {}
+    signature = (state.st_mtime_ns, state.st_size, project)
+    known = _read_runs.get(str(path))
+    if known is None or known[0] != signature:
+        saved, times = (_read_json(path.parent / 'plan.json'), _read_json(path) or {}), {}
+        installs = run_installs(path, project, row, build_history=times, saved=saved)
+        known = _read_runs[str(path)] = (signature, installs, run_packages(path, saved), times)
+    return [dict(install) for install in known[1]], known[2], known[3]
+
+
+def install_history(registry, cancelled=lambda: False, limit=100, only=None):
+    """Every verified install in the projects' saved runs, or in one project's, newest first."""
     from .bridge import ProjectBridge
     from .history import recent_runs
     from .test_storage import run_listing
@@ -206,6 +304,8 @@ def install_history(registry, cancelled=lambda: False, limit=100):
     for key, project in registry.read()['projects'].items():
         if cancelled():
             break
+        if only is not None and key != only:
+            continue
         try:
             primary, extras, plan_required = run_listing(ProjectBridge(registry, key))
             rows = recent_runs(primary, limit, cancelled, extra_directories=extras,
@@ -213,17 +313,21 @@ def install_history(registry, cancelled=lambda: False, limit=100):
         except Exception:  # a moved or broken checkout only hides its own installs
             continue
         name = project.get('name') or key
-        project_installs, build_history = [], {}
+        project_installs, build_history, packages = [], {}, []
         for row in rows:
             if row.get('path'):
-                project_installs += run_installs(row['path'], name, row, build_history=build_history)
+                installs_here, built, times = _run_records(row, name)
+                project_installs += installs_here
+                packages += built
+                for digest, moment in times.items():
+                    build_history[digest] = min(build_history.get(digest, moment), moment)
         # Delivery-only runs can reuse an older package. Its exact digest ties
         # the receipt to a saved build, including builds that had no installs.
         for install in project_installs:
             timestamp = build_history.get(install['sha256'], '')
             if not install['built_at'] and timestamp and timestamp <= install['installed_at']:
                 install['built_at'] = timestamp
-        installs.extend(project_installs)
+        installs.extend(dict(row, project_key=key) for row in attach_latest_builds(project_installs, packages))
     return sorted(installs, key=lambda row: row['installed_at'], reverse=True)
 
 
@@ -239,7 +343,11 @@ def device_builds(installs, device):
             continue
         seen.add(identity)
         newer = newest[identity]
-        if (newer['installed_at'] <= row['installed_at']
+        built = row.get('latest_build') or {}
+        if built.get('sha256') and built['sha256'] not in (newer['sha256'], row['sha256']):
+            # A build made since the last install anywhere: nothing has it yet.
+            newer = dict(newer, **built, version='', build='', device='', installed_at='')
+        elif (newer['installed_at'] <= row['installed_at']
                 or row['sha256'] and newer['sha256'] == row['sha256']):
             latest.append(dict(row, build_status='latest', newer=None))
             continue
@@ -310,8 +418,28 @@ def apple_apps(device, identities):
     return result
 
 
-def live_device_builds(recorded, observed, platform):
+def updatable(row):
+    """Whether the device has an older build of this app than the newest one the Manager kept a record of.
+
+    A store or TestFlight copy never counts: replacing it with a development build is a choice.
+    """
+    if not row.get('latest_build') or row.get('source') in ('TestFlight', 'App Store', 'App Store / TestFlight'):
+        return False
+    if row['build_status'] in ('source_differs', 'source_unknown'):
+        return True
+    if row['build_status'] != 'on_device':
+        return False
+    latest = row['latest_build']
+    return (row.get('version'), row.get('build')) != (latest.get('version'), latest.get('build'))
+
+
+def live_device_builds(recorded, observed, platform, installs=()):
     """Join rows to exact observed builds instead of reporting stale receipts as installed."""
+    known = {}
+    for row in installs:  # an app whose copy here has no matching receipt can still have a newer build
+        if row.get('latest_build') and row['platform'] == platform:
+            known.setdefault(row['app'], {key: row[key] for key in ('latest_build', 'delivered', 'installer',
+                                                                   'project_key') if key in row})
     if observed is None:
         return [dict(row, source='Manager receipt') for row in recorded]
     by_id = {row['app']: row for row in recorded}
@@ -323,7 +451,7 @@ def live_device_builds(recorded, observed, platform):
             builds.append(dict(receipt, source='Development', verified=True))
         else:
             builds.append(dict(app, platform=platform, installed_at='', operation='', sha256='',
-                               build_status='on_device', verified=True))
+                               build_status='on_device', verified=True, **known.get(bundle, {})))
     return sorted(builds, key=lambda row: (row['project'].casefold(), row['app']))
 
 

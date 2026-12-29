@@ -347,7 +347,10 @@ class Executor:
         # failure over the active controller's report.
         # Dependencies' artifacts are re-verified whenever a dependent step is
         # admitted; the digest scope hashes each unchanged file only once per run.
-        with workspace_lock(output / 'supervisor.lock'), digest_scope():
+        from . import activity
+        with workspace_lock(output / 'supervisor.lock'), digest_scope(), activity.Record(
+                activity.RUNS, state='running', project=plan.project, project_id=plan.adapter.get('project_id') or '',
+                checkout=plan.adapter.get('checkout') or '', operation=plan.operation, output=str(output.resolve())):
             return self._run_locked(plan, output, engine=engine, resume=resume,
                 approvals=approvals, reconcile=reconcile, engine_review=engine_review, retry_failed=retry_failed,
                 preset=preset)
