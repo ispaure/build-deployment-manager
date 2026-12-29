@@ -276,6 +276,31 @@ for directory in [Path('build/example'), out.parent / 'mobile-project-123']:
         self.assertTrue((newest / 'source').exists())
         self.assertTrue(never_run.exists())
 
+    def test_latest_retention_keeps_only_each_operations_newest_run_whatever_the_limits(self):
+        self.data['command_storage'].update(keep=2, age_days=1, keep_completed=2)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        old, output, _ = self.start()
+        newest, newest_output, _ = self.start()
+        # Both runs are within the project's count and age, so its own retention keeps them.
+        plain = self.cli('storage', '--project', self.key, '--retention')
+        self.assertNotIn(old.name, {row['workspace'] for row in plain['entries'] if row['action'] != 'keep'})
+        latest = self.cli('storage', '--project', self.key, '--retention', '--latest')
+        rows = {row['workspace']: row for row in latest['entries']}
+        self.assertEqual(rows[old.name]['action'], 'compact')
+        self.assertEqual(rows[old.name]['path'], str(old))
+        self.assertNotIn(newest.name, rows)
+        self.assertTrue((old / 'source').exists())  # a preview changes nothing
+        self.cli('storage', '--project', self.key, '--latest', code=2)
+        applied = self.cli('storage', '--project', self.key, '--retention', '--latest', '--apply', '--confirm')
+        self.assertEqual(applied['status'], 'passed', applied)
+        self.assertFalse((old / 'source').exists())
+        self.assertTrue((output / 'result.json').is_file())
+        self.assertTrue((newest / 'source/build/example/scratch').is_file())
+        self.assertTrue((newest_output / 'artifacts/compile-0.zip').is_file())
+        # The project's own limits are unchanged for the sweep after the next run.
+        self.assertEqual(json.loads(self.descriptor.read_text())['command_storage']['keep_completed'], 2)
+
     def test_a_plan_under_the_free_space_floor_applies_retention_then_refuses(self):
         self.registry.trust(self.key)
         with patch('build_manager.disk_guard.floor_bytes', return_value=100 * 10**9), \

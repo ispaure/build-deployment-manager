@@ -245,9 +245,11 @@ class ProjectBridge:
                     return self.delete_command_storage(directory, selections, cancelled)
                 if action == 'storage_retention':
                     # Retention with no triggering run: a preview by default, applied only when asked.
+                    latest = values.get('latest') is True
                     if values.get('apply') is True:
-                        return command_storage.sweep(self, directory, cancelled)
-                    return dict(status='preview', entries=command_storage.preview(self, directory, cancelled))
+                        return command_storage.sweep(self, directory, cancelled, latest=latest)
+                    return dict(status='preview',
+                                entries=command_storage.preview(self, directory, cancelled, latest=latest))
                 return command_storage.maintain(self, directory, values.get('run'), cancelled)
             from .command_project import call
             return call(self.root, descriptor, action, values, cancelled, output_root=self.results_directory,

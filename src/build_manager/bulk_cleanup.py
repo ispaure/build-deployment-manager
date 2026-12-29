@@ -45,6 +45,8 @@ class ProjectAnalysis:
     kept_rows: tuple = field(default=(), repr=False)  # ((path, owner reason, bytes), …)
     project_id: str = ''            # the descriptor's project_id, for its recorded simulators
     xcode_rows: tuple = field(default=(), repr=False)  # orphaned Xcode DerivedData, counted as caches
+    # Older completed runs a latest-only retention pass compacts or clears, counted as builds.
+    retention_rows: tuple = field(default=(), repr=False)
 
     @property
     def build_bytes(self):
@@ -58,7 +60,7 @@ class ProjectAnalysis:
     def rows(self, builds=True, evidence=True):
         if self.error:
             return ()
-        return ((self.output_rows if builds else self.cache_rows) + self.xcode_rows
+        return ((self.output_rows + self.retention_rows if builds else self.cache_rows) + self.xcode_rows
                 + (self.evidence_rows if evidence else ()))
 
     def saved(self, builds=True, evidence=True):
@@ -223,6 +225,32 @@ def analyze_project(project, *, key, name, cache=None, cancelled=lambda: False,
         stop.set()
 
 
+def older_builds(project, outputs, *, cancelled=lambda: False):
+    """What a latest-only retention pass would compact or clear: every completed run but the
+    newest of each operation, whatever the project's count and age limits.
+
+    Workspaces the build-file review already selects are left to it. A project without command
+    storage, or whose preview fails, contributes nothing.
+    """
+    from .adapter_sdk import supports
+    if not supports(project, 'storage_retention'):
+        return ()
+    try:
+        preview = project.call('storage_retention', latest=True, cancelled=cancelled, timeout=3600)
+    except (OSError, ValueError):
+        return ()
+    selected = [row['path'] for row in outputs]
+    rows = []
+    for entry in preview.get('entries', ()):
+        path = entry.get('path')
+        if entry.get('action') == 'keep' or not path or any(
+                other == path or other.startswith(path + '/') for other in selected):
+            continue
+        rows.append(dict(path=path, label=f"Older build {entry['workspace']}", allocated_bytes=entry.get('bytes') or 0,
+                         source='retention', action=dict(kind=entry['action']), reason=entry.get('reason', '')))
+    return tuple(rows)
+
+
 def _analyze(project, root, measured, *, key, name, cache, cancelled, report, derived_data):
     from .storage_cleanup import recommended_caches
     from .xcode_derived_data import orphaned as orphaned_derived_data
@@ -241,12 +269,15 @@ def _analyze(project, root, measured, *, key, name, cache, cancelled, report, de
     report(0, 0, 'Checking Xcode build data…')
     xcode = orphaned_derived_data(root, cache_root=derived_data, cancelled=cancelled)
     outputs = top_level(eligible_outputs(project, snapshot), by_key)
+    report(0, 0, 'Checking older builds…')
+    retention = older_builds(project, outputs, cancelled=cancelled)
     outputs_and_evidence = top_level(outputs + eligible_evidence(snapshot), by_key)
     evidence = [row for row in outputs_and_evidence if row['source'] == 'evidence']
     cache_bytes, cache_unknown = _sizes(caches)
     output_bytes, output_unknown = _sizes(outputs)
     xcode_bytes = sum(row['allocated_bytes'] for row in xcode)
     cache_bytes, output_bytes = cache_bytes + xcode_bytes, output_bytes + xcode_bytes
+    output_bytes += sum(row['allocated_bytes'] for row in retention)
     evidence_bytes, evidence_unknown = _sizes(evidence, 'bulky_bytes')
     kept, kept_rows = kept_space(snapshot, outputs_and_evidence)
     outside, _ = _sizes([row for row in snapshot['rows']
@@ -259,7 +290,7 @@ def _analyze(project, root, measured, *, key, name, cache, cancelled, report, de
                            tuple(caches), tuple(outputs), cache_unknown, output_unknown,
                            evidence_bytes=evidence_bytes, evidence_rows=tuple(evidence),
                            evidence_unknown=evidence_unknown, kept=kept, kept_rows=kept_rows,
-                           xcode_rows=tuple(xcode))
+                           xcode_rows=tuple(xcode), retention_rows=retention)
 
 
 def analyze_all(registry, *, open_project=None, cancelled=lambda: False,
@@ -371,6 +402,8 @@ def clean_project(project, analysis, *, builds=True, evidence=True, cache=None, 
     if files and not result['cancelled'] and not cancelled():
         _clean_selection(project, files, 'outputs' if builds else 'caches', cache=cache,
                          cancelled=cancelled, report=report, result=result)
+    if builds and analysis.retention_rows and not result['cancelled'] and not cancelled():
+        _clean_older_builds(project, analysis.retention_rows, cancelled=cancelled, report=report, result=result)
     if analysis.xcode_rows and not result['cancelled'] and not cancelled():
         from .xcode_derived_data import remove as remove_derived_data
         report(0, 0, 'Removing orphaned Xcode build data…')
@@ -380,6 +413,25 @@ def clean_project(project, analysis, *, builds=True, evidence=True, cache=None, 
         result['skipped'].extend(outcome['skipped'])
         result['regained'] += sum(row['allocated_bytes'] for row in analysis.xcode_rows if row['path'] in removed)
     return result
+
+
+def _clean_older_builds(project, rows, *, cancelled, report, result):
+    """Apply the latest-only retention pass, counting each analyzed workspace it changed."""
+    report(0, 0, 'Removing older builds…')
+    try:
+        outcome = project.call('storage_retention', apply=True, latest=True, cancelled=cancelled, timeout=3600)
+    except (OSError, ValueError) as error:
+        result['failed'].append(f'Older builds: {error}')
+        return
+    removed = [str(path) for path in outcome.get('removed', ())]
+    result['removed'].extend(removed)
+    for skipped in outcome.get('skipped', ()):
+        result['skipped'].append(f"{Path(skipped['workspace']).name}: {skipped['reason']}"
+                                 if isinstance(skipped, dict) else str(skipped))
+    if outcome.get('status') == 'incomplete':
+        result['skipped'].append(f"Older builds: {outcome.get('reason')}")
+    result['regained'] += sum(row['allocated_bytes'] for row in rows if any(
+        path == row['path'] or path.startswith(row['path'] + '/') for path in removed))
 
 
 def clean_all(registry, analyses, *, builds=True, evidence=True, open_project=None, cancelled=lambda: False,

@@ -120,6 +120,36 @@ class BulkCleanupTests(unittest.TestCase):
         self.assertIn(str(folder), results['one']['removed'])
         self.assertGreaterEqual(results['one']['regained'], 64 * 1024)
 
+    def test_older_builds_count_as_builds_and_go_through_a_latest_only_pass(self):
+        project = self.project('one')
+        older = str(project.root / 'tmp/build-manager/runs/prepared-old')
+        calls = []
+
+        def call(action, **values):
+            calls.append((action, values.get('apply', False), values.get('latest')))
+            if values.get('apply'):
+                return dict(status='passed', removed=[older + '/source'],
+                            skipped=[dict(workspace=older + '-held', reason='A saved run still needs it.')])
+            return dict(status='preview', entries=[
+                dict(workspace='prepared-old', path=older, action='compact', bytes=5000, reason='Older'),
+                dict(workspace='prepared-held', path=older + '-held', action='keep', bytes=7000, reason='Held')])
+        project.supports_action = lambda action: action == 'storage_retention'
+        project.call = call
+        analysis = analyze_project(project, key='one', name='One')
+        self.assertEqual([row['path'] for row in analysis.retention_rows], [older])
+        self.assertEqual(analysis.build_bytes, 5000)
+        self.assertTrue(analysis.cleanable(evidence=False))
+        self.assertFalse(analysis.cleanable(builds=False, evidence=False))
+        self.assertEqual(calls, [('storage_retention', False, True)])
+        registry = Registrations(dict(one=project))
+        clean_all(registry, [analysis], builds=False, open_project=registry.open)
+        self.assertEqual(calls, [('storage_retention', False, True)], 'Caches only leaves older builds alone')
+        results = clean_all(registry, [analysis], open_project=registry.open)
+        self.assertEqual(calls[-1], ('storage_retention', True, True))
+        self.assertEqual(results['one']['regained'], 5000)
+        self.assertIn(older + '/source', results['one']['removed'])
+        self.assertTrue(any('still needs' in reason for reason in results['one']['skipped']))
+
     def test_pinned_build_output_is_not_offered(self):
         project = self.project('one', builds=('package', 'release'))
         (project.root / 'outputs/release/.keep').touch()

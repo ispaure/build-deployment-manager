@@ -404,7 +404,10 @@ enrolled folders; a recorded folder that was replaced since still does.
 would do now, with no run triggering it, one row per workspace: `compact`,
 `scratch`, `remove`, or `keep` with the reason. The sizes are allocated bytes,
 so APFS clones that share blocks count more than once. `--apply --confirm`
-applies the same rules. The [free-space floor](../user/configuration-files.md#limit-heavy-work-across-projects)
+applies the same rules. `--latest` narrows that pass to each operation's newest
+completed run, whatever `keep`, `age_days` and `keep_completed` say; an
+unfinished preparation still gets its grace period, and the descriptor's limits
+still govern the sweep after each run. **Bulk clean up…** offers the same pass. The [free-space floor](../user/configuration-files.md#limit-heavy-work-across-projects)
 applies them across command projects before a capture when the volume is short
 of space.
 

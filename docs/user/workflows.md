@@ -182,8 +182,11 @@ temporary folder once no recording is running. Build outputs are the prepared
 builds, snapshots and working files that **Review cleanup…** could remove.
 For projects that run build commands, they also include old workspaces from
 plans that were never run, from failed or cancelled runs, and from before
-storage tracking. Pinned, held, in-use and recent outputs are not counted, and
-each project's count and age rules keep its newest ones. **Run & test files**
+storage tracking. Pinned, held, in-use and recent outputs are not counted.
+They also include each completed run but the newest of its operation, such as
+an older Simulator or Android build, whatever the project's count and age rules
+keep after a run: cleanup removes its captured source and packages and keeps
+its record and logs in History. A run that is open or held keeps its build. **Run & test files**
 are the files **Remove bulky files…** could remove from saved runs and test
 results: copied installers, logs, screenshots and recordings, and idle loose
 test-result folders whole. Run outcomes, reports and receipts stay in History.

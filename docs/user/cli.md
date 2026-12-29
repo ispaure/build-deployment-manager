@@ -192,6 +192,7 @@ because a step that stopped mid-way may have had effects nobody recorded.
 | List keys in a project's private settings that nothing declares any more; remove them, keeping their values in a receipt | `settings retire-keys --project PROJECT [--key KEY ...] [--apply]` |
 | Settle and retire a run whose controller is gone | `storage --project PROJECT --retire-workflow NAME_OR_PATH --interrupted --confirm` |
 | Preview what retention removes now, or apply it | `storage --project PROJECT --retention`, then `--retention --apply --confirm` |
+| Keep only each operation's newest completed run, whatever the project's limits | `storage --project PROJECT --retention --latest`, then add `--apply --confirm` |
 | Write fresh runs to checkout-local `tmp/build-manager/runs/` | `set-results-layout PROJECT tmp` |
 | Restore the descriptor result location | `set-results-layout PROJECT descriptor` |
 | Edit the tracked app version through a supporting adapter | `set-version VERSION --project PROJECT` |

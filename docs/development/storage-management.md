@@ -172,6 +172,15 @@ still exists is never offered. Command projects also run
 [command scratch maintenance](project-integration.md#command-scratch-retention). A
 workspace that cleanup removes is offered on the next analysis.
 
+`older_builds` adds the rows a latest-only retention pass would act on: it asks
+a project that supports `storage_retention` for a preview with `latest=True`,
+which replaces the project's `keep`, `age_days` and `keep_completed` with
+`command_storage.LATEST` (each operation's newest completed run) for that pass
+only, and keeps every `compact`, `scratch` or `remove` row not already under a
+selected output. They count as build outputs. `clean_project` applies the pass
+after the build-file review, through the same receipt, lock and saved-run checks
+as the sweep after a run, and counts each analyzed workspace it changed.
+
 Every xctrace or Instruments recording writes an `instruments<random>.ktrace`
 file into the per-user temporary folder (`DARWIN_USER_TEMP_DIR`, which `TMPDIR`
 does not redirect) and keeps it after saving the `.trace` document, which reads

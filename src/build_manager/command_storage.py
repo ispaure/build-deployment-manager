@@ -911,8 +911,33 @@ def _retire(project, directory, current, cancelled, removed, skipped):
             skipped.append(dict(workspace=str(old), reason=str(error)))
 
 
-def sweep(project, directory, cancelled):
-    """Run retention with no triggering run, as the free-space guard does: the same rules as after a run."""
+# A pass the user asks for keeps only each operation's newest completed run, whatever the
+# project's count and age limits. A preparation that never ran still gets its grace period.
+LATEST = dict(keep=1, age_days=0, keep_completed=1)
+
+
+class _Narrowed:
+    """The project with its command-storage limits replaced for one requested pass."""
+
+    def __init__(self, project, limits):
+        self._project = project
+        self.descriptor = dict(project.descriptor,
+                               command_storage=dict(project.descriptor['command_storage'], **limits))
+
+    def __getattr__(self, name):
+        return getattr(self._project, name)
+
+
+def _scope(project, latest):
+    return _Narrowed(project, LATEST) if latest else project
+
+
+def sweep(project, directory, cancelled, *, latest=False):
+    """Run retention with no triggering run, as the free-space guard does: the same rules as after a run.
+
+    ``latest`` keeps only each operation's newest completed run, as a cleanup the user asks for.
+    """
+    project = _scope(project, latest)
     try:
         with workspace_lock(_plain(directory / '.command-storage.lock')):
             removed, skipped = [], []
@@ -922,13 +947,14 @@ def sweep(project, directory, cancelled):
     return dict(status='passed', removed=removed, skipped=skipped)
 
 
-def preview(project, directory, cancelled):
+def preview(project, directory, cancelled, *, latest=False):
     """What retention would remove now, and what it keeps, without changing anything.
 
-    Rows are ``{workspace, action, bytes, reason}``: ``compact`` drops a completed run's capture
+    Rows are ``{workspace, path, action, bytes, reason}``: ``compact`` drops a completed run's capture
     and packages and keeps its record and logs; ``scratch`` drops a completed run's generated
     folders; ``remove`` drops an unfinished workspace whole; ``keep`` says why one stays.
     """
+    project = _scope(project, latest)
     rows, compacted = [], set()
     policy = project.descriptor['command_storage']
 
@@ -956,11 +982,11 @@ def preview(project, directory, cancelled):
                         for target in targets:
                             _foreign_tree(target, owner=workspace if workspace in target.parents else None)
                 except (OSError, RuntimeError, ValueError, WorkspaceBusy) as error:
-                    rows.append(dict(workspace=workspace.name, action='keep', bytes=size([workspace]),
+                    rows.append(dict(workspace=workspace.name, path=str(workspace), action='keep', bytes=size([workspace]),
                                      reason=f'Would compact, but: {error}'))
                     continue
                 compacted.add(workspace)
-                rows.append(dict(workspace=workspace.name, action='compact', bytes=size(targets),
+                rows.append(dict(workspace=workspace.name, path=str(workspace), action='compact', bytes=size(targets),
                                  reason=f'Run {output.name} passed and is beyond the newest '
                                         f'{policy["keep_completed"]} completed {operation} runs; its record and '
                                         'logs stay, its capture and packages go.'))
@@ -968,10 +994,10 @@ def preview(project, directory, cancelled):
         try:
             targets = _review(project, workspace, due=True)
         except (OSError, RuntimeError, ValueError) as error:
-            rows.append(dict(workspace=workspace.name, action='keep', bytes=size([workspace]), reason=str(error)))
+            rows.append(dict(workspace=workspace.name, path=str(workspace), action='keep', bytes=size([workspace]), reason=str(error)))
             continue
         if targets:
-            rows.append(dict(workspace=workspace.name, action='scratch', bytes=size(targets),
+            rows.append(dict(workspace=workspace.name, path=str(workspace), action='scratch', bytes=size(targets),
                              reason='Its run passed and it is beyond the count and age the policy keeps; only its '
                                     'enrolled generated folders go.'))
     unfinished, due = _unfinished(project, directory)
@@ -979,7 +1005,7 @@ def preview(project, directory, cancelled):
     for workspace, receipt in sorted(unfinished.items()):
         reason = _unfinished_reason(project, workspace, receipt, due, runs)
         ended = [report['status'] for _, report in runs.get(workspace, ()) if report]
-        rows.append(dict(workspace=workspace.name, action='keep' if reason else 'remove', bytes=size([workspace]),
+        rows.append(dict(workspace=workspace.name, path=str(workspace), action='keep' if reason else 'remove', bytes=size([workspace]),
                          reason=reason or ('Its runs ended (' + ', '.join(sorted(set(ended))) + ') and none is open '
                                            'or held' if ended else 'Prepared and never run') +
                          ', and it is beyond the newest count or age the policy keeps.'))

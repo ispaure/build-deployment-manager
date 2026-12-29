@@ -338,6 +338,9 @@ def parser_for_cli():
     storage.add_argument('--retention', action='store_true',
                          help='Preview what command-storage retention would remove now and why; with --apply --confirm, apply it')
     storage.add_argument('--apply', action='store_true', help='With --retention: remove what the preview lists')
+    storage.add_argument('--latest', action='store_true',
+                         help="With --retention: keep only each operation's newest completed run, whatever the "
+                              "project's count and age limits")
     general = sub.add_parser('settings', help='View or set general (host-wide) settings that projects inherit')
     general_sections = general.add_subparsers(dest='section', required=True)
     apple = general_sections.add_parser('apple', help='The general Apple signing team and profile style')
@@ -543,12 +546,14 @@ def execute(args, api):
     if command == 'storage':
         if args.apply and not args.retention:
             raise ArgumentError('--apply goes with --retention.')
+        if args.latest and not args.retention:
+            raise ArgumentError('--latest goes with --retention.')
         if args.interrupted and not args.retire_workflow:
             raise ArgumentError('--interrupted goes with --retire-workflow.')
         if args.retention:
             if args.delete or args.retire_workflow:
                 raise ArgumentError('Preview retention separately from deleting outputs or retiring workflows.')
-            return api.storage_retention(args.project, apply=args.apply, confirmed=args.confirm)
+            return api.storage_retention(args.project, apply=args.apply, confirmed=args.confirm, latest=args.latest)
         if args.retire_workflow:
             if args.delete:
                 raise ArgumentError('Retire workflows separately from deleting outputs.')

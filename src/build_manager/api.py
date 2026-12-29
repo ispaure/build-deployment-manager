@@ -210,17 +210,19 @@ class ManagerAPI:
                           stale=[name for name in stale if name not in chosen])
         return result
 
-    def storage_retention(self, project=None, *, apply=False, confirmed=False):
+    def storage_retention(self, project=None, *, apply=False, confirmed=False, latest=False):
         """Preview what command-storage retention removes now, or apply it with ``confirmed=True``.
 
         Applying runs the same rules as the sweep after a run, with no run triggering it.
+        ``latest`` keeps only each operation's newest completed run, whatever the project's limits.
         """
         bridge = self._project(project)
         if not bridge.supports_action('storage_retention'):
             raise ValueError('This project declares no command_storage, so it has no retention to preview.')
         if apply and not confirmed:
             raise ValueError('Review the retention preview, then confirm applying it.')
-        return bridge.call('storage_retention', timeout=3600, apply=bool(apply))
+        options = dict(latest=True) if latest else {}
+        return bridge.call('storage_retention', timeout=3600, apply=bool(apply), **options)
 
     def prepare_retained_delivery(self, run_directory, destinations, *, project=None, run_overrides=None):
         """Prepare a fresh project-owned delivery from verified retained inputs."""

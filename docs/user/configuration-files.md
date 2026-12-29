@@ -106,7 +106,8 @@ workspace that an open, held or unreadable run needs. If the volume is still
 under the floor, the plan is refused and the message says what was tried. To see
 what retention would remove from one project, without changing anything, run
 `build-manager storage --project NAME --retention`. Add `--apply --confirm` to
-apply it.
+apply it. Add `--latest` to keep only each operation's newest completed run
+instead of the count and age the project declares.
 
 Waiting jobs say why, for example `2 running, 1 allowed now`. Every process
 shares one load reading, taken at most every 5 seconds and kept in
