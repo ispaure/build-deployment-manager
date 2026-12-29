@@ -11,6 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
+from unittest import mock
 
 from build_manager import Executor, Phase, Plan
 
@@ -20,6 +21,10 @@ class InfrastructureRecoveryTests(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        # A busy Mac would retry a timed-out step after waiting for calm (test_host_load covers that).
+        calm = mock.patch('build_manager.host_load.starved', return_value=False)
+        calm.start()
+        self.addCleanup(calm.stop)
         self.app = self.root / 'prepared.app'
         self.app.write_bytes(b'original app')
         self.proof = dict(schema=1, target='owned-fixture', state='stopped',
