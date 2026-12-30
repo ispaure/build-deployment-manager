@@ -114,6 +114,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | Module | Role |
 | --- | --- |
 | `history` | Saved-run discovery and report validation. |
+| `source_freshness` | Whether a project's newest completed run was built from its checkout's latest commit, from Git alone, for Home's **Latest changes** column. |
 | `retention` | Bounded retention, holds and leases for owned directories. |
 | `run_retirement` | Reviewed retirement that releases a run's holds. |
 | `test_storage` | Result-folder inventory, run names and deletion. |
