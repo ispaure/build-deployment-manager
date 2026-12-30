@@ -396,7 +396,9 @@ it records the payloads of runs completed before `keep_completed` was set
 when it first reaches them, so turning the setting on also compacts those.
 It compares each artifact folder, subfolders included, with the saved run's
 inventory: a package in `artifacts/development/` is expected, while a file no
-phase recorded keeps the payload. A generated folder that the descriptor
+phase recorded keeps the payload. The Manager's own hold record beside an
+expected entry, such as `.development.manager-holds.json` left by a device
+install, does not count once its hold has ended; a live hold still protects. A generated folder that the descriptor
 declared only after a run enrolled is left in place and does not keep the
 enrolled folders; a recorded folder that was replaced since still does.
 

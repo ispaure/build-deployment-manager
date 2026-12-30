@@ -328,7 +328,25 @@ def _unexpected(folder, expected):
     found = []
     for base, folders, files in os.walk(folder, followlinks=False):
         found.extend(Path(base) / name for name in (*folders, *files))
-    return [path for path in found if path not in allowed]
+    return [path for path in found if path not in allowed and not _hold_sidecar(path, allowed)]
+
+
+_HOLD_SIDECARS = ('.manager-holds.json', '.manager-holds.lock')
+
+
+def _hold_sidecar(path, allowed):
+    """The Manager's own hold record (or its lock) for an expected entry beside it.
+
+    A device install or paused workflow holds a package folder through
+    ``.<name>.manager-holds.json``; releasing the hold leaves the record behind with no
+    lease. The caller has already refused any tree with a live hold, so a leftover
+    record must not keep the payload for good. A record for anything else still counts.
+    """
+    name = path.name
+    suffix = next((end for end in _HOLD_SIDECARS if name.endswith(end)), None)
+    if suffix is None or not name.startswith('.') or path.is_symlink() or not path.is_file():
+        return False
+    return path.parent / name[1:-len(suffix)] in allowed
 
 
 def _verify_retained(copy):

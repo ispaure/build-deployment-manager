@@ -362,6 +362,36 @@ out = Path(r'{output}')
         self.assertTrue(any('outside the saved run inventory' in row['reason'] for row in result['skipped']), result)
         self.assertTrue((third / 'artifacts/development/stray.bin').is_file())
 
+    def test_a_released_hold_record_does_not_keep_a_completed_payload(self):
+        from build_manager import retention
+        step = self.data['commands']['operations']['Build'][0]
+        step['artifacts'] = ['development/product.ipa']
+        step['argv'] = [sys.executable, '-B', '-c', """
+from pathlib import Path
+out = Path(r'{output}')
+(out / 'development').mkdir(parents=True)
+(out / 'development/product.ipa').write_bytes(b'package')
+"""]
+        self.data['command_storage'] = dict(generated={'Build': ['source/build/example']}, keep_completed=1)
+        self.descriptor.write_text(json.dumps(self.data))
+        self.registry.trust(self.key)
+        old, _, _ = self.start()
+        # A device install held the package folder, then released it: the record stays, empty.
+        retention.set_workflow_hold(old / 'artifacts/development', 'install', days=1)
+        retention.release_workflow_hold(old / 'artifacts/development', 'install')
+        self.assertTrue((old / 'artifacts/.development.manager-holds.json').is_file())
+        newest, _, result = self.start()
+        self.assertEqual(result['skipped'], [])
+        self.assertFalse((old / 'artifacts').exists())
+        # A live hold still keeps it, and so does a record for something the run never saved.
+        retention.set_workflow_hold(newest / 'artifacts/development', 'install', days=1)
+        third, _, result = self.start()
+        self.assertTrue((newest / 'artifacts/development/product.ipa').is_file())
+        (third / 'artifacts/.stray.manager-holds.json').write_text(json.dumps(dict(schema=1, values=dict(leases={}))))
+        _, _, result = self.start()
+        self.assertTrue(any('outside the saved run inventory' in row['reason'] for row in result['skipped']), result)
+        self.assertTrue((third / 'artifacts/development/product.ipa').is_file())
+
     def test_a_generated_folder_declared_after_enrollment_is_left_alone(self):
         self.registry.trust(self.key)
         old, _, _ = self.start()
