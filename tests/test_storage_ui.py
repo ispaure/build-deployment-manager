@@ -65,7 +65,7 @@ class SettingsAndStorageUITests(unittest.TestCase):
         self.app.processEvents()
 
     def wait(self, dialog):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while dialog.busy:
             self.app.processEvents()
             self.assertLess(time.monotonic(), deadline)

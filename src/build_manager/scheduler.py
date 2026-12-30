@@ -140,7 +140,8 @@ def explain(plan):
 
 def default_capacities(cores=None):
     cores = cores or os.cpu_count() or 2
-    return {'compile': 2 if cores >= 16 else 1, 'metal-check': 2, 'test': max(2, min(8, cores // 4)),
+    # A GPU check keeps about one core busy, so more fit than builds; load still cuts them to one.
+    return {'compile': 2 if cores >= 16 else 1, 'metal-check': max(2, min(4, cores // 4)), 'test': max(2, min(8, cores // 4)),
             'simulator': 2, 'device': 2, 'io': max(2, min(8, cores // 4))}
 
 

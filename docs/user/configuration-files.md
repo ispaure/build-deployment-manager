@@ -71,8 +71,9 @@ so the review shows the current reservations.
 `resources/scheduler.json` sets how many jobs of each work class run at once
 on this computer, across every project and `build-manager slot` job. List only
 the classes you change; the others keep defaults sized from the core count:
-one `compile` job (two on 16 or more cores), two `metal-check`, `test` and
-`io` at a quarter of the cores (2–8), two `simulator` and two `device`.
+one `compile` job (two on 16 or more cores), `metal-check` at a quarter of the
+cores (2–4), `test` and `io` at a quarter of the cores (2–8), two `simulator`
+and two `device`.
 
 ```json
 { "capacities": { "compile": 1, "metal-check": 2 } }

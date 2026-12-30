@@ -77,6 +77,8 @@ class WorkClassTests(unittest.TestCase):
     def test_capacities_default_from_the_core_count_and_saved_ones_override_some(self):
         self.assertEqual(scheduler.default_capacities(8)['compile'], 1)
         self.assertEqual(scheduler.default_capacities(24)['compile'], 2)
+        self.assertEqual([scheduler.default_capacities(cores)['metal-check'] for cores in (2, 8, 12, 16, 32)],
+                         [2, 2, 3, 4, 4])
         settings = scheduler.configure({'compile': 3}, self.directory)
         self.assertEqual(settings['capacities']['compile'], 3)
         self.assertEqual(settings['capacities']['device'], 2)
@@ -338,6 +340,37 @@ class WorkClassTests(unittest.TestCase):
             report = Executor().run(plan, self.temp / 'nested')
         self.assertEqual(report['status'], 'passed', report)
         self.assertEqual(marker.read_text(), 'compile')
+
+
+    def test_independent_checks_overlap_up_to_the_capacity_and_run_singly_on_a_busy_host(self):
+        from build_manager import Executor, Phase, Plan
+        from build_manager.resources import HostResourceSlots
+        original = HostResourceSlots.__init__
+
+        def here(slots, directory=None):
+            original(slots, self.directory)
+
+        def peak(name, together):
+            """The most of six ready checks that overlapped; each waits for ``together`` to have started."""
+            marks = self.temp / name
+            marks.mkdir()
+            code = ('import pathlib,sys,time;d=pathlib.Path(sys.argv[1]);began=time.time();'
+                    '(d/(sys.argv[2]+".began")).touch();end=time.time()+20\n'
+                    'while len(list(d.glob("*.began")))<int(sys.argv[3]) and time.time()<end: time.sleep(.02)\n'
+                    'time.sleep(.2);(d/sys.argv[2]).write_text(f"{began} {time.time()}")')
+            phases = tuple(Phase(f'check-{index}', (sys.executable, '-c', code, str(marks), str(index), str(together)),
+                                 str(self.temp), effect='test', work_class='metal-check') for index in range(6))
+            plan = Plan('Fixture', 'Build', {}, phases, str(self.temp / 'workspace'), max_workers=6)
+            with mock.patch.object(HostResourceSlots, '__init__', here):
+                report = Executor().run(plan, self.temp / f'{name}-run')
+            self.assertEqual(report['status'], 'passed', report)
+            spans = [tuple(map(float, (marks / str(index)).read_text().split())) for index in range(6)]
+            return max(sum(began <= at < ended for began, ended in spans) for at, _ in spans)
+
+        with mock.patch.object(os, 'cpu_count', lambda: 16):
+            self.assertEqual(peak('normal', 4), 4)
+            self.state = dict(mode='busy', load_per_core=2.0, pressure=1)
+            self.assertEqual(peak('busy', 1), 1)
 
 
 if __name__ == '__main__':

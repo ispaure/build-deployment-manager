@@ -7,6 +7,17 @@ across projects. The manager hashes these names into host-wide private locks,
 acquires resources in sorted order, and releases partial acquisitions before waiting.
 A step waits for its slots until they free up or the run is cancelled; its own
 timeout starts when it launches, so queueing on a busy host never spends it.
+
+To run many similar steps side by side, such as long checks of separate levels,
+give them the same prerequisites instead of chaining them, class them (see
+[work classes](project-integration.md#work-classes)) and set the plan's own
+`max_workers` to the most that may ever overlap. `test_route.max_workers` covers
+only the route's Test plans. `max_workers` counts steps waiting for a slot too.
+The host decides how many run: the class's capacity, one more on a quiet host, and
+one while it is busy, counting every project's jobs. A plan needs no capacity of
+its own for this, but steps that write the same files must stay chained or share
+a resource.
+
 One persisted host capacity prevents different processes inventing conflicting slot
 counts. Capacity changes require explicit reconciliation while idle.
 
