@@ -82,6 +82,9 @@ def _summary_row(path, signature):
                seconds=report.get('seconds'), retired=bool(report.get('retirement')),
                holds=len(report.get('holds', [])),
                preset=report['preset'] if isinstance(report.get('preset'), str) else '')
+    source = report.get('source')
+    if isinstance(source, dict) and isinstance(source.get('commit'), str) and source['commit']:
+        row.update(commit=source['commit'], dirty=bool(source.get('dirty')))
     row.update(progress(report, path.parent))
     if len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_LIMIT:
         _SUMMARY_CACHE.clear()

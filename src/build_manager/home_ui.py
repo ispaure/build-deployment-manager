@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderVi
 
 from .history_ui import RunHistoryView
 from .run_activity import compact, describe, waiting_for_device, waiting_only
+from .source_freshness import FRESHNESS_ORDER, freshness_text, freshness_tooltip
 from .ui_components import HeadingLabel, style_button
 
 OUTCOMES = {'passed': 'Completed', 'awaiting_review': 'Needs approval', 'unknown': 'Unknown outcome',
@@ -158,7 +159,7 @@ def last_run_text(state, rows):
 
 
 # Project list columns; the list sorts by Last success, newest first, until another header is clicked.
-NAME_COLUMN, SUCCESS_COLUMN, RESULT_COLUMN = range(3)
+NAME_COLUMN, SUCCESS_COLUMN, CHANGES_COLUMN, RESULT_COLUMN = range(4)
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 RESULT_ORDER = {'running': 0, 'queued': 0, 'failed': 1, 'unknown': 1, 'unreadable': 1, 'awaiting_review': 2,
                 'cancelled': 3, 'passed': 4, None: 5}
@@ -176,12 +177,12 @@ class ProjectItem(QTreeWidgetItem):
 
 
 class ProjectList(QTreeWidget):
-    """The Home project list: Project, Last success and Last run columns."""
+    """The Home project list: Project, Last success, Latest changes and Last run columns."""
 
     def __init__(self):
         super().__init__()
-        self.setColumnCount(3)
-        self.setHeaderLabels(['Project', 'Last success', 'Last run'])
+        self.setColumnCount(4)
+        self.setHeaderLabels(['Project', 'Last success', 'Latest changes', 'Last run'])
         self.setRootIsDecorated(False)
         self.setUniformRowHeights(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -190,7 +191,7 @@ class ProjectList(QTreeWidget):
         # Names and times fit their text; Last run takes the rest and elides what a working
         # run says about itself, which its tooltip gives whole.
         header.setStretchLastSection(True)
-        for column in (NAME_COLUMN, SUCCESS_COLUMN):
+        for column in (NAME_COLUMN, SUCCESS_COLUMN, CHANGES_COLUMN):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(RESULT_COLUMN, QHeaderView.ResizeMode.Stretch)
         self.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -198,6 +199,8 @@ class ProjectList(QTreeWidget):
         self.setSortingEnabled(True)
         self.sortByColumn(SUCCESS_COLUMN, Qt.SortOrder.DescendingOrder)
         self.headerItem().setToolTip(SUCCESS_COLUMN, 'How long ago the newest completed run started')
+        self.headerItem().setToolTip(CHANGES_COLUMN, 'Whether the newest completed run was built from the latest '
+                                                    'commit of the project\'s source')
         self.headerItem().setToolTip(RESULT_COLUMN, 'Whether the newest run completed, or what it is doing now')
 
     def count(self):
@@ -224,9 +227,9 @@ class ReadProjects(QRunnable):
         from .test_storage import run_listing
         try:
             from .scheduler import queue_snapshot
-            self.results.put((None, queue_snapshot(), '', []))  # the host line, for what runs wait on
+            self.results.put((None, queue_snapshot(), '', [], None))  # the host line, for what runs wait on
         except Exception:  # a queue that can't be read only loses the waiting detail
-            self.results.put((None, {}, '', []))
+            self.results.put((None, {}, '', [], None))
         from .activity import live_runs
         try:
             records, projects = live_runs(), self.registry.read()['projects']
@@ -241,7 +244,7 @@ class ReadProjects(QRunnable):
                                                 plan_required=plan_required)) if primary else []
                 rows = with_live_runs(rows, records, projects.get(key, {}))
             except Exception as error:  # a moved or broken checkout is shown, never raised
-                self.results.put((key, [], str(error), []))
+                self.results.put((key, [], str(error), [], None))
                 continue
             try:
                 # Reports are read once per change; the newest build of each kind opens from Home,
@@ -253,7 +256,14 @@ class ReadProjects(QRunnable):
                 builds += latest_builds(rows)
             except Exception:  # a build list never hides the run history
                 builds = []
-            self.results.put((key, rows, '', builds))
+            try:
+                # Only Git is asked: the commit the newest completed run recorded against HEAD.
+                from .source_freshness import declared_source, freshness
+                root = project.get('root', '')
+                changes = freshness(root, rows, declared_source(root)) if root else None
+            except Exception:  # a checkout Git can't read only leaves the column blank
+                changes = None
+            self.results.put((key, rows, '', builds, changes))
 
 
 class ReadActive(QRunnable):
@@ -314,6 +324,7 @@ class HomeView(QWidget):
         self.registry = registry
         self.history = {}
         self.builds = {}    # key -> [(app_launch.Launchable, history row)], newest of each kind
+        self.changes = {}   # key -> source_freshness.freshness(), None until read
         self.errors = {}
         self.running = {}
         self.queue = {}     # scheduler.queue_snapshot(), read with each history pass
@@ -615,7 +626,7 @@ class HomeView(QWidget):
         changed = False
         while True:
             try:
-                key, rows, error, builds = self.results.get_nowait()
+                key, rows, error, builds, *changes = self.results.get_nowait()
             except Empty:
                 break
             if key is None:
@@ -623,6 +634,7 @@ class HomeView(QWidget):
                 continue
             self.history[key], changed = rows, True
             self.builds[key] = builds
+            self.changes[key] = changes[0] if changes else None   # a reader that predates the column sends none
             if error:
                 self.errors[key] = error
             else:
@@ -769,6 +781,14 @@ class HomeView(QWidget):
             going = max(len(busy), live_count(rows))
             if going > 1:
                 text += f' ({going})'
+            changes = self.changes.get(key)
+            item.setText(CHANGES_COLUMN, freshness_text(changes) if rows is not None else '')
+            item.setData(CHANGES_COLUMN, SORT_ROLE, FRESHNESS_ORDER.get((changes or {}).get('state'), 5))
+            item.setToolTip(CHANGES_COLUMN, freshness_tooltip(changes))
+            # Amber when the newest changes were never built, as for anything else that needs a look.
+            needs_build = (changes or {}).get('state') in {'behind', 'never'}
+            item.setForeground(CHANGES_COLUMN, QColor(DOT_COLOURS['awaiting_review']) if needs_build
+                               else self.projects.palette().text())
             item.setText(RESULT_COLUMN, text)
             item.setData(RESULT_COLUMN, SORT_ROLE, RESULT_ORDER.get(state, 1))
             item.setToolTip(RESULT_COLUMN, ('This checkout could not be read: ' + self.errors[key]) if unavailable else
