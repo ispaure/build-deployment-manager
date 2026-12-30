@@ -235,6 +235,10 @@ class WorkClassTests(unittest.TestCase):
         from dataclasses import replace
         self.assertEqual(scheduler.phase_class(replace(phase, work_class='none')), '')
         self.assertEqual(scheduler.phase_class(replace(phase, work_class='metal-check')), 'metal-check')
+        # A cleanup frees what its run holds, so it never waits for a slot, whatever its class or effect.
+        for work_class in ('', 'simulator'):
+            self.assertEqual(scheduler.phase_class(replace(phase, kind='cleanup', effect='test', always=True,
+                                                           work_class=work_class)), '')
         with self.assertRaisesRegex(ValueError, 'work class'):
             replace(phase, work_class='gpu')
         # A step that declares itself a test queues as one; a plan's default effect does not.

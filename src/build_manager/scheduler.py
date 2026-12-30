@@ -67,8 +67,9 @@ def inferred_class(argv):
 
 def phase_class(phase):
     """The class ``phase`` queues in: its own, else one its command implies, else test for a step
-    that declares itself a test (effect test); '' for none."""
-    if phase.work_class == 'none':
+    that declares itself a test (effect test); '' for none. A cleanup step never queues: it frees
+    what its run still holds, such as a simulator, so it can't wait behind another run's work."""
+    if phase.work_class == 'none' or phase.kind == 'cleanup':
         return ''
     return phase.work_class or inferred_class(phase.argv) or ('test' if phase.effect == 'test' else '')
 

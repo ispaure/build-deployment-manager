@@ -498,7 +498,8 @@ first of these that gives a class wins.
    [test manifest](test-manifests.md), is `test`. A step that only inherits its
    plan's effect isn't.
 
-Anything else does not queue.
+Anything else does not queue. Neither does a step whose `kind` is `cleanup`,
+whatever its class: it frees what its run still holds, such as a simulator.
 Waiting steps take freed slots in rank order: a project can declare
 `"priority": "low"` or `"high"` (default `normal`) in `build-project.json`,
 and a `build-manager slot` job a step starts waits at that step's priority. See
