@@ -109,9 +109,9 @@ class CommandJourneyTests(unittest.TestCase):
         install = phases[installs[0]]
         self.assertEqual((install.effect, install.approval_required), ('deploy', False))
         self.assertIn('--bundle-id', install.argv)
-        # Room to wait for a locked or sleeping device, and an exit that proves nothing was installed.
+        # Room for a long copy (a stuck one ends itself), and an exit that proves nothing was installed.
         budget = int(install.argv[install.argv.index('--budget') + 1])
-        self.assertEqual(budget, device_install.INSTALL_BUDGET + device_install.UNLOCK_WAIT)
+        self.assertEqual(budget, device_install.LONG_INSTALL_BUDGET)
         self.assertEqual(install.timeout, budget + 60)
         self.assertEqual(tuple(install.not_performed_exit_codes), (device_install.NOT_INSTALLED,))
         self.assertEqual(phases[install.dependencies[-1]].timeout, 90)  # Connecting still fails fast.

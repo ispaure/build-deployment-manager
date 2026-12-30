@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 
@@ -15,20 +16,56 @@ def _relay(text):
         sys.stderr.flush()
 
 
-def device_json(arguments, *, env=None, cwd=None, timeout=60, keep_errors=False):
+def _watched(command, watch, *, timeout, errors, **options):
+    """subprocess.run for a long command: ``watch()`` is called every second, and stops it by raising."""
+    ends = time.monotonic() + timeout
+    with open(errors, 'w+', encoding='utf-8', errors='replace') as stderr:
+        process = subprocess.Popen(command, stderr=stderr, **options)
+        try:
+            while True:
+                try:
+                    code = process.wait(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= ends:
+                        raise subprocess.TimeoutExpired(command, timeout) from None
+                    watch()
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        stderr.seek(0)
+        text = stderr.read()
+    if code:
+        raise subprocess.CalledProcessError(code, command, stderr=text)
+    return subprocess.CompletedProcess(command, code, stderr=text)
+
+
+def device_json(arguments, *, env=None, cwd=None, timeout=60, keep_errors=False, watch=None):
     """Run one devicectl command and return its successful result object.
 
     With keep_errors, devicectl's error text is still written to stderr, and a
     failure's CalledProcessError also carries it, so a caller can tell why it failed.
+    ``watch`` is called every second while the command runs, and stops it by raising;
+    its errors are kept too.
     """
     with TemporaryDirectory(prefix='build-manager-device-') as directory:
         output = Path(directory) / 'result.json'
+        command = ['xcrun', 'devicectl', *arguments, '--timeout', str(timeout), '--json-output', str(output)]
+        keep_errors = keep_errors or watch is not None
         try:
-            ran = subprocess.run(
-                ['xcrun', 'devicectl', *arguments, '--timeout', str(timeout), '--json-output', str(output)],
-                env=env, cwd=cwd, stdout=subprocess.DEVNULL, check=True, timeout=timeout + 10,
-                **(dict(stderr=subprocess.PIPE, text=True, errors='replace') if keep_errors else {}),
-            )
+            if watch is not None:
+                ran = _watched(command, watch, timeout=timeout + 10, errors=Path(directory) / 'stderr.txt',
+                               env=env, cwd=cwd, stdout=subprocess.DEVNULL)
+            else:
+                ran = subprocess.run(
+                    command, env=env, cwd=cwd, stdout=subprocess.DEVNULL, check=True, timeout=timeout + 10,
+                    **(dict(stderr=subprocess.PIPE, text=True, errors='replace') if keep_errors else {}),
+                )
         except subprocess.CalledProcessError as error:
             _relay(error.stderr if keep_errors else None)
             raise

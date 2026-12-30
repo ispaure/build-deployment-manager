@@ -153,7 +153,9 @@ class LinePositionTests(unittest.TestCase):
                 clock[0] += 10
             self.addCleanup(lambda: [place.close() for place in tickets])
             with mock.patch('build_manager.resources.HostResourceSlots') as slots, \
-                    mock.patch('build_manager.scheduler.machine_settings', return_value=dict(queue=None)):
+                    mock.patch('build_manager.scheduler.machine_settings', return_value=dict(queue=None)), \
+                    mock.patch.object(work_queue.time, 'time', return_value=clock[0]):
+                # A fixed time: waiting ten minutes raises a rank, and the four were not filed together.
                 slots.return_value.directory = directory
                 rows = work_queue.waiting(directory)
             self.assertEqual([(row['project'], row['position']) for row in rows],

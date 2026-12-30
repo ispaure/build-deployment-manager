@@ -63,6 +63,9 @@ LOCKED = ('CoreDeviceError error 10003', 'RemotePairingError error 1016',
           'has not been unlocked recently', 'device was still locked')
 INSTALL_ATTEMPTS = 3
 INSTALL_BUDGET = 840  # seconds; plans without --budget stop the install step at 900
+# What new plans allow: a copy runs on while it moves (install_progress), so this only bounds
+# a step nobody watches. A step may last four hours at most.
+LONG_INSTALL_BUDGET = 4 * 3600 - 60
 RETRY_ROOM = 150  # at least this long left to reconnect and copy again
 RECONNECT_POLL = 5
 UNLOCK_WAIT = 600  # the wait for an unlock in Manager window runs; the CLI waits 0 unless asked
@@ -372,6 +375,11 @@ class Notices:
         if self.transfer is not None:
             self.transfer.update(state=state, detail=facts.pop('detail', ''), **facts)
 
+    def sent(self, count):
+        """How much of the running copy has left the Mac, for the Transfers tab."""
+        if self.transfer is not None:
+            self.transfer.update(sent=count)
+
     @staticmethod
     def _line(kind, device, state, name, wait_seconds=0):
         from .device_notice import notice_line
@@ -491,6 +499,9 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None,
     (see replaced): installing the same bytes again keeps the app's data, so when
     in doubt it is copied again.
 
+    A copy has no time limit of its own: it runs on while data reaches the device and
+    is stopped once nothing has for a while (install_progress). That counts as a drop.
+
     A device that refuses the install until it is unlocked is not a drop. The
     step says once which device to unlock, waits as long as BUILD_MANAGER_DEVICE_WAIT
     allows (the full UNLOCK_WAIT when unset), and tries again when the device
@@ -499,6 +510,7 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None,
     """
     from .apple_devices import device_json
     from .device_notice import device_wait
+    from .install_progress import CopyWatch, Stalled
     deadline = clock() + INSTALL_BUDGET if deadline is None else deadline
     notices = notices or Notices()
     copies = drops = 0
@@ -508,13 +520,15 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None,
         copies += 1
         remaining = deadline - clock()
         if copies > 1 and device not in notices.waiting_now:
-            notices.stage('copying', attempt=copies)
+            notices.stage('copying', attempt=copies, sent=0)
         try:
             device_json(['device', 'install', 'app', '--device', device, str(app)],
-                        timeout=int(min(600, remaining)), keep_errors=True)
+                        timeout=int(remaining), keep_errors=True,
+                        watch=CopyWatch(device, app, report=notices.sent))
             return copies
-        except subprocess.CalledProcessError as error:
-            if refused(error):
+        except (subprocess.CalledProcessError, Stalled) as error:
+            stalled = isinstance(error, Stalled)
+            if not stalled and refused(error):
                 state, name = ios_lock_check(device)
                 state = LOCKED_STATE if state == READY else state  # it just refused for that reason
                 if limit is None:
@@ -535,9 +549,10 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None,
                 raise NotInstalled(gave_up(state, name, clock() - waiting_since)) from error
             left = deadline - clock()
             drops += 1
-            if drops == INSTALL_ATTEMPTS or not dropped(error) or left < RETRY_ROOM:
+            if drops == INSTALL_ATTEMPTS or not (stalled or dropped(error)) or left < RETRY_ROOM:
                 raise
-        print('The connection to ' + device + ' dropped during the install; waiting for it to come back.',
+            what = str(error) if stalled else 'The connection to ' + device + ' dropped during the install;'
+        print(what + (' Checking the device before trying again.' if stalled else ' waiting for it to come back.'),
               file=sys.stderr, flush=True)
         if not reconnected(device, deadline - RETRY_ROOM, clock, sleep, notices):
             raise RuntimeError('The connection to ' + device + ' dropped during the install and did not '
@@ -692,7 +707,9 @@ def android_install(device, package, package_name=None):
     name = package_name or expected.get('packageName')
     yield dict(platform='android', connection=target, **expected)
     # Exact reviewed bytes: no uninstall, downgrade or re-signing; a signer mismatch stops here.
-    adb_run('-s', target, 'install', '-r', str(package), timeout=600)
+    # adb reports nothing to follow, so a large app gets longer instead.
+    from .install_progress import size_limit
+    adb_run('-s', target, 'install', '-r', str(package), timeout=size_limit(Path(package).stat().st_size))
     installed = {}
     if name:
         dump = adb_run('-s', target, 'shell', 'dumpsys', 'package', name)

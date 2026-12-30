@@ -149,6 +149,11 @@ the app come first. Tick one or more and choose **Send**.
 - The Manager asks before replacing a TestFlight or App Store copy, and never
   includes one in **Install newer builds**.
 - If the device is locked, the install waits up to 10 minutes for it.
+- A copy runs for as long as data keeps reaching the device, so a large app over
+  Wi-Fi can take its time. **Transfers** shows how much was sent. If almost
+  nothing arrives for 10 minutes, the copy is stopped and tried again, up to
+  three copies in all. A whole install step ends after 4 hours. For Android, and
+  where progress can't be read, the limit is 10 minutes, or longer for a large app.
 - An install continues if you close the Manager, and is saved in the project's
   run history.
 

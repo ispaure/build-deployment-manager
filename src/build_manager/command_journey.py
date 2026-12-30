@@ -27,9 +27,9 @@ import shutil
 import sys
 
 from .models import Phase, Plan
-from .device_install import INSTALL_BUDGET, NOT_INSTALLED, UNLOCK_WAIT
+from .device_install import LONG_INSTALL_BUDGET, NOT_INSTALLED
 
-DEVICE_INSTALL_BUDGET = INSTALL_BUDGET + UNLOCK_WAIT  # copies plus one wait for an unlock
+DEVICE_INSTALL_BUDGET = LONG_INSTALL_BUDGET  # a stuck copy ends long before this
 
 MANAGER_SOURCE = Path(__file__).resolve().parents[1]
 PROVIDERS = {

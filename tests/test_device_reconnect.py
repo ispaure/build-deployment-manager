@@ -116,13 +116,27 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         readiness.assert_not_called()
 
+    def test_a_stalled_copy_is_checked_and_copied_again_like_a_drop(self):
+        from build_manager.install_progress import Stalled
+        stalled = Stalled('The copy stalled: almost nothing was sent.')
+        result, calls, readiness, listed, errors = self.install([stalled, 90])
+        self.assertEqual((result, len(calls), listed.call_count), (2, 2, 1))
+        self.assertIn('The copy stalled', errors)
+        self.assertNotIn('dropped', errors)
+        self.assertTrue(all(callable(call['watch']) for call in calls))
+        result, calls, *_ = self.install([stalled], installed=dict(IDENTITY, url=NEW), previous=dict(IDENTITY, url=OLD))
+        self.assertEqual((result, len(calls)), (1, 1))  # it had arrived after all
+        result, calls, *_ = self.install([stalled] * 3)
+        self.assertIs(result, stalled)
+        self.assertEqual(device_install.failure_text(result), 'The copy stalled: almost nothing was sent.')
+
     def test_attempts_and_time_are_bounded(self):
         result, calls, *_ = self.install([failure(TUNNEL)] * 3)
         self.assertIsInstance(result, subprocess.CalledProcessError)
         self.assertEqual(len(calls), 3)
         # Each copy gets only the time left in the planned step: 840 s, then 840 - 300 - 5.
         result, calls, *_ = self.install([failure(TUNNEL), 60], drop_after=300)
-        self.assertEqual((result, [call['timeout'] for call in calls]), (2, [600, 535]))
+        self.assertEqual((result, [call['timeout'] for call in calls]), (2, [840, 535]))
 
     def test_no_retry_when_too_little_time_is_left(self):
         def late(arguments, **options):

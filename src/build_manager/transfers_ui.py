@@ -226,6 +226,8 @@ class TransfersView(QWidget):
             text, state = STATES.get(row.get('state'), ('Unknown', None))
             if row.get('attempt', 1) > 1 and row.get('state') == 'copying':
                 text += f" (attempt {row['attempt']})"
+            if row.get('sent') and row.get('state') == 'copying' and row.get('live'):
+                text += f" · {size_text(row['sent'])} sent"
             name = row.get('project') or row.get('app') or row.get('package') or 'App'
             device = self.labels.get(row.get('device')) or row.get('device_name') or row.get('device', '')
             item = QTreeWidgetItem([name, device, text, elapsed_text(row), size_text(row.get('size')),

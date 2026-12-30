@@ -117,7 +117,8 @@ def installed(device, bundle_id):
 
 def install(device, app):
     """Install a signed .app folder or .ipa through installation_proxy, as iTunes did."""
-    run('apps', 'install', '--udid', device, str(app), timeout=900, parse=False)
+    from .install_progress import size_limit, tree_size
+    run('apps', 'install', '--udid', device, str(app), timeout=max(900, size_limit(tree_size(app))), parse=False)
 
 
 def push_documents(device, bundle_id, source, destination):
