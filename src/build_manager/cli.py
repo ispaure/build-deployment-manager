@@ -142,6 +142,19 @@ def report_failure(severity, title, message, error=None):
                          filter_text(''.join(traceback.format_exception(error)).rstrip()))
 
 
+def report_submodule_update(plan):
+    """Name each ticked submodule's update on stderr: moved, already current, or why it stayed."""
+    from .submodule_sync import summary_lines
+    adapter = getattr(plan, 'adapter', None)
+    outcome = adapter.get('submodule_sync') if isinstance(adapter, dict) else None
+    if not isinstance(outcome, dict) or not outcome.get('submodules'):
+        return {}
+    logger = cli_logger()
+    for row, line in zip(outcome['submodules'] + [None], summary_lines(outcome)):
+        logger.log_debug(Severity.WARNING if row and row['status'] == 'skipped' else Severity.INFO, 'plan', line)
+    return dict(submodule_sync=outcome)
+
+
 def warn_undefined_names(plan):
     """Name the plan's source warnings on stderr before work starts: undefined names, moved submodules."""
     from .review_presentation import moved_submodules_warning, undefined_names_warning
@@ -353,6 +366,19 @@ def parser_for_cli():
     apple.add_argument('--reset-team', action='store_true', help="With --project: drop the project's own team")
     apple.add_argument('--reset-profile', action='store_true',
                        help="With --project: drop the project's own profile choice (back to Automatic or the general style)")
+    submodules = general_sections.add_parser(
+        'submodules', help="A project's submodules and whether each is updated to the latest of the branch it "
+                           'follows before each plan; set with the options below, read back without them')
+    submodules.add_argument('--project')
+    submodules.add_argument('--update', action='append', default=[], metavar='PATH',
+                            help='Update this submodule before each plan (fetch, move to the branch tip, commit '
+                                 'only its pin here; never pushed); repeat for more')
+    submodules.add_argument('--no-update', action='append', default=[], metavar='PATH',
+                            help='Stop updating this submodule; it builds at its committed pin again')
+    submodules.add_argument('--branch', action='append', default=[], metavar='PATH=BRANCH',
+                            help='The branch this submodule follows instead of its default')
+    submodules.add_argument('--reset-branch', action='append', default=[], metavar='PATH',
+                            help='Follow the default branch again: .gitmodules, else the remote default, else main')
     retire = general_sections.add_parser('retire-keys', help="List the keys in a project's private settings that "
                                          'nothing declares any more; with --apply, remove them, keeping a receipt')
     retire.add_argument('--project')
@@ -570,6 +596,9 @@ def execute(args, api):
                 raise ArgumentError('Storage deletion requires GROUP=NAME from the inventory.')
             selections.setdefault(group, []).append(name)
         return api.delete_storage(selections, project=args.project, confirmed=args.confirm)
+    if command == 'settings' and args.section == 'submodules':
+        return api.submodule_settings(args.project, update=args.update, no_update=args.no_update,
+                                      branches=assignments(args.branch), reset_branches=args.reset_branch)
     if command == 'settings' and args.section == 'retire-keys':
         return api.retire_settings(args.project, args.key, apply=args.apply)
     if command == 'settings':
@@ -595,7 +624,7 @@ def execute(args, api):
         if args.authorize_deliveries:
             prepared = authorize_deliveries(prepared)
         prepared.save(args.output)
-        return dict(plan=str(args.output.resolve()), identity=prepared.identity)
+        return dict(plan=str(args.output.resolve()), identity=prepared.identity, **report_submodule_update(prepared))
     if command == 'plan' and args.exclude_destination:
         raise ArgumentError('Destination exclusions require --preset.')
     if command in ('plan', 'journey'):
@@ -625,7 +654,7 @@ def execute(args, api):
                                        for target in args.platforms}
             prepared = api.prepare_journey(args.goal, args.platforms, args.destinations, project=args.project, **options)
         prepared.save(args.output)
-        return dict(plan=str(args.output.resolve()), identity=prepared.identity)
+        return dict(plan=str(args.output.resolve()), identity=prepared.identity, **report_submodule_update(prepared))
     if command == 'show-plan':
         return plan_info(Plan.load(args.plan))
     if command == 'retry-device':
@@ -730,6 +759,7 @@ def execute(args, api):
                     getattr(prepared, 'operation', ''))
             if args.authorize_deliveries:
                 prepared = authorize_deliveries(prepared)
+            updated = report_submodule_update(prepared)
         elif command == 'run' and args.output is None:
             args.output = default_run_output(api, args.plan, args.project)
         warn_undefined_names(prepared if command == 'start' else args.output / 'plan.json' if command == 'resume' else args.plan)
@@ -748,7 +778,8 @@ def execute(args, api):
                               event=event if args.events else None, event_format=args.event_format,
                               maintenance=lambda plan: api.storage_maintenance(plan, output=args.output),
                               preset=args.preset if command == 'start' else None)
-        return summarize_run_report(report, args.output)
+        summary = summarize_run_report(report, args.output)
+        return dict(summary, **updated) if command == 'start' else summary
     raise ValueError('Unsupported command.')
 
 

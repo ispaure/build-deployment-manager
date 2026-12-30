@@ -337,12 +337,24 @@ class ProjectBridge:
                              'Expected an object with schema=1 and result.')
         return data['result']
 
-    def make_plan(self, operation, target, backend, **values):
+    def submodule_update(self, revision):
+        """Update the submodules Project settings tick, holding the checkout's lock while the caller captures.
+
+        A context manager yielding the outcome for ``plan.adapter['submodule_sync']``, or None
+        when no submodule is ticked. See ``submodule_sync``.
+        """
+        from .submodule_sync import preparing
+        return preparing(self.root, self.settings_profile_path(), revision=revision or 'working-tree',
+                         cancelled=getattr(self, '_request_cancelled', lambda: False))
+
+    def make_plan(self, operation, target, backend, *, update_submodules=True, **values):
         """Prepare a validated Plan for an operation, target and backend, stamped with its identity.
 
-        Unsupported combinations or suites raise ValueError. A Manager-served test route builds the
-        plan without the adapter. Declared test gates are added, and a fresh command workspace is
-        removed if that fails. Command projects with storage record the preparation.
+        Unsupported combinations or suites raise ValueError. Submodules ticked in Project settings
+        are updated and committed first, unless ``update_submodules`` is False (a check that runs
+        nothing). A Manager-served test route builds the plan without the adapter. Declared test
+        gates are added, and a fresh command workspace is removed if that fails. Command projects
+        with storage record the preparation.
         """
         platform = target  # API-1 adapter requests use the target key.
         self.normalize_run_overrides(values)
@@ -352,6 +364,13 @@ class ProjectBridge:
         if suite and not any(row['id'] == suite and platform in row['platforms']
                              and operation in row['operations'] for row in self.test_suites):
             raise ValueError(self._unsupported_suite(suite, operation, platform))
+        if not update_submodules:
+            return self._make_plan(operation, platform, backend, None, values)
+        with self.submodule_update(values.get('revision')) as updated:
+            return self._make_plan(operation, platform, backend, updated, values)
+
+    def _make_plan(self, operation, platform, backend, updated, values):
+        suite = values.get('suite')
         from dataclasses import replace
         from . import test_route
         gates = None
@@ -376,6 +395,8 @@ class ProjectBridge:
             identity['test_suite'] = suite
         if gates:
             identity['test_gates'] = gates
+        if updated:
+            identity['submodule_sync'] = updated
         if moved := moved_submodules(self.root, plan.source):
             identity['moved_submodules'] = moved
         if self.descriptor.get('host_tools'):
@@ -425,10 +446,10 @@ class ProjectBridge:
         """Prepare a validated journey Plan for a goal across platforms and destinations.
 
         Each platform's backend must be available, and the plan must match the intent and this
-        project. Declared journey test gates are added before the adapter identity is stamped.
+        project. Submodules ticked in Project settings are updated and committed before the adapter
+        captures. Declared journey test gates are added before the adapter identity is stamped.
         """
-        from dataclasses import replace
-        from .journeys import build_journey_intent, validate_plan
+        from .journeys import build_journey_intent
         self.normalize_run_overrides(options)
         backends = options.pop('backends', None)
         intent = build_journey_intent(self.journey_capability, goal, platforms, destinations, backends=backends)
@@ -437,6 +458,12 @@ class ProjectBridge:
             backend = (backends or {}).get(platform, row['backend'])
             if backend not in self.backend_options(platform, row['operation']):
                 raise ValueError(platform + ': configured execution host is unavailable. Open test-machine setup.')
+        with self.submodule_update(options.get('revision')) as updated:
+            return self._make_journey(intent, updated, options)
+
+    def _make_journey(self, intent, updated, options):
+        from dataclasses import replace
+        from .journeys import validate_plan
         plan = Plan.from_data(self.call('journey_plan', intent=intent, timeout=600, **options))
         validate_plan(plan, intent)
         if plan.project != self.descriptor['name']:
@@ -446,6 +473,8 @@ class ProjectBridge:
         if (self.descriptor.get('test_route') or {}).get('journeys'):
             plan, identity['test_gates'] = self._with_test_gates(plan)
             validate_plan(plan, intent)
+        if updated:
+            identity['submodule_sync'] = updated
         if moved := moved_submodules(self.root, plan.source):
             identity['moved_submodules'] = moved
         if self.descriptor.get('host_tools'):
@@ -519,8 +548,10 @@ class ProjectBridge:
         """Return the adapter's settings rows plus read-only rows for unimplemented distribution."""
         from .apple_signing import rows as apple_rows
         from .providers import unimplemented_distribution_rows
+        from .submodule_sync import rows as submodule_rows
         return dict(self.call('settings', cancelled=cancelled, timeout=timeout), **unimplemented_distribution_rows(self.platforms),
-                    **apple_rows(self.descriptor, self.settings_profile_path()))
+                    **apple_rows(self.descriptor, self.settings_profile_path()),
+                    **submodule_rows(self.root, self.settings_profile_path()))
 
     def settings_profile_path(self):
         """The project's private settings file, shared by adapters and Manager-owned sections."""
@@ -545,7 +576,14 @@ class ProjectBridge:
         values = {name: value for name, value in values.items() if name not in apple}
         resets = [name for name in resets if name not in apple_resets]
         save_apple(self.descriptor, self.settings_profile_path(), apple, apple_resets)
-        if not values and not resets and (apple or apple_resets):
+        # So is the Submodules section, which reads the checkout's .gitmodules.
+        from .submodule_sync import PREFIX as SUBMODULES, save as save_submodules
+        own = {name: value for name, value in values.items() if name.startswith(SUBMODULES)}
+        own_resets = [name for name in resets if name.startswith(SUBMODULES)]
+        values = {name: value for name, value in values.items() if name not in own}
+        resets = [name for name in resets if name not in own_resets]
+        save_submodules(self.root, self.settings_profile_path(), own, own_resets)
+        if not values and not resets and (apple or apple_resets or own or own_resets):
             return {}
         request = {'changes': values}
         if resets:

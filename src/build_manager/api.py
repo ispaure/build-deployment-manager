@@ -176,6 +176,23 @@ class ManagerAPI:
         return dict(general=dict(team=values.get('apple.team', ''), style=values.get('apple.profile', '')),
                     path=str(apple_signing.general_path()), projects=rows)
 
+    def submodule_settings(self, project=None, *, update=(), no_update=(), branches=None, reset_branches=()):
+        """The project's submodules and whether each is updated before plans; change them when asked.
+
+        ``update`` and ``no_update`` tick or untick submodules by path, ``branches`` maps a path to
+        the branch it follows and ``reset_branches`` makes it follow its default again. The values
+        go to the registration's private settings file; no project code runs.
+        """
+        from . import submodule_sync
+        bridge = self._project(project)
+        path = bridge.settings_profile_path()
+        if update or no_update or branches or reset_branches:
+            rows = submodule_sync.configure(bridge.root, path, update=update, no_update=no_update,
+                                            branches=branches, reset_branches=reset_branches)
+        else:
+            rows = submodule_sync.choices(bridge.root, path)
+        return dict(project=bridge.row['name'], checkout=str(bridge.root), profile=str(path), submodules=rows)
+
     def retire_settings(self, project=None, keys=(), *, apply=False):
         """Keys in a project's private settings file that nothing declares any more; retire them.
 

@@ -104,6 +104,9 @@ def review_data(plan, fields=(), capability=None, proposal=None, *, identity='')
                         + choices[1][1].replace('\n', '; ') + '\n' + destination_summary)
     if plan.source.get('undefined_names'):
         captured_summary += '\n' + undefined_names_warning(plan.source['undefined_names'])
+    from .submodule_sync import summary_lines
+    for line in summary_lines(plan.adapter.get('submodule_sync')):
+        captured_summary += '\n' + line
     if plan.adapter.get('moved_submodules'):
         captured_summary += '\n' + moved_submodules_warning(plan.adapter['moved_submodules'])
     _, later, shared = summary_rows(plan, fields)

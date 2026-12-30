@@ -142,6 +142,24 @@ class ProjectSettingsTests(unittest.TestCase):
                       if button.isVisible() and button.text() == text)
         button.click()
 
+    def test_submodules_have_their_own_page_and_save_without_the_adapter(self):
+        from PySide6.QtWidgets import QCheckBox
+        from build_manager import submodule_sync
+        (self.project.root / '.gitmodules').write_text(
+            '[submodule "vendor/shared"]\n\tpath = vendor/shared\n\turl = https://example.invalid/shared.git\n')
+        update = submodule_sync.update_key('vendor/shared')
+        dialog = self.open_settings()
+        self.assertEqual(dialog.field_rows[update][0], ('Builds & signing', 'Submodules'))
+        self.assertIsInstance(dialog.controls[update], QCheckBox)
+        self.assertFalse(dialog.controls[update].isChecked())
+        dialog.open_section(('Builds & signing', 'Submodules'))
+        dialog.controls[update].setChecked(True)
+        dialog.save()
+        self.wait(dialog)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(json.loads(self.profile.read_text())['values'][update], True)
+        self.assertTrue(submodule_sync.rows(self.project.root, self.profile)[update]['value'])
+
     def test_first_use_help_and_field_reset_across_reopens(self):
         dialog = self.open_settings()
         # Per-run defaults of a service sit on its Delivery page; no empty Run defaults page.

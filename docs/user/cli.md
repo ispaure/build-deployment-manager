@@ -190,6 +190,7 @@ because a step that stopped mid-way may have had effects nobody recorded.
 | View or set the general Apple signing team that projects without their own inherit | `settings apple [--team TEAM \| --clear-team] [--style automatic]` |
 | Set one project's own Apple team, or make it inherit the general team or profile style again | `settings apple --project PROJECT [--team TEAM \| --reset-team] [--reset-profile]` |
 | List keys in a project's private settings that nothing declares any more; remove them, keeping their values in a receipt | `settings retire-keys --project PROJECT [--key KEY ...] [--apply]` |
+| List a project's submodules and whether each is updated before plans; tick or untick them, or choose the branch each follows ([details](submodule-updates.md)) | `settings submodules --project PROJECT [--update PATH ...] [--no-update PATH ...] [--branch PATH=BRANCH ...] [--reset-branch PATH ...]` |
 | Settle and retire a run whose controller is gone | `storage --project PROJECT --retire-workflow NAME_OR_PATH --interrupted --confirm` |
 | Preview what retention removes now, or apply it | `storage --project PROJECT --retention`, then `--retention --apply --confirm` |
 | Keep only each operation's newest completed run, whatever the project's limits | `storage --project PROJECT --retention --latest`, then add `--apply --confirm` |
@@ -378,6 +379,10 @@ A current-files plan also warns, in Review and on stderr, when a submodule is
 checked out at a commit other than the one the project records for it, such as
 a commonUtils update not yet committed: the build uses the recorded commit
 (`moved_submodules` in the plan's `adapter`).
+When Project settings tick submodules for updates, `plan`, `journey` and
+`start` first update them and commit their pins, print one line per submodule
+on stderr and return the outcome as `submodule_sync`; see
+[Keep shared submodules current](submodule-updates.md#see-what-happened).
 
 ## JSON and exit codes
 

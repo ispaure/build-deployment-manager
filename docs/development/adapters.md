@@ -46,6 +46,10 @@ as `{path: {recorded, checked_out}}`. Review and the CLI warn about it, because 
 capture that reads submodules from gitlinks builds the recorded commit. An
 adapter that means working-tree builds to use checked-out submodules captures
 them from the checkout instead and records their commits in `gitlinks`.
+When Project settings tick submodules for updates, the Manager moves and commits
+them before calling `plan` or `journey_plan`, so the adapter captures a checkout
+whose pins and checked-out submodules agree; see
+[submodule updates](submodule-updates.md).
 
 The manager owns process lifecycle, locking, redaction, generic transports,
 profile mechanics, artifact capture and retention mechanisms. Logistics keeps

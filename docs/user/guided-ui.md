@@ -390,4 +390,8 @@ Tracked values and protected identities can be read-only or have a dedicated
 edit action. Use field **Help** or [delivery setup](delivery-setup.md) for
 provider IDs and credential references.
 
+**Builds & signing › Submodules** lists the checkout's submodules. Tick one to
+update it to the newest commit of the branch it follows before each new plan;
+see [Keep shared submodules current](submodule-updates.md).
+
 [User guide](user.md)

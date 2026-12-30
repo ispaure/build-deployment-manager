@@ -87,6 +87,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `providers` | Delivery provider contract. |
 | `journeys` | Versioned journey intent and evidence contracts. |
 | `preparation` | Normalizes workflow choices into preparation requests. |
+| `submodule_sync` | Opt-in update of ticked submodules to their followed branch before a plan captures, committing only their pins; Project settings rows and the per-checkout lock. See [submodule updates](submodule-updates.md). |
 | `proposed_workflow` | Non-executable workflow sketches from UI choices. |
 | `run_fields` | Declared non-secret per-run inputs. |
 | `test_route` | Opt-in Manager test route from `build-tests.json`. |

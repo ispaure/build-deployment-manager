@@ -86,6 +86,7 @@ assert not any(name.startswith(('PySide6', 'Python.', 'mobile.', 'features.')) f
         original.platforms, original.test_suites, original.run_fields = ['host'], [], []
         original.descriptor = {'project_id': 'fixture'}
         original.row, original.root = {'descriptor': 'digest'}, '/fixture'
+        original.settings_profile_path = lambda: None  # no private settings: no submodule is ticked
         from build_manager import Phase, Plan
         plan = Plan('Fixture', 'Test', {}, (Phase('check', ('fixture',), '/fixture'),), '/workspace')
         seen = []

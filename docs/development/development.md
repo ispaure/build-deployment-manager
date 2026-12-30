@@ -23,6 +23,7 @@ interpreter, with its own dependencies.
 | Decide when steps can overlap or run cleanup | [Scheduling](scheduling.md) |
 | Change inventory, cleanup or run retirement | [Storage management](storage-management.md) |
 | Change private settings or preserve old data | [Settings and migration](migration.md) |
+| Change the submodule update that runs before a plan | [Submodule updates](submodule-updates.md) |
 | Change error presentation or shareable evidence | [Failure diagnostics](failure-diagnostics.md) |
 | Trace a Logistics request or check its local SDK | [Logistics integration](logistics-integration.md) |
 

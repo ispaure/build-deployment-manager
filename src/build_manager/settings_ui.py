@@ -33,6 +33,7 @@ SETTING_SECTIONS = {
     'android': (ENVIRONMENTS, 'Android emulator'), 'vm': (ENVIRONMENTS, 'Virtual machines'),
     'host': (ENVIRONMENTS, 'Host capabilities'), 'testing': (ENVIRONMENTS, 'Test environments'),
     'app': (BUILDS, 'App version'), 'build': (BUILDS, 'Build numbers'), 'signing': (BUILDS, 'Apple signing'),
+    'submodules': (BUILDS, 'Submodules'),
     'auth': (*DELIVERY, 'Account references'),
     'distribution': (*DELIVERY, 'Store publication'),
     'project': (ADVANCED, 'Project identity'), 'config': (ADVANCED, 'Local settings'),

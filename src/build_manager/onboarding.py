@@ -127,7 +127,9 @@ def probe_adapter(registry, project=None, *, prepare_plan_matrix=None):
                     for suite in selections:
                         choice = dict(target=target, operation=operation, backend=backend, suite=suite)
                         try:
-                            plan = bridge.make_plan(operation, target, backend, **({'suite': suite} if suite else {}))
+                            # A check runs nothing, so it never moves or commits submodules.
+                            plan = bridge.make_plan(operation, target, backend, update_submodules=False,
+                                                    **({'suite': suite} if suite else {}))
                             if command:
                                 # Nothing runs this plan: its capture is removed with its receipt.
                                 discard_command_preparation(bridge, plan)
