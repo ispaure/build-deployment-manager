@@ -82,6 +82,26 @@ class PlanSummaryTests(unittest.TestCase):
         from build_manager.review_presentation import prepare_review_data
         self.assertEqual(prepare_review_data(plan, fields=fields, names=names).shared_notes, tuple(shared))
 
+    def test_progress_and_results_show_the_submodule_update_before_the_plan(self):
+        outcome = dict(submodules=[dict(path='vendor/library', status='moved', branch='main', remote='origin',
+                                        **{'from': 'a' * 40, 'to': 'b' * 40}),
+                                   dict(path='vendor/other', status='skipped', reason='it has local edits')],
+                       commit='c' * 40, message='Update library to the latest shared version')
+        plan = integrated(self.root)
+        view = RunView()
+        self.addCleanup(view.close)
+        view.reset(replace(plan, adapter=dict(plan.adapter, submodule_sync=outcome)))
+        view.show()
+        self.app.processEvents()
+        self.assertTrue(view.submodule_outcome.isVisible())
+        self.assertEqual(view.submodule_outcome.text().splitlines(), [
+            'Submodule update: vendor/library: updated aaaaaaa → bbbbbbb (origin/main)',
+            'Submodule update: vendor/other: not updated: it has local edits',
+            'Submodule update: committed ccccccc “Update library to the latest shared version” here, not pushed'])
+        view.reset(plan)  # a plan without an update shows nothing
+        self.assertFalse(view.submodule_outcome.isVisible())
+        self.assertEqual(view.submodule_outcome.text(), '')
+
     def test_review_opens_summary_and_keyboard_inspection_keeps_footer_reachable(self):
         panel = ManagerPanel(OtherProject(self.root))
         self.addCleanup(panel.close)

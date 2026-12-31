@@ -191,6 +191,15 @@ class RunView(QWidget):
         layout.addWidget(self.pages, 1)
         summary_layout = self.results_workspace.run_summary_layout
         summary_layout.insertWidget(1, self.activity)
+        # What the submodule update before this plan did, in sight rather than folded into
+        # Run details: Review showed it before Start, and the run's source depends on it.
+        self.submodule_outcome = QLabel()
+        self.submodule_outcome.setWordWrap(True)
+        self.submodule_outcome.setTextFormat(Qt.TextFormat.PlainText)
+        self.submodule_outcome.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.submodule_outcome.setAccessibleName('Submodule update before this plan')
+        self.submodule_outcome.hide()
+        summary_layout.insertWidget(2, self.submodule_outcome)
         for control in (self.workflow_action, self.progress, self.overall_tests):
             control.setParent(self.summary_view)
             control.hide()
@@ -796,6 +805,10 @@ class RunView(QWidget):
         self.context.setText(f'{plan.project} · {plan.operation} · ' + source.replace('\n', ' · '))
         self.context.setToolTip(source)
         self.context.setTextFormat(Qt.TextFormat.PlainText)
+        from .submodule_sync import summary_lines
+        lines = summary_lines((getattr(plan, 'adapter', None) or {}).get('submodule_sync'))
+        self.submodule_outcome.setText('\n'.join(lines))
+        self.submodule_outcome.setVisible(bool(lines))
         self.run_timing = ''
         self.set_review_available(False)
         self.steps.clear()

@@ -79,7 +79,9 @@ minutes, then asks you to prepare again.
 
 **Review plan** lists one **Submodule update** line per ticked submodule under
 the source: updated from one commit to another, already at the latest, or not
-updated and why, then the commit made, if any. `plan`, `journey` and `start`
+updated and why, then the commit made, if any. The run window's **Progress &
+results** shows the same lines under the outcome, for a running run and for a
+saved one opened from History. `plan`, `journey` and `start`
 print the same lines on stderr and return them under `submodule_sync` in their
 JSON:
 
