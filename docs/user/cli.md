@@ -167,9 +167,13 @@ standard error and the JSON result names what was opened. The same rules as
 ## Cancel a live run
 
 Interrupt the original process for cooperative cleanup. From another terminal,
-use `build-manager cancel RUN --expect-identity PLAN_SHA256 --confirm` for an
-admitted run. Add `--expect-attempt NONCE` to bind the request to the inspected
-attempt. The response acknowledges the request. Poll `status` until cleanup
+use `build-manager cancel RUN --confirm` for an admitted run, where RUN is its
+run directory. It cancels the plan saved in that directory. To make sure it's
+the plan you reviewed, add `--expect-identity PLAN_SHA256`: the plan identity
+that `start`, `status` and the result's `plan_identity` show. That's the SHA256
+of the plan's canonical data, not of the `plan.json` file. On a mismatch, the
+error names the identity the run has. Add `--expect-attempt NONCE` to bind the
+request to the inspected attempt. The response acknowledges the request. Poll `status` until cleanup
 finishes. If the run is still waiting for admission, interrupt its controller.
 A run paused for approval or already finished has nothing to cancel: to close
 one you will not continue, retire it with `storage --retire-workflow` (see

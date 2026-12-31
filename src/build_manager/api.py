@@ -249,7 +249,7 @@ class ManagerAPI:
         """Deprecated alias of :meth:`retire_run`, kept for existing callers."""
         return self.retire_run(name, project=project, confirmed=confirmed)
 
-    def cancel_run(self, output, *, expected_identity, confirmed=False, expected_attempt=None):
+    def cancel_run(self, output, *, expected_identity=None, confirmed=False, expected_attempt=None):
         """Request cooperative cancellation; completion remains in the saved result."""
         from .cancellation import request_cancellation
         return request_cancellation(output, expected_identity=expected_identity,

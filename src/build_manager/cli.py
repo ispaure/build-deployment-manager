@@ -473,7 +473,7 @@ def parser_for_cli():
                         help="Check unknown device installs on the device first: passed with proof, else installed again")
     cancel = sub.add_parser('cancel', help='Request cooperative cancellation of an admitted live run; does not wait for cleanup')
     cancel.add_argument('output', type=Path)
-    cancel.add_argument('--expect-identity', required=True, help='Reviewed plan SHA256')
+    cancel.add_argument('--expect-identity', help="Reviewed plan SHA256 (result.json plan_identity); default: the plan of the run directory given")
     cancel.add_argument('--expect-attempt', help='Optional previously inspected live attempt nonce')
     cancel.add_argument('--confirm', action='store_true', help='Authorize stopping this run; completed effects are not undone')
     for name in ('status', 'logs', 'review'):

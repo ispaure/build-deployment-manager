@@ -136,6 +136,39 @@ class CancellationTests(unittest.TestCase):
                 self.request()
             self.assertEqual(list(self.output.glob('cancel-request-*.json')), [])
 
+    def test_an_explicit_run_directory_needs_no_identity_and_a_mismatch_names_the_one_it_wants(self):
+        import hashlib
+        file_hash = hashlib.sha256((self.output / 'plan.json').read_bytes()).hexdigest()
+        self.assertNotEqual(file_hash, self.plan.identity)  # the file's hash is not the plan identity
+        with cancellable_attempt(self.output, self.plan.identity, ENGINE, Event()) as poll:
+            with self.assertRaises(ValueError) as refused:
+                request_cancellation(self.output, expected_identity=file_hash, confirmed=True)
+            self.assertIn(self.plan.identity, str(refused.exception))
+            self.assertIn(file_hash, str(refused.exception))
+            self.assertIn('plan_identity', str(refused.exception))
+            self.assertEqual(list(self.output.glob('cancel-request-*.json')), [])
+            with self.assertRaisesRegex(ValueError, 'confirmation'):
+                request_cancellation(self.output)
+            with self.assertRaisesRegex(ValueError, '64-character plan SHA256'):
+                request_cancellation(self.output, expected_identity='abc', confirmed=True)
+            result = request_cancellation(self.output, confirmed=True)
+            self.assertEqual((result['status'], result['identity']), ('requested', self.plan.identity))
+            poll()
+        # A live attempt of another plan in this directory is still refused without an identity.
+        other = Plan('Other plan', 'test', {}, self.plan.phases, self.plan.workspace)
+        with cancellable_attempt(self.output, other.identity, ENGINE, Event()):
+            with self.assertRaisesRegex(ValueError, 'does not match this run.*' + other.identity):
+                request_cancellation(self.output, confirmed=True)
+
+    def test_the_cli_cancels_the_run_directory_given_without_an_identity(self):
+        from build_manager.api import ManagerAPI
+        from build_manager.cli import execute, parser_for_cli
+        api = ManagerAPI(self.root / 'registry')
+        args = parser_for_cli().parse_args(['cancel', str(self.output), '--confirm'])
+        self.assertIsNone(args.expect_identity)
+        with cancellable_attempt(self.output, self.plan.identity, ENGINE, Event()):
+            self.assertEqual(execute(args, api)['status'], 'requested')
+
     def test_legacy_or_not_yet_admitted_actionable(self):
         with self.assertRaisesRegex(ValueError, 'not yet admitted.*older SDK'):
             self.request()

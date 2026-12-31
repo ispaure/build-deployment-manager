@@ -136,16 +136,39 @@ def not_running_message(root, report):
             f'{shlex.join(retire_argv(report, root))}, or "Clean up this run…" in History.')
 
 
-def request_cancellation(output, *, expected_identity, confirmed=False, expected_attempt=None):
-    """Return requested, never finished. A resumed attempt requires a new request."""
+def own_identity(root):
+    """The plan identity of the run saved in ``root``: the SHA-256 of its plan.json's canonical data.
+
+    That is not the hash of the file's bytes (the file is indented), and plan.json holds no
+    identity field; result.json records the same value as ``plan_identity``.
+    """
+    checked_file(root / 'plan.json')
+    from .models import Plan
+    return Plan.load(root / 'plan.json').identity
+
+
+def request_cancellation(output, *, expected_identity=None, confirmed=False, expected_attempt=None):
+    """Return requested, never finished. A resumed attempt requires a new request.
+
+    With no ``expected_identity``, the run's own plan identity is used: naming the run
+    directory explicitly and confirming is the review. The live attempt must still be that
+    plan's, and its saved result and engine must still match, as with a supplied identity.
+    """
     if confirmed is not True:
         raise ValueError('Cancellation requires explicit confirmation.')
-    if not isinstance(expected_identity, str) or not re.fullmatch('[0-9a-f]{64}', expected_identity):
-        raise ValueError('Supply the reviewed plan SHA256 with --expect-identity.')
+    if expected_identity is not None and (
+            not isinstance(expected_identity, str) or not re.fullmatch('[0-9a-f]{64}', expected_identity)):
+        raise ValueError("--expect-identity takes the run's 64-character plan SHA256 (result.json plan_identity); "
+                         'leave it out to use the plan of the run directory given.')
     root = checked_root(output)
     value = require_capability(root)
+    if expected_identity is None:
+        expected_identity = own_identity(root)
     if value['identity'] != expected_identity:
-        raise ValueError('Cancellation plan identity does not match this run.')
+        raise ValueError(
+            f'Cancellation plan identity does not match this run: its live attempt runs plan {value["identity"]} '
+            f'(result.json plan_identity, the SHA256 of plan.json\'s canonical data, not of the file), and '
+            f'{expected_identity} was given. Leave out --expect-identity to use the plan of the run directory given.')
     if expected_attempt is not None and value['attempt'] != expected_attempt:
         raise ValueError('Cancellation attempt changed; inspect the current controller before requesting again.')
     checked_file(root / 'plan.json')
