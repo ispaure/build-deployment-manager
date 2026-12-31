@@ -125,7 +125,10 @@ outcome needs reconciliation before replay.
 
 A device install whose connection dropped can be settled with
 `resume RUN --reconcile --confirm`, or with **Continue** in History, which asks
-first. The Manager reads the device. The install counts as done only when the
+first. Plain `resume RUN --confirm` settles them too when every unknown step is
+a device install. A resume that leaves steps unknown exits 1, and its result
+names them in `needs_reconcile` (with `reconcilable`, the device installs among
+them) and says what to run in `notice`. The Manager reads the device. The install counts as done only when the
 app has this build's version and the device gave it a new bundle folder, which
 shows the new copy replaced the earlier one. Otherwise it installs again: the
 same app is installed in place and keeps its data. A matching build number

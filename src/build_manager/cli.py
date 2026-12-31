@@ -185,12 +185,50 @@ def cancellation():
             signal.signal(name, handler)
 
 
+def unknown_steps(output):
+    """IDs of a saved run's steps whose outcome is unknown."""
+    try:
+        report = json.loads((Path(output) / 'result.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    return [row['id'] for row in report.get('phases', []) if isinstance(row, dict) and row.get('status') == 'unknown']
+
+
 def reconciler_for(args):
-    if not args.reconcile:
-        return None
+    """The reconciler a resume uses: always with --reconcile; with plain --confirm, when every
+    unknown step is a Manager device install, which reconciling reads and, only if the build
+    isn't there, installs again as the confirmed plan says."""
     from .models import Plan
-    from .reconcilers import reconciler
-    return reconciler(Plan.load(args.output / 'plan.json'))
+    from .reconcilers import reconcilable, reconciler
+    if args.reconcile:
+        return reconciler(Plan.load(args.output / 'plan.json'))
+    if not args.confirm:
+        return None
+    unknown = unknown_steps(args.output)
+    if not unknown:
+        return None
+    plan = Plan.load(args.output / 'plan.json')
+    return reconciler(plan) if set(reconcilable(plan, unknown)) == set(unknown) else None
+
+
+def unknown_notice(output, summary):
+    """What a resume left unsettled, and the command that settles it, or {}."""
+    unknown = [row['id'] for row in summary.get('phases', []) if row.get('status') == 'unknown']
+    if not unknown:
+        return {}
+    try:
+        from .models import Plan
+        from .reconcilers import reconcilable
+        checked = reconcilable(Plan.load(Path(output) / 'plan.json'), unknown)
+    except (OSError, ValueError):
+        checked = []
+    message = ('Not retried, because their outcome is unknown: ' + ', '.join(unknown) + '. ')
+    if checked:
+        message += ('Device installs (' + ', '.join(checked) + ') are checked on the device with '
+                    'resume RUN --reconcile --confirm, which installs again only if the build is not there. ')
+    if set(checked) != set(unknown):
+        message += 'Check the others with their provider, then retire the run or start a new one.'
+    return dict(needs_reconcile=unknown, reconcilable=checked, notice=message.strip())
 
 
 def authorize_deliveries(plan):
@@ -501,7 +539,8 @@ def parser_for_cli():
                         help='Authorize this named pending action using its verified retained artifacts; requires --confirm. Use --no-retry-failed to preserve other failed branches')
     resume.add_argument('--engine-review-identity', help='Explicitly reviewed old/new engine identity from review; preserves provenance')
     resume.add_argument('--reconcile', action='store_true',
-                        help="Check unknown device installs on the device first: passed with proof, else installed again")
+                        help="Check unknown device installs on the device first: passed with proof, else installed again. "
+                             "Plain --confirm does this too when every unknown step is a device install")
     cancel = sub.add_parser('cancel', help='Request cooperative cancellation of an admitted live run; does not wait for cleanup')
     cancel.add_argument('output', type=Path)
     cancel.add_argument('--expect-identity', help="Reviewed plan SHA256 (result.json plan_identity); default: the plan of the run directory given")
@@ -880,6 +919,8 @@ def execute(args, api):
                               maintenance=lambda plan: api.storage_maintenance(plan, output=args.output),
                               preset=args.preset if command == 'start' else None)
         summary = summarize_run_report(report, args.output)
+        if command == 'resume':
+            summary.update(unknown_notice(args.output, summary))
         return dict(summary, **updated) if command == 'start' else summary
     raise ValueError('Unsupported command.')
 

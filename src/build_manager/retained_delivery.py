@@ -11,6 +11,35 @@ from .models import Plan
 from .run_fields import validate_overrides
 
 
+BUILD_EFFECTS = {'build', 'test', 'inspect', 'maintain'}
+
+
+def saved_run(run_directory):
+    """Facts about a saved run for an adapter judging it for delivery, or None when unreadable.
+
+    {status, outcome, build_passed, failed_steps, plan_identity}: ``build_passed`` is True when
+    every required step that is not a delivery (build, test, inspect, maintain) passed, so a run
+    that failed only at a device install or upload still has a good build.
+    """
+    import json
+    folder = Path(run_directory)
+    try:
+        plan = json.loads((folder / 'plan.json').read_text(encoding='utf-8'))
+        report = json.loads((folder / 'result.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(plan, dict) or not isinstance(report, dict):
+        return None
+    effects = {row.get('id'): row.get('effect') if row.get('effect') not in (None, 'inherit') else plan.get('effect')
+               for row in plan.get('phases', []) if isinstance(row, dict)}
+    rows = [row for row in report.get('phases', []) if isinstance(row, dict)]
+    failed = [row.get('id') for row in rows if row.get('status') not in ('passed', 'skipped')]
+    built = [row for row in rows if effects.get(row.get('id')) in BUILD_EFFECTS and row.get('required', True)]
+    return dict(status=report.get('status'), outcome=report.get('outcome', ''),
+                build_passed=bool(built) and all(row.get('status') == 'passed' for row in built),
+                failed_steps=failed, plan_identity=report.get('plan_identity'))
+
+
 def prepare(project, run_directory, destinations, run_overrides=None, *, request=None):
     if not supports(project, 'retained_delivery_plan'):
         raise ValueError('This project does not offer delivery from a saved run.')

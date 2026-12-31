@@ -125,6 +125,8 @@ elif request['action'] == 'set_app_version':
     result = dict(version=value)
 elif request['action'] == 'settings':
     result = {'notes': {'value': 'project default'}}
+elif request['action'] == 'retained_delivery_plan':
+    result = dict(saved_run=request.get('saved_run'))
 else:
     raise RuntimeError('unexpected adapter action')
 print(json.dumps(dict(schema=1, result=result)))
@@ -482,6 +484,30 @@ assert published.exists()
         self.assertIsNone(named_devices('tester notes', device_names(self.registry)))
         (catalog / 'tvos.ini').write_text('not a catalog', encoding='utf-8')
         self.assertEqual(len(device_names(self.registry)), 2)  # an unreadable catalog adds none
+
+    def test_retained_delivery_tells_the_adapter_whether_the_saved_runs_build_passed(self):
+        from build_manager.bridge import ProjectBridge
+        from build_manager.registry import Registry
+        from build_manager.retained_delivery import saved_run
+        root, key = self.fixture_project()
+        run = self.root / 'saved'
+        run.mkdir()
+        (run / 'plan.json').write_text(json.dumps(dict(effect='deploy', phases=[
+            dict(id='build', effect='build'), dict(id='tests', effect='test'), dict(id='install')])))
+        (run / 'result.json').write_text(json.dumps(dict(status='failed', outcome='install_pending', plan_identity='i',
+            phases=[dict(id='build', status='passed'), dict(id='tests', status='passed'),
+                    dict(id='install', status='failed')])))
+        facts = dict(status='failed', outcome='install_pending', build_passed=True, failed_steps=['install'],
+                     plan_identity='i')
+        self.assertEqual(saved_run(run), facts)
+        answer = ProjectBridge(Registry(self.registry), key).call(
+            'retained_delivery_plan', run_directory=str(run), destinations=[], run_overrides={})
+        self.assertEqual(answer['saved_run'], facts)
+        report = json.loads((run / 'result.json').read_text())
+        report['phases'][1]['status'] = 'failed'
+        (run / 'result.json').write_text(json.dumps(report))
+        self.assertFalse(saved_run(run)['build_passed'])
+        self.assertIsNone(saved_run(self.root / 'nowhere'))
 
     def test_preset_run_inputs_are_validated_ephemeral_and_shared_with_start(self):
         root, key = self.fixture_project()

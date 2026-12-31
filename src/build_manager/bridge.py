@@ -297,6 +297,12 @@ class ProjectBridge:
         request['tools_directory'] = str(project_tools_directory(descriptor['project_id']))
         if preparing and 'results_layout' in row:
             request['results_directory'] = str(checked_writer(self.root, self.results_directory))
+        if action == 'retained_delivery_plan' and isinstance(values.get('run_directory'), str):
+            # The adapter may accept a run that only missed a delivery: its build steps passed.
+            from .retained_delivery import saved_run
+            facts = saved_run(values['run_directory'])
+            if facts is not None:
+                request['saved_run'] = facts
         # Bootstrap repair must resolve the project's declared dependency itself.
         # The GUI's running checkout is unrelated to that installation authority.
         if action not in {'tooling_status', 'tooling_update'}:

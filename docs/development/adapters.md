@@ -315,6 +315,11 @@ Requests also include `settings_profile`, a private per-registration path under
 the manager configuration directory, and `manager_checkout`, the active manager
 source root. Plan, journey, verification and retained-delivery requests also
 carry `manager_python`, the Manager's interpreter, or `null` when it is frozen.
+A retained-delivery request also carries `saved_run` when the run's records can
+be read: `status`, `outcome`, `build_passed`, `failed_steps` and `plan_identity`.
+`build_passed` is true when every required build, test, inspect and maintain step
+passed, so an adapter can accept a run that missed only a device install or an
+upload (`outcome: install_pending`) instead of requiring `status: passed`.
 Adapters may use the profile path for local persistence and the checkout for
 dedicated-machine discovery. Adapters own legacy-profile migration
 and must preserve explicit overrides. Requests also include `tools_directory`, a

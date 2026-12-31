@@ -136,5 +136,57 @@ class ReconcilerRouteTests(unittest.TestCase):
             self.assertIn('resume --reconcile', guidance['warning'])
 
 
+class PlainResumeTests(unittest.TestCase):
+    """resume --confirm settles unknown device installs itself, or says what still needs settling."""
+
+    def run_folder(self, root, statuses):
+        plan = ReconcilerRouteTests.plan(None, root)
+        run = root / 'run'
+        run.mkdir()
+        plan.save(run / 'plan.json')
+        (run / 'result.json').write_text(json.dumps(dict(schema=1, plan_identity=plan.identity, status='unknown',
+            phases=[dict(id=step, status=status, required=True) for step, status in statuses.items()])))
+        return run
+
+    def args(self, run, **options):
+        from types import SimpleNamespace
+        return SimpleNamespace(output=run, **dict(dict(reconcile=False, confirm=True), **options))
+
+    def test_only_device_installs_are_settled_without_reconcile(self):
+        from build_manager.cli import reconciler_for, unknown_notice
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            run = self.run_folder(root, {'install-ios-devices-1-Phone': 'unknown', 'upload-testflight': 'passed'})
+            self.assertIsNotNone(reconciler_for(self.args(run)))
+            self.assertIsNone(reconciler_for(self.args(run, confirm=False)))  # nothing touches the device unconfirmed
+            other = Path(folder) / 'other'
+            other.mkdir()
+            run = self.run_folder(other, {'install-ios-devices-1-Phone': 'unknown', 'upload-testflight': 'unknown'})
+            self.assertIsNone(reconciler_for(self.args(run)))  # an upload can't be checked: nothing is settled
+            self.assertIsNotNone(reconciler_for(self.args(run, reconcile=True)))
+            notice = unknown_notice(run, dict(phases=[dict(id='install-ios-devices-1-Phone', status='unknown'),
+                                                      dict(id='upload-testflight', status='unknown')]))
+            self.assertEqual(notice['needs_reconcile'], ['install-ios-devices-1-Phone', 'upload-testflight'])
+            self.assertEqual(notice['reconcilable'], ['install-ios-devices-1-Phone'])
+            self.assertIn('resume RUN --reconcile --confirm', notice['notice'])
+            self.assertIn('Check the others with their provider', notice['notice'])
+            self.assertEqual(unknown_notice(run, dict(phases=[dict(id='x', status='passed')])), {})
+
+    def test_a_resume_left_unknown_says_so_and_exits_with_an_error(self):
+        from contextlib import redirect_stdout
+        from build_manager.cli import main
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            run = self.run_folder(root, {'install-ios-devices-1-Phone': 'unknown', 'upload-testflight': 'unknown'})
+            report = dict(json.loads((run / 'result.json').read_text()), project='Fixture', operation='Deliver')
+            with mock.patch('build_manager.cli.run_plan', return_value=report) as ran, \
+                    redirect_stdout(io.StringIO()) as output:
+                code = main(['--registry', str(root / 'registry'), 'resume', str(run), '--confirm'])
+            record = json.loads(output.getvalue().splitlines()[-1])
+        self.assertIsNone(ran.call_args.kwargs['reconcile'])
+        self.assertEqual((code, record['status']), (1, 'unknown'))
+        self.assertIn('Not retried, because their outcome is unknown', record['notice'])
+
+
 if __name__ == '__main__':
     unittest.main()
