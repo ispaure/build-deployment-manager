@@ -7,9 +7,23 @@ supervises execution and keeps the results.
 It runs on macOS, Linux and Windows as a desktop app (`build-manager-gui`) and
 a JSON command-line interface (`build-manager`).
 
-## Quick start
+## Requirements
 
-You need Git, Python 3.12.2 and [uv](https://docs.astral.sh/uv/).
+### Build tools
+
+- Git, for the pinned commonUtils submodule
+- Python 3.12.2 (`.python-version`; `pyproject.toml` allows 3.12 or later)
+- [uv](https://docs.astral.sh/uv/); the launchers install uv 0.13.4 if it is missing
+- PySide6 6.10.0, for the desktop app (locked in `uv.lock`)
+
+### Optional extras
+
+- Parallels on a macOS host: Fedora and Windows test machines, kept in the ignored `VM/` ([test machines](docs/user/virtual-machines.md))
+- Test-machine install images: `VM/media`, or a link from there into the ignored `local/` folder
+
+See [setup](docs/user/setup.md) for details.
+
+## Quick start
 
 ```sh
 git submodule update --init --recursive
