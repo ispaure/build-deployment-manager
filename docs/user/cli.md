@@ -147,7 +147,7 @@ change requires another review.
 | Task | Command to prepare a fresh plan |
 | --- | --- |
 | Retry an eligible device installation with the same app and device | `retry-device RUN --step INSTALL_STEP --output NEW_PLAN`. For supported Android recovery, add `--connection IP:PORT`. |
-| Install the newest kept build of apps already on a listed device | `install-latest --device DEVICE_ID --all`, or `--app BUNDLE_ID`. This lists them; add `--confirm` to install. `--device-wait SECONDS` waits for a locked device. |
+| Install the newest kept build of apps already on a listed device | `install-latest --device DEVICE_ID --all`, or `--app BUNDLE_ID`. This lists them; add `--confirm` to install. Repeat `--device` for more devices, `--exclude PROJECT` to leave a project out, and add `--no-open` so no app is opened afterwards. `--device-wait SECONDS` waits for a locked device. |
 | Install the build one saved run made on a listed device, even if it doesn't have the app yet | `send-build RUN --project PROJECT --device DEVICE_ID`. This lists the run's builds; add `--confirm` to install. |
 | Install the builds runs couldn't install because the device was locked or away | `install-pending`, with `--device DEVICE_ID` for one device. This lists them; add `--confirm` to install, and `--watch` to install each as its device comes back. See [pending installs](device-waits.md#install-pending-builds-later). |
 | List device transfers running now and recently finished | `transfers`. Add `--cancel REQUEST` to stop one started directly. |
@@ -155,6 +155,23 @@ change requires another review.
 
 `install-latest` needs no separate plan: each app becomes its own saved run, one
 failure doesn't stop the next app, and the command exits with an error if any failed.
+`--all` picks every app on the device whose newest kept build is newer than
+the one installed (a TestFlight or App Store copy is left alone).
+
+```bash
+build-manager install-latest --device IPHONE_ID --device IPAD_ID --all --exclude Logistics --no-open --confirm --wait-minutes 120
+```
+
+With several devices, each listing or result is under `devices`, and the devices
+are installed one at a time. `--exclude` takes a project's name or registration ID
+and can be repeated. Without `--no-open`, an app opens afterwards on a device
+whose Manager settings › Devices entry says to; the listing says so in
+`opens_after_install`. A project that installs with its own tool follows that
+tool's rules. `--wait-minutes MINUTES` (at most 1440) waits for each device
+to be reachable and unlocked before installing on it, checking about every 30
+seconds and only reading its state. Each device goes as soon as it's ready, so
+one that's away doesn't hold up the others. A device still away at the end has
+status `pending` with nothing installed, and the command exits 1.
 
 Inspect each fresh plan with `show-plan`, execute it in a new run directory
 with the required confirmation and complete any per-step review. Both commands

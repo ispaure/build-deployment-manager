@@ -108,6 +108,110 @@ class LatestInstallTests(unittest.TestCase):
                 issue = latest_install.signing_issue(package, DUO)
                 self.assertTrue(words in issue if words else not issue, issue)
 
+    def test_projects_left_out_by_name_or_id_are_not_installed(self):
+        rows = [self.row(), self.row('com.example.logistics', project='Logistics', project_key='logistics-key')]
+        device = dict(id=DUO, label='iPhone Duo', platform='android', opens=False)
+        with mock.patch.object(latest_install, 'catalog_entry', return_value=device), \
+                mock.patch('build_manager.device_inventory.install_history', return_value=[]), \
+                mock.patch('build_manager.device_inventory.device_builds', return_value=[]), \
+                mock.patch('build_manager.device_inventory.live_device_builds', return_value=rows), \
+                mock.patch('build_manager.device_inventory.updatable', return_value=True):
+            for exclude in (['logistics'], ['LOGISTICS-KEY']):
+                self.assertEqual([row['app'] for row in latest_install.rows_for(None, DUO, exclude=exclude)[1]], [APP])
+            self.assertEqual(len(latest_install.rows_for(None, DUO)[1]), 2)
+            with self.assertRaisesRegex(ValueError, 'No recorded build'):
+                latest_install.rows_for(None, DUO, ['com.example.logistics'], exclude=['Logistics'])
+
+    def test_no_open_never_opens_the_app_whatever_the_catalog_says(self):
+        plans = []
+
+        def run(plan, output, **options):
+            plans.append(plan)
+            return dict(status='passed', phases=[])
+        bridge = SimpleNamespace(root=self.root, checked_results_directory=lambda: self.root / 'results')
+        device = dict(id=DUO, label='iPhone Duo', platform='ios', opens=True)
+        with mock.patch.object(latest_install, 'rows_for', return_value=(device, [self.row()])), \
+                mock.patch('build_manager.bridge.ProjectBridge', return_value=bridge), \
+                mock.patch.object(latest_install, 'package_facts', return_value=dict(bundle_id=APP)), \
+                mock.patch('build_manager.device_install.checked_device'):
+            latest_install.install(None, DUO, run=run, opens=False)
+            latest_install.install(None, DUO, run=run)
+        self.assertNotIn('--open', plans[0].phases[1].argv)
+        self.assertIn('--open', plans[1].phases[1].argv)  # the catalog's choice, as before
+
+    def test_several_devices_install_as_each_comes_back_and_one_still_away_stays_pending(self):
+        devices = {DUO: dict(id=DUO, label='iPhone Duo', platform='ios', opens=False),
+                   'f5f78ef1': dict(id='f5f78ef1', label='NoteAir5C', platform='android', opens=False)}
+        back = {DUO: iter([False, True]), 'f5f78ef1': iter([False] * 10)}
+        now = [0.0]
+
+        class Cancelled:
+            def is_set(self):
+                return False
+
+            def wait(self, seconds):
+                now[0] += seconds
+        installs = []
+
+        def install(registry, device, apps, **options):
+            installs.append((device, options['exclude'], options['opens']))
+            return dict(device=device, label=devices[device]['label'], status='passed', results=[])
+        with mock.patch.object(latest_install, 'catalog_entry', side_effect=lambda registry, device: devices[device]), \
+                mock.patch.object(latest_install, 'install', side_effect=install):
+            outcome = latest_install.install_devices(
+                None, [DUO, 'f5f78ef1', DUO], exclude=['Logistics'], opens=False, wait_minutes=2,
+                cancelled=Cancelled(), ready=lambda platform, device: next(back[device]),
+                clock=lambda: now[0], poll_seconds=30)
+            self.assertEqual(installs, [(DUO, ['Logistics'], False)])
+            self.assertEqual(outcome['status'], 'pending')
+            self.assertEqual([(row['device'], row['status']) for row in outcome['devices']],
+                             [(DUO, 'passed'), ('f5f78ef1', 'pending')])
+            self.assertIn('NoteAir5C was not reachable and unlocked within 2 minutes', outcome['devices'][1]['detail'])
+            # Without a wait, every device is tried at once, as before.
+            installs.clear()
+            outcome = latest_install.install_devices(None, [DUO, 'f5f78ef1'], ready=lambda *a: self.fail('probed'))
+            self.assertEqual(([row[0] for row in installs], outcome['status']), ([DUO, 'f5f78ef1'], 'passed'))
+        with self.assertRaisesRegex(ValueError, 'GONE is not'):
+            with mock.patch('build_manager.device_inventory.catalog_devices', return_value=[]):
+                latest_install.install_devices(SimpleNamespace(directory=self.root), ['GONE'])
+
+    def test_the_command_takes_several_devices_and_lists_each(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from build_manager.cli import main
+        devices = {DUO: dict(id=DUO, label='iPhone Duo', platform='ios', opens=True),
+                   'f5f78ef1': dict(id='f5f78ef1', label='NoteAir5C', platform='android', opens=False)}
+        seen = []
+
+        def rows_for(registry, device, apps=None, exclude=()):
+            seen.append((device, exclude))
+            return devices[device], [self.row(build_status='source_differs')]
+        with mock.patch.object(latest_install, 'rows_for', side_effect=rows_for), \
+                mock.patch.object(latest_install, 'install_devices') as install, \
+                redirect_stdout(StringIO()) as output:
+            code = main(['--registry', str(self.root / 'registry'), 'install-latest', '--device', DUO,
+                         '--device', 'f5f78ef1', '--all', '--exclude', 'Logistics', '--no-open'])
+        install.assert_not_called()
+        listed = json.loads(output.getvalue().splitlines()[-1])
+        self.assertEqual(code, 0)
+        self.assertIsNone(listed['installed'])
+        self.assertEqual([(row['device'], row['opens_after_install'], row['apps'][0]['app']) for row in listed['devices']],
+                         [(DUO, False, APP), ('f5f78ef1', False, APP)])
+        self.assertEqual(seen, [(DUO, ['Logistics']), ('f5f78ef1', ['Logistics'])])
+        with mock.patch.object(latest_install, 'rows_for', side_effect=rows_for), redirect_stdout(StringIO()) as output:
+            main(['--registry', str(self.root / 'registry'), 'install-latest', '--device', DUO, '--all'])
+        one = json.loads(output.getvalue().splitlines()[-1])
+        self.assertEqual((one['device'], one['opens_after_install'], one['installed']), (DUO, True, None))  # as before
+        with mock.patch.object(latest_install, 'install_devices', return_value=dict(status='pending', devices=[
+                dict(device=DUO, label='iPhone Duo', status='pending', results=[], detail='away')])) as install, \
+                redirect_stdout(StringIO()) as output:
+            code = main(['--registry', str(self.root / 'registry'), 'install-latest', '--device', DUO, '--all',
+                         '--confirm', '--wait-minutes', '30', '--no-open'])
+        self.assertEqual(code, 1)
+        self.assertEqual(install.call_args.kwargs['opens'], False)
+        self.assertEqual(install.call_args.kwargs['wait_minutes'], 30)
+        self.assertEqual(json.loads(output.getvalue().splitlines()[-1])['status'], 'pending')
+
     def test_an_app_already_on_its_way_is_skipped(self):
         with activity.Record(activity.TRANSFERS, state='copying', device=DUO, app=APP):
             answer = self.send([self.row()], lambda *_, **__: self.fail('sent twice'))

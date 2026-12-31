@@ -241,20 +241,23 @@ def find(registry, *, device=None, project=None, hours=72, limit=50, now=None):
     return found
 
 
-def _ready(entry):
-    """Whether the device looks able to take an install now: reachable and unlocked."""
+def device_ready(platform, device):
+    """Whether a device looks able to take an install now: reachable and unlocked. Only reads its state."""
     from . import device_install
-    platform = entry.get('platform') or 'ios'
     try:
         if platform == 'android':
-            device_install.android_ready(entry['device'])
+            device_install.android_ready(device)
             return True
         if platform == 'tvos':
-            device_install.tvos_ready(entry['device'])
+            device_install.tvos_ready(device)
             return True
-        return device_install.ios_lock_check(entry['device'])[0] == device_install.READY
+        return device_install.ios_lock_check(device)[0] == device_install.READY
     except (OSError, ValueError, RuntimeError, device_install.DeviceUnavailable):
         return False
+
+
+def _ready(entry):
+    return device_ready(entry.get('platform') or 'ios', entry['device'])
 
 
 def retry_plan(entry):

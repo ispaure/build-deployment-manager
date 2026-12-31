@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from uuid import uuid4
 import zipfile
 
@@ -237,13 +238,28 @@ def run_failure(report):
     return str(report.get('error') or 'The install did not finish.')[:500]
 
 
-def rows_for(registry, device, apps=None):
-    """(device row, [app rows]) for the named apps on a device, or every one with a newer build."""
-    from .device_inventory import (APPLE_SYSTEMS, apple_apps, catalog_devices, device_builds, install_history,
-                                   live_device_builds, project_app_ids, updatable)
+def excluded(row, exclude):
+    """Whether an app row belongs to a project the caller left out, by name or registration ID."""
+    names = {str(name).casefold() for name in exclude or ()}
+    return bool(names & {str(row.get('project') or '').casefold(), str(row.get('project_key') or '').casefold()})
+
+
+def catalog_entry(registry, device):
+    from .device_inventory import catalog_devices
     entry = next((row for row in catalog_devices(registry.directory) if row['id'] == device), None)
     if entry is None:
-        raise ValueError('Choose a device listed in Manager settings › Devices.')
+        raise ValueError('Choose a device listed in Manager settings › Devices: ' + str(device) + ' is not.')
+    return entry
+
+
+def rows_for(registry, device, apps=None, exclude=()):
+    """(device row, [app rows]) for the named apps on a device, or every one with a newer build.
+
+    Apps of a project in ``exclude`` (its name or registration ID) are left out.
+    """
+    from .device_inventory import (APPLE_SYSTEMS, apple_apps, device_builds, install_history,
+                                   live_device_builds, project_app_ids, updatable)
+    entry = catalog_entry(registry, device)
     installs = install_history(registry)
     recorded, observed = device_builds(installs, device), None
     if entry['platform'] in APPLE_SYSTEMS:
@@ -254,7 +270,8 @@ def rows_for(registry, device, apps=None):
             observed = apple_apps(device, identities)
         except Exception:  # asleep or away: the receipts still say what to send
             observed = None
-    rows = live_device_builds(recorded, observed, entry['platform'], installs)
+    rows = [row for row in live_device_builds(recorded, observed, entry['platform'], installs)
+            if not excluded(row, exclude)]
     if apps is None:
         return entry, [row for row in rows if updatable(row)]
     found = {row['app']: row for row in rows}
@@ -264,14 +281,53 @@ def rows_for(registry, device, apps=None):
     return entry, [found[app] for app in dict.fromkeys(apps)]
 
 
-def install(registry, device, apps=None, *, cancelled=None, event=None, run=None):
+def install(registry, device, apps=None, *, cancelled=None, event=None, run=None, exclude=(), opens=None):
     """Install the newest kept build of each app on a device, one after the other.
 
-    ``apps`` None means every app on the device that has a newer build. Returns
-    {device, status, results: [{app, project, status, detail, run}]}.
+    ``apps`` None means every app on the device that has a newer build. ``exclude`` leaves out
+    projects; ``opens`` False never opens an app afterwards (None: the device catalog decides).
+    Returns {device, status, results: [{app, project, status, detail, run}]}.
     """
-    entry, rows = rows_for(registry, device, apps)
-    return _send(registry, entry, rows, OPERATION, cancelled=cancelled, event=event, run=run)
+    entry, rows = rows_for(registry, device, apps, exclude)
+    return _send(registry, entry, rows, OPERATION, cancelled=cancelled, event=event, run=run, opens=opens)
+
+
+def install_devices(registry, devices, apps=None, *, exclude=(), opens=None, wait_minutes=0, cancelled=None,
+                    event=None, run=None, ready=None, clock=time.monotonic, poll_seconds=30):
+    """``install`` on several devices, each in turn.
+
+    With ``wait_minutes``, a device's installs start only once it is reachable and unlocked
+    (``pending_installs.device_ready``, which only reads its state), in the order the devices
+    come back, so one that is away never fails at once or holds up the others. A device still
+    away at the end gets status ``pending`` and nothing installed. Returns
+    {status, devices: [install() results]}.
+    """
+    from threading import Event
+    from .pending_installs import device_ready
+    cancelled, ready = cancelled or Event(), ready or device_ready
+    entries = {device: catalog_entry(registry, device) for device in dict.fromkeys(devices)}
+    left, done, deadline = list(entries), [], clock() + wait_minutes * 60
+    while left and not cancelled.is_set():
+        for device in list(left):
+            if cancelled.is_set():
+                break
+            if wait_minutes and not ready(entries[device]['platform'], device):
+                continue
+            done.append(install(registry, device, apps, cancelled=cancelled, event=event, run=run,
+                                exclude=exclude, opens=opens))
+            left.remove(device)
+        if not left or not wait_minutes or clock() + poll_seconds > deadline:
+            break
+        cancelled.wait(poll_seconds)
+    for device in left:
+        done.append(dict(device=device, label=entries[device]['label'], results=[],
+                         status='cancelled' if cancelled.is_set() else 'pending',
+                         detail='Stopped before this device was reached.' if cancelled.is_set() else
+                         f"{entries[device]['label']} was not reachable and unlocked within {wait_minutes} minutes; "
+                         'nothing was installed.'))
+    statuses = {row['status'] for row in done}
+    status = next((name for name in ('failed', 'cancelled', 'pending') if name in statuses), 'passed')
+    return dict(status=status, devices=done)
 
 
 def send_run(registry, key, result_path, device, sha256=None, *, cancelled=None, event=None, run=None):
@@ -298,7 +354,7 @@ def send_run(registry, key, result_path, device, sha256=None, *, cancelled=None,
     return _send(registry, entry, [row], SEND, cancelled=cancelled, event=event, run=run)
 
 
-def _send(registry, entry, rows, operation, *, cancelled, event, run):
+def _send(registry, entry, rows, operation, *, cancelled, event, run, opens=None):
     from .bridge import ProjectBridge
     from .api import run_plan
     from .test_storage import prepare_writer, run_name
@@ -321,8 +377,8 @@ def _send(registry, entry, rows, operation, *, cancelled, event, run):
             transfer.update(state='preparing')
             bridge = ProjectBridge(registry, row['project_key'])
             if row['installer'] == 'manager':
-                plan = manager_plan(row, device, label=entry['label'], opens=entry['opens'], token=transfer.values['id'],
-                                    operation=operation)
+                plan = manager_plan(row, device, label=entry['label'], token=transfer.values['id'],
+                                    opens=entry['opens'] if opens is None else opens, operation=operation)
                 workspace = Path(plan.workspace)
             else:
                 plan = project_plan(bridge, row, device)

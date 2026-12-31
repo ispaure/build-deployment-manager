@@ -396,7 +396,15 @@ def parser_for_cli():
     which.add_argument('--index', type=int, help='Open the build with this index from --list')
     latest = sub.add_parser('install-latest', help='Install the newest kept build of apps already on a listed device, '
                                 'without building; each is a saved run in its project')
-    latest.add_argument('--device', required=True, help='Device ID from Manager settings › Devices')
+    latest.add_argument('--device', required=True, action='append',
+                        help='Device ID from Manager settings › Devices; repeat for more, installed one device at a time')
+    latest.add_argument('--exclude', action='append', default=[], metavar='PROJECT',
+                        help="Leave out this project's apps (name or registration ID); repeat for more")
+    latest.add_argument('--no-open', action='store_true',
+                        help='Never open an app after installing it, whatever the device catalog says')
+    latest.add_argument('--wait-minutes', type=int, default=0, metavar='MINUTES',
+                        help='Wait up to this long for each device to be reachable and unlocked before installing '
+                             'on it (0-1440); without it, a device that is away fails at once')
     choice = latest.add_mutually_exclusive_group(required=True)
     choice.add_argument('--app', action='append', default=None, help='Bundle or package ID; repeat for more')
     choice.add_argument('--all', action='store_true', help='Every app on the device that has a newer build')
@@ -700,14 +708,27 @@ def execute(args, api):
             os.environ[WAIT_ENVIRONMENT] = str(args.device_wait)
             with cancellation() as cancelled:
                 return send_run(registry, key, result, args.device, args.sha256, cancelled=cancelled)
+        if not 0 <= args.wait_minutes <= 1440:
+            raise ArgumentError('--wait-minutes takes 0 to 1440.')
+        devices = list(dict.fromkeys(args.device))
+        opens = False if args.no_open else None
         if not args.confirm:
-            entry, rows = rows_for(registry, args.device, args.app)
-            return dict(device=args.device, label=entry['label'], installed=None, apps=[
-                dict(app=row['app'], project=row['project'], status=row['build_status'],
-                     built_at=row['latest_build'].get('built_at', '')) for row in rows])
+            listed = []
+            for device in devices:
+                entry, rows = rows_for(registry, device, args.app, args.exclude)
+                listed.append(dict(device=device, label=entry['label'], installed=None,
+                                   opens_after_install=bool(entry['opens']) and not args.no_open, apps=[
+                    dict(app=row['app'], project=row['project'], status=row['build_status'],
+                         built_at=row['latest_build'].get('built_at', '')) for row in rows]))
+            return listed[0] if len(listed) == 1 else dict(installed=None, devices=listed)
         os.environ[WAIT_ENVIRONMENT] = str(args.device_wait)
         with cancellation() as cancelled:
-            return install(registry, args.device, args.app, cancelled=cancelled)
+            if len(devices) == 1 and not args.wait_minutes:
+                return install(registry, devices[0], args.app, cancelled=cancelled, exclude=args.exclude, opens=opens)
+            from .latest_install import install_devices
+            outcome = install_devices(registry, devices, args.app, exclude=args.exclude, opens=opens,
+                                      wait_minutes=args.wait_minutes, cancelled=cancelled)
+            return dict(outcome['devices'][0], status=outcome['status']) if len(devices) == 1 else outcome
     if command == 'install-pending':
         from .device_notice import MAX_WAIT, WAIT_ENVIRONMENT
         from . import pending_installs
