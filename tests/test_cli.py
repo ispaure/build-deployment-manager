@@ -459,6 +459,30 @@ assert published.exists()
         self.invoke('plan', '--project', key, '--preset', 'Everyday', '--backend', 'Local', '--output', path, code=1)
         self.invoke('plan', '--project', key, '--preset', 'Everyday', '--exclude-destination', 'devices', '--output', path, code=1)
 
+    def test_presets_name_the_devices_they_deliver_to(self):
+        root, key = self.fixture_project()
+        api = ManagerAPI(self.registry)
+        catalog = self.registry / 'configuration' / 'devices'
+        catalog.mkdir(parents=True, exist_ok=True)
+        (catalog / 'ios.ini').write_text('[devices]\n00008160-001E79182260000A = iPhone Duo\n', encoding='utf-8')
+        (catalog / 'android.ini').write_text('[devices]\nf5f78ef1 = NoteAir5C\n', encoding='utf-8')
+        choices = dict(operation='Check', platform='native', backend='Local',
+                       run_overrides={'notes': '["00008160-001E79182260000A", "f5f78ef1", "GONE-1"]'})
+        api.save_preset('Phones', choices, project=key)
+        api.save_preset('Plain', dict(choices, run_overrides={'notes': 'tester notes'}), project=key)
+        listed = self.invoke('presets', '--project', key)
+        self.assertEqual(listed['saved']['Phones'], choices)  # unchanged; names are added beside it
+        self.assertEqual([(row['id'], row['name']) for row in listed['devices']['Phones']],
+                         [('00008160-001E79182260000A', 'iPhone Duo'), ('f5f78ef1', 'NoteAir5C'), ('GONE-1', None)])
+        self.assertEqual(listed['devices']['Plain'], [])
+        from build_manager.device_catalog import device_names, named_devices
+        self.assertEqual(named_devices('["f5f78ef1", "GONE-1"]', device_names(self.registry)),
+                         'NoteAir5C (f5f78ef1), GONE-1')
+        self.assertIsNone(named_devices('["GONE-1"]', device_names(self.registry)))
+        self.assertIsNone(named_devices('tester notes', device_names(self.registry)))
+        (catalog / 'tvos.ini').write_text('not a catalog', encoding='utf-8')
+        self.assertEqual(len(device_names(self.registry)), 2)  # an unreadable catalog adds none
+
     def test_preset_run_inputs_are_validated_ephemeral_and_shared_with_start(self):
         root, key = self.fixture_project()
         api = ManagerAPI(self.registry)

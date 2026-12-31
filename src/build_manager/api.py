@@ -74,9 +74,30 @@ class ManagerAPI:
         return self._project(project).make_journey(goal, platforms, destinations, **values)
 
     def presets(self, project=None):
-        """Return the registration's saved presets; projects do not declare presets."""
+        """Return the registration's saved presets; projects do not declare presets.
+
+        ``devices`` lists, for each preset, the devices it delivers to with their catalog names
+        (an ID missing from the catalog has name None).
+        """
+        from .device_catalog import device_names, recipient_platforms_by_field
+        from .run_fields import parse_multiselect_ids
         bridge = self._project(project)
-        return dict(project=bridge.key, saved=bridge.row.get('presets', {}))
+        saved = bridge.row.get('presets', {})
+        names = device_names(self.registry.directory)
+        recipients = recipient_platforms_by_field(bridge.descriptor)
+        devices = {}
+        for name, choices in saved.items():
+            rows = []
+            for field, value in (choices.get('run_overrides') or {}).items():
+                try:
+                    ids = parse_multiselect_ids(value)
+                except (TypeError, ValueError):
+                    continue
+                if field in recipients or any(key in names for key in ids):
+                    rows += [dict(field=field, platform=recipients.get(field), id=key, name=names.get(key))
+                             for key in ids]
+            devices[name] = rows
+        return dict(project=bridge.key, saved=saved, devices=devices)
 
     def save_preset(self, name, choices, *, project=None, replace=False):
         """Save validated choices as a private preset; replacing one needs ``replace=True``."""

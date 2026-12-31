@@ -7,6 +7,7 @@ Selecting recipients remains a checkout decision.
 """
 import configparser
 import json
+from pathlib import Path
 
 from .credentials import reject_secrets
 from .run_fields import parse_multiselect_ids
@@ -64,6 +65,31 @@ def read_device_catalog(path):
 
 def read_device_labels(path):
     return read_device_catalog(path)[0]
+
+
+def device_names(directory):
+    """{device ID: display name} from every platform's catalog; one that can't be read adds none."""
+    names = {}
+    for platform in PLATFORM_LABELS:
+        path = Path(directory) / 'configuration' / 'devices' / (platform + '.ini')
+        try:
+            names.update(read_device_labels(path) if path.is_file() else {})
+        except (OSError, ValueError):
+            pass
+    return names
+
+
+def named_devices(value, names):
+    """A device-list value (a JSON list of IDs, as presets save it) with each known device's name
+    before its ID, or None when the value isn't a list naming any device in ``names``."""
+    try:
+        ids = json.loads(value) if isinstance(value, str) else value
+    except ValueError:
+        return None
+    if (not isinstance(ids, list) or not ids or not all(isinstance(key, str) for key in ids)
+            or not any(key in names for key in ids)):
+        return None
+    return ', '.join(f'{names[key]} ({key})' if key in names else key for key in ids)
 
 
 def device_catalog_text(labels, opens):

@@ -67,6 +67,21 @@ class PlanSummaryTests(unittest.TestCase):
         self.assertIn('1.2.3', captured_choices(plan)[2][1])
         self.assertEqual(plan.data(), before)
 
+    def test_device_lists_show_each_devices_name_beside_its_id(self):
+        plan = integrated(self.root)
+        fields = [dict(id='devices.ios', label='iOS devices', destinations=['firebase', 'testflight']),
+                  dict(id='notes', label='Android notes', destinations=['firebase'])]
+        plan = replace(plan, source=dict(plan.source, run_overrides={
+            'devices.ios': '["00008160-001E79182260000A", "UNLISTED-1"]', 'notes': '["not", "devices"]'}))
+        names = {'00008160-001E79182260000A': 'iPhone Duo'}
+        _, later, shared = summary_rows(plan, fields, names)
+        self.assertEqual(shared, ['iOS devices: iPhone Duo (00008160-001E79182260000A), UNLISTED-1'])
+        self.assertIn('Android notes: ["not", "devices"]', later[0]['detail'])
+        self.assertEqual(summary_rows(plan, fields)[2],  # no catalog: unchanged
+                         ['iOS devices: ["00008160-001E79182260000A", "UNLISTED-1"]'])
+        from build_manager.review_presentation import prepare_review_data
+        self.assertEqual(prepare_review_data(plan, fields=fields, names=names).shared_notes, tuple(shared))
+
     def test_review_opens_summary_and_keyboard_inspection_keeps_footer_reachable(self):
         panel = ManagerPanel(OtherProject(self.root))
         self.addCleanup(panel.close)

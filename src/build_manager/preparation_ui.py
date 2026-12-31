@@ -63,9 +63,9 @@ class PreparePlan(QRunnable):
 
 
 class ReadRetainedRun(QRunnable):
-    def __init__(self, path, results, *, fields=(), capability=None):
+    def __init__(self, path, results, *, fields=(), capability=None, names=None):
         super().__init__()
-        self.path, self.results = path, results
+        self.path, self.results, self.names = path, results, names
         self.cancelled, self.done = Event(), Event()
         self.fields, self.capability, self.review = fields, capability, None
 
@@ -77,7 +77,8 @@ class ReadRetainedRun(QRunnable):
                 plan, report = load_run(self.path)
                 if not self.cancelled.is_set():
                     from .review_presentation import prepare_review_data
-                    self.review = prepare_review_data(plan, fields=self.fields, capability=self.capability)
+                    self.review = prepare_review_data(plan, fields=self.fields, capability=self.capability,
+                                                      names=self.names)
         except Exception as caught:
             error = failure_text(caught)
         finally:

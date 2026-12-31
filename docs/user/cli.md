@@ -30,6 +30,11 @@ registration ID, project ID, local name or checkout path. Omit `--project` for
 the current selection. Put `--registry /private/config` before the command to
 use a different registry, and use the same registry throughout a workflow.
 
+`presets` returns each preset's saved choices under `saved`, unchanged, and
+under `devices` the devices each preset delivers to: `field`, `platform`, `id`
+and `name`, the name from Manager settings › Devices (`null` for a device that
+isn't listed there).
+
 | Command | Use |
 | --- | --- |
 | `add PATH [--name NAME]` | Register a trusted checkout and authorize its adapter. |

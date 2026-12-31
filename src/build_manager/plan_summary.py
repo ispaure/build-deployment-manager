@@ -36,8 +36,19 @@ def captured_choices(plan):
     return [('Source', label + '\n' + str(identity)), ('Platforms and execution', hosts), ('Goal', goal)]
 
 
-def summary_rows(plan, fields=()):
-    """Keep external gates and their descendants out of the initial work summary."""
+def shown_value(value, names):
+    """A captured run value as Review shows it: device lists name each device beside its ID."""
+    if names:
+        from .device_catalog import named_devices
+        return named_devices(value, names) or str(value)
+    return str(value)
+
+
+def summary_rows(plan, fields=(), names=None):
+    """Keep external gates and their descendants out of the initial work summary.
+
+    ``names`` maps device IDs to their catalog names, so a device list shows who it is.
+    """
     phases = {phase.id: phase for phase in plan.phases}
     deferred = {phase.id for phase in plan.phases
                 if (phase.effect if phase.effect != 'inherit' else plan.effect) in EXTERNAL}
@@ -59,7 +70,7 @@ def summary_rows(plan, fields=()):
     shared = []
     for field in fields:
         if field['id'] in values and len(set(field.get('destinations', ())) & set(destinations)) != 1:
-            shared.append(field['label'] + ': ' + str(values[field['id']]))
+            shared.append(field['label'] + ': ' + shown_value(values[field['id']], names))
     platforms = getattr(plan, 'journey', {}).get('platforms', {})
     for phase in plan.phases:
         effect = phase.effect if phase.effect != 'inherit' else plan.effect
@@ -87,7 +98,8 @@ def summary_rows(plan, fields=()):
                                 selected = None
                             if isinstance(selected, list) and recipient[0] in selected:
                                 value = destination_label
-                        lines.append(field['label'] + ': ' + str(value))
+                        lines.append(field['label'] + ': ' + (
+                            value if value == destination_label and recipient else shown_value(value, names)))
             if phase.dependencies:
                 lines.append('Waits for: ' + ', '.join(phase_title(phases[key]) for key in phase.dependencies))
             later.append(dict(title=phase_title(phase), detail='\n'.join(lines), keys=(phase.id,)))

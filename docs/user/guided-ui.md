@@ -272,7 +272,8 @@ results**.
 ## Review plan
 
 Check the source, execution hosts, settings, artifacts, destinations and the
-authorization summary. **Build & Package** shows newly prepared outputs and
+authorization summary. A device list, such as a preset's iOS devices, shows each
+device's name from Manager settings › Devices before its ID. **Build & Package** shows newly prepared outputs and
 declared retained inputs. Selecting a card updates the persistent side pane.
 Use its step selector for details while the workflow overview stays open.
 

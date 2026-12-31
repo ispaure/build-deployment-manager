@@ -23,6 +23,16 @@ from .ui_components import style_button, ViewportStack, CurrentPageStack, Headin
 from .preparation_ui import PreparePlan, ReadRetainedRun
 
 
+
+def catalog_names(project):
+    """Device names from the Manager's device catalog, so Review names the devices a plan lists."""
+    registry = getattr(project, 'registry', None)
+    directory = getattr(registry, 'directory', None)
+    if directory is None:
+        return {}
+    from .device_catalog import device_names
+    return device_names(directory)
+
 class StatusLine(QLabel):
     """Footer status that takes no space when it has nothing new to say."""
 
@@ -821,7 +831,8 @@ class ManagerPanel(QWidget):
                 effects = {phase.effect if phase.effect != 'inherit' else plan.effect for phase in plan.phases}
                 if effects & {'deploy', 'upload', 'publish'} or 'test' not in effects:
                     raise ValueError('Validation needs a checks-only plan with test steps and no delivery actions. Choose Project operation for other work.')
-            return plan, prepare_review_data(plan, fields=fields, capability=capability, proposal=proposal)
+            return plan, prepare_review_data(plan, fields=fields, capability=capability, proposal=proposal,
+                                             names=catalog_names(self.project))
         # Invalidation for a new request is not a changed user selection and
         # must not perform another remembered-choice disk write.
         self.plan = None
@@ -1597,7 +1608,8 @@ class ManagerPanel(QWidget):
         from copy import deepcopy
         self.retained_job = ReadRetainedRun(path, self.retained_results,
             fields=deepcopy(getattr(self.project, 'run_fields', ())),
-            capability=deepcopy(getattr(self.project, 'journey_capability', None)))
+            capability=deepcopy(getattr(self.project, 'journey_capability', None)),
+            names=catalog_names(self.project))
         self.retained_timer.start()
         QThreadPool.globalInstance().start(self.retained_job)
 

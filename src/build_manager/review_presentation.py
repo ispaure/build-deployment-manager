@@ -38,8 +38,11 @@ class ReviewData:
     shared_notes: tuple
 
 
-def prepare_review_data(plan, *, fields=(), capability=None, proposal=None, redact=None):
-    """Return a redacted presentation snapshot for delivery to the GUI thread."""
+def prepare_review_data(plan, *, fields=(), capability=None, proposal=None, redact=None, names=None):
+    """Return a redacted presentation snapshot for delivery to the GUI thread.
+
+    ``names`` maps device IDs to catalog names (``device_catalog.device_names``).
+    """
     if redact is None:
         filter_line = Redactor(os.environ.get(name) for name in plan.secret_environment)
 
@@ -69,10 +72,10 @@ def prepare_review_data(plan, *, fields=(), capability=None, proposal=None, reda
             nodes.append(ProposedStep(**row))
         proposal = replace(proposal, phases=tuple(nodes), messages=tuple(redact(proposal.messages)),
                            blockers=tuple(replace(blocker, **redact(asdict(blocker))) for blocker in proposal.blockers))
-    return review_data(view, fields, capability, proposal, identity=plan.identity)
+    return review_data(view, fields, capability, proposal, identity=plan.identity, names=names)
 
 
-def review_data(plan, fields=(), capability=None, proposal=None, *, identity=''):
+def review_data(plan, fields=(), capability=None, proposal=None, *, identity='', names=None):
     """Build the same presentation for synchronous callers with an existing view plan."""
     phases = {phase.id: phase for phase in plan.phases}
     titles = {key: phase_title(phase) for key, phase in phases.items()}
@@ -109,7 +112,7 @@ def review_data(plan, fields=(), capability=None, proposal=None, *, identity='')
         captured_summary += '\n' + line
     if plan.adapter.get('moved_submodules'):
         captured_summary += '\n' + moved_submodules_warning(plan.adapter['moved_submodules'])
-    _, later, shared = summary_rows(plan, fields)
+    _, later, shared = summary_rows(plan, fields, names)
     notes = {key: tuple(line for line in row['detail'].splitlines()
              if not line.startswith(('Upload', 'Deliver', 'Publish', 'Launch', 'Destination:',
                                      'Requires platforms:', 'Waits for:')))
