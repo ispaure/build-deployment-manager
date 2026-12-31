@@ -25,6 +25,7 @@ or **Prepare and deliver** to select destinations and review their prerequisites
 | Finish installs a locked or absent device missed, or see what a waiting run holds | [Waits and pending installs](device-waits.md) |
 | Run a check, package or deliver Logistics | [Logistics workflows](logistics.md) |
 | Automate from a terminal | [CLI](cli.md) |
+| Deliver every project that changed since its last delivery | [CLI › fleet](cli.md#deliver-every-project-that-moved-on) |
 | Check which hosts can run a target | [Host capabilities](hosts.md) |
 | Configure Firebase, TestFlight, GitHub or signing | [Delivery setup](delivery-setup.md) |
 | Set up Google Play internal testing for Android testers | [Google Play setup](google-play-setup.md) |

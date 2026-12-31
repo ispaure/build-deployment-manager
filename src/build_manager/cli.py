@@ -420,6 +420,24 @@ def parser_for_cli():
     send.add_argument('--confirm', action='store_true', help='Authorize the install; without it, only list the builds')
     send.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
                       help='How long the install waits for someone to unlock or wake the device (0-3600)')
+    fleet = sub.add_parser('fleet', help='Deliver every registered project whose source moved on since its last '
+                           'delivery, each with its own saved preset, all at once')
+    fleet.add_argument('--project', action='append', default=[], metavar='PROJECT',
+                       help='Deliver this project (name or registration ID) whatever its last delivery; repeat for more. '
+                            'Default: every project whose HEAD moved on since its last delivery')
+    fleet.add_argument('--exclude', action='append', default=[], metavar='PROJECT',
+                       help='Leave this project out (name or registration ID); repeat for more')
+    fleet.add_argument('--preset', action='append', default=[], metavar='PROJECT=PRESET',
+                       help="Use this saved preset for a project; default: its last delivery's, or its only delivery preset")
+    fleet.add_argument('--dry-run', action='store_true', help='Only list what would run: project, preset, revision, '
+                       'devices and destinations')
+    fleet.add_argument('--jobs', type=int, default=0, metavar='N',
+                       help='Start at most N projects at once (default 0: all; the host queue bounds the work)')
+    fleet.add_argument('--confirm', action='store_true', help="Confirm each run's authorized external effects, as start --confirm")
+    fleet.add_argument('--authorize-deliveries', action='store_true',
+                       help='With --confirm, authorize selected deliveries at start, as start --authorize-deliveries')
+    fleet.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
+                       help='How long each install waits for someone to unlock or wake a device (0-3600)')
     pending = sub.add_parser('install-pending', help='Install the builds that runs could not install because the device '
                              'was locked, asleep or away; never opens the app')
     pending.add_argument('--device', help='Only this device ID (the --device of the install step); default every device')
@@ -729,6 +747,27 @@ def execute(args, api):
             outcome = install_devices(registry, devices, args.app, exclude=args.exclude, opens=opens,
                                       wait_minutes=args.wait_minutes, cancelled=cancelled)
             return dict(outcome['devices'][0], status=outcome['status']) if len(devices) == 1 else outcome
+    if command == 'fleet':
+        from .device_notice import MAX_WAIT
+        from . import fleet
+        if not 0 <= args.device_wait <= MAX_WAIT:
+            raise ArgumentError('--device-wait takes 0 to ' + str(MAX_WAIT) + ' seconds.')
+        if args.jobs < 0:
+            raise ArgumentError('--jobs takes 0 (all at once) or more.')
+        if args.authorize_deliveries and not args.confirm:
+            raise ArgumentError('Authorizing deliveries needs --confirm.')
+        try:
+            presets = assignments(args.preset)
+        except ValueError as error:
+            raise ArgumentError('--preset takes PROJECT=PRESET, once per project.') from error
+        rows = fleet.plan_fleet(api, projects=args.project, exclude=args.exclude, presets=presets)
+        if args.dry_run:
+            return dict(dry_run=True, projects=rows)
+        with cancellation() as cancelled:
+            results = fleet.run_fleet(rows, cancelled=cancelled, jobs=args.jobs, argv_for=lambda row: fleet.start_argv(
+                row, registry=args.registry, confirm=args.confirm, authorize_deliveries=args.authorize_deliveries,
+                device_wait=args.device_wait))
+        return dict(status=fleet.fleet_status(results), projects=rows, results=results)
     if command == 'install-pending':
         from .device_notice import MAX_WAIT, WAIT_ENVIRONMENT
         from . import pending_installs
@@ -872,7 +911,8 @@ def _main(argv, guard):
         result = execute(args, ManagerAPI(args.registry))
         status = result.get('status')
         code = ({'passed': 0, 'awaiting_review': 3, 'cancelled': 130}.get(status, 1)
-                if command in ('run', 'resume', 'start', 'install-latest', 'send-build', 'install-pending') and status
+                if command in ('run', 'resume', 'start', 'install-latest', 'send-build', 'install-pending', 'fleet')
+                and status
                 else 1 if command == 'check-project' and (
                     status == 'failed' or args.strict and status != 'passed') else 0)
         if command == 'tooling':

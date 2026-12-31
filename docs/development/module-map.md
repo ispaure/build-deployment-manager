@@ -160,6 +160,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `testflight` | TestFlight upload and tester group assignment. |
 | `firebase` | Firebase CLI transport. |
 | `firebase_tools` | Pinned Node and Firebase CLI in the tools cache. |
+| `fleet` | `build-manager fleet`: which registered projects moved on since their last delivery, and their `start` runs, all at once. |
 | `step_slots` | Slots a Manager tool holds only while it works: a device install or TestFlight upload takes its step's slots for real work and gives them back while it waits on a device or App Store Connect. |
 | `work_queue` | The host-wide waiting line for work-class slots: ranks waiting jobs by priority, age and each project's fair share, and records which project holds each slot. |
 | `idle_reaper` | Shuts down booted simulators that no lease or host client has used past their kind's idle timeout, and logs each shutdown with its reason. |

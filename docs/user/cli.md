@@ -177,6 +177,41 @@ Inspect each fresh plan with `show-plan`, execute it in a new run directory
 with the required confirmation and complete any per-step review. Both commands
 preserve the original evidence.
 
+## Deliver every project that moved on
+
+```bash
+build-manager fleet --dry-run --exclude Logistics
+build-manager fleet --exclude Logistics --confirm
+```
+
+`fleet` delivers every registered project whose checkout's HEAD has commits
+since its last delivery, or that has never delivered. A delivery counts once one
+of its delivery steps passed. `--project PROJECT` (repeatable) delivers those
+projects instead, whatever their last delivery. `--exclude PROJECT`
+(repeatable) leaves a project out. Both take a name or registration ID.
+
+Each project uses its own saved preset: the one its last delivery used, or its
+only delivery preset. Pass `--preset PROJECT=PRESET` to choose. A project with
+several delivery presets and no saved choice is skipped and named. So is one
+with a run still going, or whose checkout is missing.
+
+`--dry-run` only lists. Each entry under `projects` has `project`, `action`
+(`deliver` or `skip`), `reason`, `preset`, `revision` (the preset's source
+choice), `head`, `dirty`, `destinations`, `devices` (with names, as in
+`presets`) and `last_delivery`. Looking runs git without taking its index lock.
+
+Without `--dry-run`, each project runs `build-manager start --project PROJECT
+--preset PRESET` as its own process, with your `--confirm`,
+`--authorize-deliveries` and `--device-wait`, exactly as if you'd typed it. They
+all start at once, and the [host queue](#see-whats-queued) decides what
+compiles, tests and installs when. Add `--jobs N` to start at most N at a time.
+Each run is saved in its project's results, where you check it and push as
+usual. `fleet` never commits or pushes. Each child's messages appear on stderr,
+labelled with its project. `results` lists each run's `status`, `run`,
+`plan_identity` and any `outcome` or `error`. The command exits 0 when all
+passed, 3 when the rest only wait for approval, 130 when cancelled and 1
+otherwise. Ctrl-C reaches every run, and each cancels as it would on its own.
+
 ## Open a retained build
 
 `launch RUN --list` lists the builds a saved run can open, with an index, the
