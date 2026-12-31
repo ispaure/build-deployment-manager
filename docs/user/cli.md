@@ -217,7 +217,9 @@ compiles, tests and installs when. Add `--jobs N` to start at most N at a time.
 Each run is saved in its project's results, where you check it and push as
 usual. `fleet` never commits or pushes. Each child's messages appear on stderr,
 labelled with its project. `results` lists each run's `status`, `run`,
-`plan_identity` and any `outcome` or `error`. The command exits 0 when all
+`plan_identity` and any `outcome`, `display_status`, `display_note` or `error`.
+`display_status` is `passed_partial` when every run that didn't pass had a build
+that passed and missed only deliveries; `status` and the exit code don't change. The command exits 0 when all
 passed, 3 when the rest only wait for approval, 130 when cancelled and 1
 otherwise. Ctrl-C reaches every run, and each cancels as it would on its own.
 
@@ -531,7 +533,10 @@ once with nothing installed, and the result lists each such device in
 When the build passed, the result also has `pending_installs`, one entry per
 device that was locked or away (an install its connection step found
 unreachable is one too), and `outcome: install_pending` when they're all the
-run missed. `status` stays `failed`. See
+run missed. `status` stays `failed`. The summary also says `build_passed`, and
+`display_status: passed_partial` with a `display_note` such as `Not installed on
+YAGI-IPAD (unreachable); install pending` when the run fell short only at its
+deliveries (the window shows **Passed\***). See
 [waits and pending installs](device-waits.md).
 
 `reason` is `not_unlocked_recently`, `not_unlocked_since_boot` or

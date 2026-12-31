@@ -925,8 +925,8 @@ class RunView(QWidget):
         journey = getattr(self.plan, 'journey', {})
         states = dict(outcomes(self.plan, (dict(id=key, status=state)
             for key, (state, _) in displayed.items()))) if journey else {}
-        labels = {'passed': 'Delivered', 'awaiting_review': 'Needs approval', 'unknown': 'Unknown outcome',
-                  'skipped': 'Not delivered', 'queued': 'Not started', 'blocked': 'Blocked'}
+        labels = {'passed': 'Delivered', 'partial': 'Partly delivered', 'awaiting_review': 'Needs approval',
+                  'unknown': 'Unknown outcome', 'skipped': 'Not delivered', 'queued': 'Not started', 'blocked': 'Blocked'}
         for destination in journey.get('destinations', {}).values():
             state = states[destination['identity']]
             row = QTreeWidgetItem([destination['identity'], labels.get(state, state.replace('_', ' ').capitalize()), ''])

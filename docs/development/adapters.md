@@ -317,9 +317,18 @@ source root. Plan, journey, verification and retained-delivery requests also
 carry `manager_python`, the Manager's interpreter, or `null` when it is frozen.
 A retained-delivery request also carries `saved_run` when the run's records can
 be read: `status`, `outcome`, `build_passed`, `failed_steps` and `plan_identity`.
-`build_passed` is true when every required build, test, inspect and maintain step
-passed, so an adapter can accept a run that missed only a device install or an
-upload (`outcome: install_pending`) instead of requiring `status: passed`.
+`build_passed` is true when every required step that is not a delivery passed
+(`delivery_steps.build_passed`), so an adapter can accept a run that missed only
+a device install, its device's ready check or an upload instead of requiring
+`status: passed`. A delivery step has effect `deploy`, `upload` or `publish`, has
+kind `connection` (a device ready or unlock check), or is listed in the journey's
+`destinations.*.steps` or `destinations.*.recipients.*.steps`. Everything else is
+part of the build, whatever Review section shows it: a failed delivery-tool set-up
+such as `firebase-cli` (effect `build`) or a failed `dispatch` of hosted checks
+still makes `build_passed` false, and so does a failed code check (effect
+`inspect`). `outcome` is the report's, or, for a run saved before reports recorded
+pending installs, the one its plan gives (`install_pending` when those installs
+are all the run missed).
 Adapters may use the profile path for local persistence and the checkout for
 dedicated-machine discovery. Adapters own legacy-profile migration
 and must preserve explicit overrides. Requests also include `tools_directory`, a

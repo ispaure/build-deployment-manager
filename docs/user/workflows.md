@@ -31,6 +31,7 @@ step to the prerequisite that failed.
 | --- | --- |
 | **Awaiting review** | Choose **Review and continue delivery…** or **Review and start GitHub checks…**, as offered. Verify the exact package, source and recipient, then approve only the intended pending actions. Declining leaves the run available. |
 | **Waiting to reconnect** | Reconnect the selected device or cancel. Where declared, the pre-install check retries availability and releases its worker between attempts. Other eligible branches can continue. |
+| **Passed\*** or **Completed\*** | The build and its checks passed, but a delivery didn't finish. See [build passed, delivery incomplete](#build-passed-delivery-incomplete). |
 | **Failed check** | Use **View failing test** or the **Logs** evidence view. Use **Retry unfinished steps…** if the retained source and settings still apply. Prepare a new plan if the fix changes the source or choices. |
 | **Cancelled or interrupted** | Inspect the saved steps and receipts after cleanup. Some work may have completed, and an interrupted external action may be uncertain. |
 | **Unknown outcome** | Check the provider or device for a receipt or actual result. Use **Continue independent steps…** if other work is eligible. The uncertain action and its consumers stay frozen until reconciled. |
@@ -45,6 +46,26 @@ An iPhone or iPad that loses its Wi-Fi connection during an install is waited
 for within the same step. The Manager checks whether the app arrived and copies
 it again only if it did not, so a brief drop needs no retry. A device that stays
 away, or an install that fails for another reason, still ends the step.
+
+### Build passed, delivery incomplete
+
+A run whose build and checks all passed, but that didn't reach every device or
+service, reads **Passed\*** in its run summary and **Completed\*** in Home and
+Run history. A short note says what was missed, such as `Not installed on
+YAGI-IPAD (unreachable); install pending`. The destination reads **Partly
+delivered** when some of its devices got the build. Home and Run history count
+such a run as a success (**Last success**, the 30-day count and the
+**Successful** filter), and Run history also lists it under **Needs attention**
+until the delivery is finished. Install a pending build with
+`build-manager install-pending --confirm`, or use **Retry unfinished steps…**
+once the device or service is back.
+
+Only deliveries count here: installs, uploads, publishing, and each device's
+ready check before its install. A failed build, test or code check, or a failed
+set-up of a delivery tool such as the Firebase CLI, still reads **Failed**. So
+does a delivery whose outcome is unknown. The saved `status` stays `failed`, so
+scripts and exit codes don't change; `build-manager status` adds
+`build_passed`, `display_status: passed_partial` and `display_note`.
 
 ### Locked or sleeping iPhones and iPads
 
@@ -82,8 +103,9 @@ says which problem it was and that nothing was installed. It doesn't end as an
 unknown outcome, so there is nothing to reconcile. Unlock or wake the device,
 then use **Retry device install…** or **Retry unfinished steps…**, or run
 `build-manager install-pending --confirm`. When those installs are all the run
-missed, its result says `outcome: install_pending` and Home shows **Install
-pending**: see [waits and pending installs](device-waits.md). An install
+missed, its result says `outcome: install_pending` and Home shows
+**Completed\* · install pending**: see [waits and pending installs](device-waits.md)
+and [build passed, delivery incomplete](#build-passed-delivery-incomplete). An install
 whose outcome was already unclear, such as a dropped copy that the device
 could not confirm, still ends as **Unknown outcome**.
 

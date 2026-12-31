@@ -8,6 +8,8 @@ Headless: it reads a history row (history.progress) and a queue snapshot
 """
 from datetime import datetime, timezone
 
+from .delivery_steps import PARTIAL
+
 
 def minutes(seconds):
     """'<1 min', '6 min' or '1 h 5 min'."""
@@ -54,6 +56,13 @@ def describe(row, queue=None, now=None):
     """
     now = now or datetime.now(timezone.utc)
     status = row.get('status')
+    if status == 'failed' and row.get('display_status') == PARTIAL:
+        # The build and its checks passed; only deliveries fell short (delivery_steps.display).
+        devices = row.get('pending_installs') or []
+        note = str(row.get('display_note') or 'A delivery did not complete')
+        return (compact('Completed* · ' + ('install pending · ' + ', '.join(devices) if devices else note)),
+                'The build passed. ' + note.rstrip('.') + '.' + (
+                    ' Run build-manager install-pending --confirm once it is unlocked.' if devices else ''))
     if status == 'failed' and row.get('outcome') == 'install_pending' and row.get('pending_installs'):
         # The build passed; only devices that were locked or away fell short.
         devices = row['pending_installs']

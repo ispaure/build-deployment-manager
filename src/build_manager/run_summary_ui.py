@@ -11,6 +11,8 @@ from .ui_components import ActionStrip, style_button, HeadingLabel, WrappingLayo
 # Outcome badge: (label, colour). The colour tints the badge; text stays readable.
 BADGES = {
     '': ('Running', '#245db5'), 'stopping': ('Stopping', '#727272'), 'passed': ('Passed', '#2e7d32'),
+    # The build and its checks passed, a delivery did not (delivery_steps.display); status stays failed.
+    'passed_partial': ('Passed*', '#2e7d32'),
     'failed': ('Failed', '#c62828'), 'error': ('Failed', '#c62828'), 'timeout': ('Timed out', '#c62828'),
     'crashed': ('Crashed', '#c62828'), 'interrupted': ('Interrupted', '#c62828'),
     'cancelled': ('Cancelled', '#727272'), 'awaiting_review': ('Needs approval', '#b37c12'),
@@ -86,7 +88,13 @@ class RunSummaryView(QWidget):
         for state, _ in display_states(plan, facts).values() if plan else ():
             visible_counts[state] = visible_counts.get(state, 0) + 1
         text = ' · '.join(f'{value} {key.replace("_", " ")}' for key, value in visible_counts.items()) or 'No steps'
-        label, color = BADGES.get('stopping' if cancelling else outcome, (outcome.replace('_', ' ').capitalize(), '#727272'))
+        shown, note = outcome, ''
+        if outcome == 'failed' and plan and not cancelling:
+            from .delivery_steps import display
+            facts_shown = display(plan, list(facts.values()), outcome)
+            shown, note = facts_shown['display_status'], facts_shown['display_note']
+        label, color = BADGES.get('stopping' if cancelling else shown, (shown.replace('_', ' ').capitalize(), '#727272'))
+        self.badge.setToolTip(note)
         self.badge.setText(label)
         if self.badge.styleSheet() != badge_style(color):
             self.badge.setStyleSheet(badge_style(color))
@@ -133,6 +141,12 @@ class RunSummaryView(QWidget):
                     (phases[key].effect if phases[key].effect != 'inherit' else plan.effect)) == 'dispatch'
                     for key, fact in facts.items() if key in phases)
                 else 'Eligible actions need approval. Use the review action below to inspect prepared files, exact source and destinations. Independent blocked branches remain separate.')
+        elif shown == 'passed_partial':
+            from .delivery_steps import PENDING_NOTE
+            action = ('The build and its tests passed, but not every delivery completed. ' + note + '. '
+                      'Use Retry unfinished steps… once the device or service is back'
+                      + ('; build-manager install-pending --confirm installs a pending build as its own run.'
+                         if PENDING_NOTE in note else '.'))
         elif outcome in {'failed', 'error', 'cancelled', 'interrupted'}:
             action = 'This run did not finish successfully. Use View problems, or open a workflow card and select a step to inspect the reason.'
         elif outcome == 'passed':
@@ -151,7 +165,8 @@ class RunSummaryView(QWidget):
         self.workflow_action.setText(action)
         if plan and getattr(plan, 'journey', {}):
             from .journeys import outcomes
-            self.destinations.setText('\n'.join(label + ': ' + state.replace('_', ' ')
+            self.destinations.setText('\n'.join(
+                label + ': ' + ('partly delivered' if state == 'partial' else state.replace('_', ' '))
                 for label, state in outcomes(plan, facts.values())))
         else:
             self.destinations.clear()

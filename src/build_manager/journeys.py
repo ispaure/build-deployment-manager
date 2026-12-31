@@ -233,19 +233,25 @@ def validate_plan(plan, intent=None):
 
 
 def outcomes(plan, rows):
-    """Summaries preserve partial success without translating unknown into failure."""
+    """Summaries preserve partial success without translating unknown into failure.
+
+    A destination some of whose steps passed while the rest never ran (skipped or blocked, such
+    as an install whose device was away) is ``partial``, not skipped.
+    """
     states = {row['id']: row['status'] for row in rows}
-    def group(steps):
+    def group(steps, partial=False):
         values = [states.get(step, 'queued') for step in steps]
         if all(value == 'passed' for value in values):
             return 'passed'
+        if partial and 'passed' in values and set(values) <= {'passed', 'skipped', 'blocked'}:
+            return 'partial'
         for value in ('unknown', 'failed', 'error', 'timeout', 'interrupted', 'running',
                       'awaiting_review', 'cancelled', 'skipped', 'blocked', 'waiting_resource', 'queued'):
             if value in values:
                 return value
         return 'pending'
     return [(target, group(steps)) for target, steps in plan.journey.get('platforms', {}).items()] + [
-        (row['identity'], group(row['steps'])) for row in plan.journey.get('destinations', {}).values()]
+        (row['identity'], group(row['steps'], partial=True)) for row in plan.journey.get('destinations', {}).values()]
 
 
 # Compatibility names for adapter callers.

@@ -818,7 +818,8 @@ def execute(args, api):
             results = fleet.run_fleet(rows, cancelled=cancelled, jobs=args.jobs, argv_for=lambda row: fleet.start_argv(
                 row, registry=args.registry, confirm=args.confirm, authorize_deliveries=args.authorize_deliveries,
                 device_wait=args.device_wait))
-        return dict(status=fleet.fleet_status(results), projects=rows, results=results)
+        return dict(status=fleet.fleet_status(results), display_status=fleet.fleet_display(results),
+                    projects=rows, results=results)
     if command == 'install-pending':
         from .device_notice import MAX_WAIT, WAIT_ENVIRONMENT
         from . import pending_installs

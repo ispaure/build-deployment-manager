@@ -144,6 +144,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `running_devices` | Running simulators and emulators, the project using each, and their screens. |
 | `device_inventory` | Devices tab data: catalog devices, verified installs from saved runs, captured-source comparisons and read-only reachability. |
 | `device_retry` | Reviewed device reinstallation. |
+| `delivery_steps` | Which steps deliver (deploy, upload, publish, connection, journey destination steps), whether a run's build passed, and the display-only `passed_partial` (Passed\*) state with its note. |
 | `pending_installs` | Device installs a run could not do because the device was locked or away: the `pending_installs` and `outcome` a run records, and `build-manager install-pending`, which finishes them now or as devices come back. |
 | `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system, plus the checkout's own launch script for this system; never on test infrastructure. |
 | `apple_devices` | CoreDevice commands. |

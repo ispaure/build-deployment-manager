@@ -240,7 +240,8 @@ def launch(row, argv, cancelled, *, errors=None):
 def run_fleet(rows, *, argv_for, cancelled=None, jobs=0, start=launch):
     """Start every ``deliver`` row's run at once (or ``jobs`` at a time) and collect their outcomes.
 
-    Results: [{project, project_key, preset, status, outcome, run, plan_identity, exit_code, error}].
+    Results: [{project, project_key, preset, status, outcome, display_status, display_note, run,
+    plan_identity, exit_code, error}], display_status and display_note as the run's summary gives them.
     Cancelling stops the runs not yet started; each started run is cancelled by its own process
     (SIGINT reaches it like a Ctrl-C), which still cleans up and saves its result.
     """
@@ -265,8 +266,9 @@ def run_fleet(rows, *, argv_for, cancelled=None, jobs=0, start=launch):
                     outcome = dict(facts, status=record.get('status') or ('failed' if code else 'unknown'),
                                    exit_code=code, run=record.get('output') or record.get('run') or '',
                                    plan_identity=record.get('plan_identity') or record.get('identity') or '')
-                    if record.get('outcome'):
-                        outcome['outcome'] = record['outcome']
+                    for key in ('outcome', 'display_status', 'display_note'):
+                        if record.get(key):
+                            outcome[key] = record[key]
                     if error:
                         outcome['error'] = str(error.get('message') or error)[:500]
         with lock:
@@ -287,3 +289,16 @@ def fleet_status(results):
     if 'cancelled' in statuses and statuses <= {'passed', 'awaiting_review', 'cancelled'}:
         return 'cancelled'
     return 'failed'
+
+
+def fleet_display(results):
+    """fleet_status as a person reads it: passed_partial ("Passed*") when every run that did not
+    pass had a build that passed and missed only deliveries (delivery_steps.display).
+
+    fleet_status, and so the exit code, stays failed for those runs.
+    """
+    status = fleet_status(results)
+    shown = {row.get('display_status') or row['status'] for row in results}
+    if status == 'failed' and 'passed_partial' in shown and shown <= {'passed', 'passed_partial'}:
+        return 'passed_partial'
+    return status

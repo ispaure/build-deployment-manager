@@ -118,13 +118,13 @@ def _package_build_times(plan, passed):
 def _settled_builds(plan, result):
     """Whether every step short of delivery passed: a failed check disqualifies the run's builds.
 
-    A locked phone or an upload that failed says nothing about the build itself.
+    A locked phone or an upload that failed says nothing about the build itself. Which steps
+    deliver is delivery_steps.delivery_steps.
     """
-    effects = {phase.get('id'): (phase.get('effect') if phase.get('effect', 'inherit') != 'inherit'
-                                 else plan.get('effect'), phase.get('kind')) for phase in plan.get('phases', [])}
+    from .delivery_steps import delivery_steps
+    delivering = delivery_steps(plan)
     for row in result.get('phases', []):
-        effect, kind = effects.get(row.get('id'), ('', ''))
-        if effect in ('deploy', 'upload', 'publish', 'dispatch') or kind == 'connection':
+        if row.get('id') in delivering:
             continue
         if row.get('status') in ('failed', 'timeout', 'error', 'cancelled', 'unknown', 'running'):
             return False

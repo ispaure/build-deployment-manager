@@ -10,13 +10,15 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderVi
                                QListWidgetItem, QMenu, QPushButton, QSplitter, QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
+from .delivery_steps import shown, succeeded
 from .history_ui import RunHistoryView
 from .run_activity import compact, describe, waiting_for_device, waiting_only
 from .source_freshness import FRESHNESS_ORDER, freshness_text, freshness_tooltip
 from .ui_components import HeadingLabel, style_button
 
-OUTCOMES = {'passed': 'Completed', 'awaiting_review': 'Needs approval', 'unknown': 'Unknown outcome',
-            'failed': 'Failed', 'cancelled': 'Cancelled', 'running': 'Running', 'queued': 'Queued',
+# passed_partial: the build and its checks passed, a delivery did not (delivery_steps.display).
+OUTCOMES = {'passed': 'Completed', 'passed_partial': 'Completed*', 'awaiting_review': 'Needs approval',
+            'unknown': 'Unknown outcome', 'failed': 'Failed', 'cancelled': 'Cancelled', 'running': 'Running', 'queued': 'Queued',
             'unreadable': 'Unreadable record'}
 
 
@@ -36,11 +38,11 @@ def ago(started, now=None):
 
 
 # Status colours: running blue, success green, needs attention amber, failure red, none grey.
-DOT_COLOURS = {'running': '#2f7fd8', 'passed': '#2e9d55', 'awaiting_review': '#d49a1a', 'cancelled': '#d49a1a',
-               'failed': '#d0453b', 'unknown': '#d0453b', 'unreadable': '#d0453b', None: '#9a9a9a'}
+DOT_COLOURS = {'running': '#2f7fd8', 'passed': '#2e9d55', 'passed_partial': '#2e9d55', 'awaiting_review': '#d49a1a',
+               'cancelled': '#d49a1a', 'failed': '#d0453b', 'unknown': '#d0453b', 'unreadable': '#d0453b', None: '#9a9a9a'}
 # Chip tones from ui_components.status_colors, which has a light and a dark set.
-CHIP_TONES = {'passed': 'passed', 'running': 'running', 'queued': 'running', 'awaiting_review': 'awaiting_review',
-              'cancelled': 'awaiting_review', 'failed': 'failed', 'unknown': 'failed', 'unreadable': 'failed'}
+CHIP_TONES = {'passed': 'passed', 'passed_partial': 'passed', 'running': 'running', 'queued': 'running',
+              'awaiting_review': 'awaiting_review', 'cancelled': 'awaiting_review', 'failed': 'failed', 'unknown': 'failed', 'unreadable': 'failed'}
 
 
 def dot(colour, size=12):
@@ -56,7 +58,9 @@ def dot(colour, size=12):
 
 
 def success_rate(rows, days=30, now=None):
-    """(runs, completed) over the last `days` days, counting only records with a readable time."""
+    """(runs, completed) over the last `days` days, counting only records with a readable time.
+
+    A run that passed short of its deliveries (Completed*) counts as completed."""
     now = now or datetime.now(timezone.utc)
     recent = []
     for row in rows or ():
@@ -68,7 +72,7 @@ def success_rate(rows, days=30, now=None):
             moment = moment.replace(tzinfo=timezone.utc)
         if (now - moment).days < days:
             recent.append(row)
-    return len(recent), sum(row['status'] == 'passed' for row in recent)
+    return len(recent), sum(succeeded(row) for row in recent)
 
 
 def moment_of(row):
@@ -90,8 +94,8 @@ def newest_first(rows):
 
 
 def last_success(rows):
-    """The newest saved run that completed, or None."""
-    return next((row for row in rows or () if row.get('status') == 'passed'), None)
+    """The newest saved run that completed, or None; Completed* counts."""
+    return next((row for row in rows or () if succeeded(row)), None)
 
 
 def last_success_text(rows, now=None):
@@ -143,7 +147,7 @@ def last_run_state(rows, busy=False, unavailable=False):
         return 'running'
     if unavailable:
         return 'unreadable'
-    return headline(rows)['status'] if rows else None
+    return shown(headline(rows)) if rows else None
 
 
 def last_run_text(state, rows):
@@ -162,7 +166,7 @@ def last_run_text(state, rows):
 NAME_COLUMN, SUCCESS_COLUMN, CHANGES_COLUMN, RESULT_COLUMN = range(4)
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 RESULT_ORDER = {'running': 0, 'queued': 0, 'failed': 1, 'unknown': 1, 'unreadable': 1, 'awaiting_review': 2,
-                'cancelled': 3, 'passed': 4, None: 5}
+                'cancelled': 3, 'passed_partial': 4, 'passed': 5, None: 6}
 
 
 class ProjectItem(QTreeWidgetItem):
@@ -773,7 +777,7 @@ class HomeView(QWidget):
                 text = 'Preparing · ' + (top.get('operation') or 'run')
             elif rows and top.get('status') in {'running', 'queued'} and top.get('live') is False:
                 text, detail = 'Interrupted', 'The process that ran it is gone. Open the run to settle it.'
-            elif activity and (state == top.get('status') or state == 'running'
+            elif activity and (state == shown(top) or state == 'running'
                                and top.get('status') in {'running', 'queued'}):
                 text = compact(activity)
             else:
@@ -869,8 +873,9 @@ class HomeView(QWidget):
             return
         from .workflow_presentation import format_elapsed_time
         row = rows[0]
-        state = row['status']
+        state = shown(row)
         self.chip.setText(OUTCOMES.get(state, state))
+        self.chip.setToolTip(row.get('display_note') or '')
         self.chip.setProperty('outcome', state)
         self.style_chip()
         self.latest_title.setText('Latest run · ' + (row.get('operation') or 'Run'))

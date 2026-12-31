@@ -269,8 +269,9 @@ def kept_row(registry, entry, app, *, keys=None, runs=None, limit=20):
     """An app row for the newest package a passed run kept for this device, or None.
 
     For an app the device has no recorded build of: the same package ``send-build`` would
-    send. Only runs that passed (or only missed device installs) count, newest first, at most
-    ``limit`` per project; a package not signed for this device is passed over.
+    send. Only runs that passed, or whose build passed and that missed only deliveries
+    (history.progress ``build_passed``), count, newest first, at most ``limit`` per project; a
+    package not signed for this device is passed over.
     """
     from .device_inventory import install_history
     platform, device = entry['platform'], entry['id']
@@ -285,7 +286,8 @@ def kept_row(registry, entry, app, *, keys=None, runs=None, limit=20):
         except Exception:  # a broken registration only hides its own runs
             continue
         for row in history[:limit]:
-            if row.get('retired') or not (row.get('status') == 'passed' or row.get('outcome') == 'install_pending'):
+            if row.get('retired') or not (row.get('status') == 'passed' or row.get('build_passed')
+                                          or row.get('outcome') == 'install_pending'):
                 continue
             for package in device_packages(row['path']):
                 if package['app'] != app or package['platform'] != platform or signing_issue(package, device):

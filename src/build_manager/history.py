@@ -100,9 +100,21 @@ def saved_row(path):
         return None
 
 
+def _saved_plan(directory):
+    try:
+        plan = json.loads((Path(directory) / 'plan.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return None
+    return plan if isinstance(plan, dict) else None
+
+
 def progress(report, directory):
     """What Home shows of a run beyond its status: the project, the steps running now with
-    their labels and start times, and for a failed run the step and a short reason."""
+    their labels and start times, and for a failed run the step and a short reason.
+
+    A failed run also gets ``build_passed``, ``display_status`` and ``display_note``
+    (delivery_steps.display) from its plan, and its pending installs and outcome, read from
+    the plan when the report predates them."""
     facts = dict(project=str(report.get('project', '')))
     phases = [row for row in report.get('phases', []) if isinstance(row, dict)]
     if report['status'] in {'running', 'queued'}:
@@ -125,13 +137,31 @@ def progress(report, directory):
         tail = [line.strip() for line in str(failed.get('summary') or '').splitlines() if line.strip()]
         facts.update(failed_step=str(failed.get('id', '')),
                      error=(lines[0] if lines else tail[-1] if tail else '')[:300])
-        pending = report.get('pending_installs')
-        if isinstance(pending, list) and pending:
+        plan = _saved_plan(directory)
+        pending, outcome = report.get('pending_installs'), str(report.get('outcome') or '')
+        if not isinstance(pending, list):
+            pending = None
+            if plan is not None:  # saved before reports recorded them (pending_installs.record)
+                from .pending_installs import outcome as pending_outcome, run_pending
+                try:
+                    pending = run_pending(plan, phases)
+                    outcome = pending_outcome(plan, phases, 'failed', pending)
+                except (TypeError, KeyError, AttributeError, ValueError):
+                    pending = None
+        if pending:
             # The build passed, but these devices were locked or away (pending_installs).
             facts['pending_installs'] = [str(entry.get('label') or entry.get('device') or '')[:100]
                                          for entry in pending if isinstance(entry, dict)][:20]
-            if report.get('outcome'):
-                facts['outcome'] = str(report['outcome'])
+            if outcome:
+                facts['outcome'] = outcome
+        if plan is not None:
+            from .delivery_steps import display
+            try:
+                shown = display(plan, phases, 'failed', pending)
+            except (TypeError, KeyError, AttributeError, ValueError):
+                shown = {}
+            if shown:
+                facts.update(shown, display_note=shown['display_note'][:300])
     return facts
 
 

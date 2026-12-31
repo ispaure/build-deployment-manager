@@ -139,6 +139,22 @@ timed out. `device_retry.candidates` offers those skipped installs too.
 `build-manager install-pending` finishes them through `device_retry.prepare`
 with `--open` removed. Tests: `test_step_slots.py`, `test_pending_installs.py`.
 
+**Passed\*.** `delivery_steps` holds the one definition of a delivery step
+(effect `deploy`, `upload` or `publish`, kind `connection`, or a step a journey
+destination or recipient lists) that `device_inventory._settled_builds`,
+`retained_delivery.saved_run` and the views share. `build_passed(plan, rows)` is
+true when every required step that is not a delivery passed and there is one.
+`display(plan, rows, status)` gives `display_status: passed_partial` with a
+short `display_note` (such as `Not installed on YAGI-IPAD (unreachable); install
+pending`) only when `status` is `failed`, the build passed and every required
+step short of passed is a delivery that did not leave an unknown or open
+outcome. It is display only: `status` and exit codes don't change, and unknown,
+cancelled and awaiting_review runs never get it. `history.progress` adds
+`build_passed`, `display_status` and `display_note` (and, for older reports, the
+pending installs and outcome read from plan.json) to a failed run's row; the
+`status` summary and `fleet` results carry the same fields. Tests:
+`test_delivery_steps.py`.
+
 Plan-level resources still last the whole run. A project whose plan-level
 lock guards only its builds should put that lock on its build steps, as
 command journeys do with `native-build:<project>`, so its next run's build

@@ -95,8 +95,11 @@ class RunOutcomeTests(Fixture):
                          ['build-manager', 'install-pending', '--device', IPAD, '--confirm'])
         self.assertIn('--watch', summary['pending_installs'][1]['next_actions'][1]['argv'])
         text, detail = describe(dict(status='failed', **progress(report, output)))
-        self.assertEqual(text, 'Install pending · YAGI-IPAD, iPhone 15 Pro Max')
-        self.assertIn('The build passed', detail)
+        # Completed*: the build passed, two devices still need their install (delivery_steps.display).
+        self.assertEqual(text, 'Completed* · install pending · YAGI-IPAD, iPhone 15 Pro…')
+        self.assertIn('The build passed. Not installed on YAGI-IPAD (unreachable), iPhone 15 Pro Max (unreachable); '
+                      'install pending.', detail)
+        self.assertEqual((summary['build_passed'], summary['display_status']), (True, 'passed_partial'))
 
     def test_a_failed_check_is_still_a_plain_failure(self):
         _, output, report = self.run_plan(check='raise SystemExit(1)')

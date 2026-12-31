@@ -24,7 +24,9 @@ reason, such as `Failed · The signed app does not check out…`. Hover over it 
 every step, each wait's reason and the whole failure message. Runs started from
 the command line or another Manager window show the same, from the run's own
 record and the host's line, every 10 seconds while a run works. The dot beside the
-last run is blue while running, green after a completed run, amber when a run
+last run is blue while running, green after a completed run (**Completed\*** too:
+the build passed but a delivery didn't finish; see
+[build passed, delivery incomplete](workflows.md#build-passed-delivery-incomplete)), amber when a run
 needs approval or was cancelled, red after a failure and grey before the first
 run. The list sorts by **Last success**, newest first; click a heading to sort
 by another column. Hover over a time or outcome for the date and operation.
@@ -286,7 +288,8 @@ button authorizes in [execution and review](workflows.md#execution-and-review).
 ## Progress and results
 
 The header leads with the outcome: a coloured badge (**Running**, **Passed**,
-**Failed**, **Needs approval**, **Check outcome**, **Cancelled**) beside the step
+**Passed\*** when the build passed but a delivery didn't finish, **Failed**,
+**Needs approval**, **Check outcome**, **Cancelled**) beside the step
 counts and active time. A saved run also shows its name and local start time.
 When a run ends with a failure, its first failed step opens in the side pane.
 **Run details** expands the source, execution hosts and destinations that ran.

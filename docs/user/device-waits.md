@@ -45,9 +45,10 @@ nothing is installed on it. The run finishes its other work, then ends with:
   `reason` (`unreachable`, `not_unlocked_recently` or
   `not_unlocked_since_boot`), `action` and the `next_actions` that finish it.
 
-Home shows such a run as **Install pending ·** followed by the devices, not
-as a failure. A run whose checks failed, or whose install failed for another
-reason, is still a plain failure.
+Home shows such a run as **Completed\* · install pending ·** followed by the
+devices, not as a failure, and its run summary's badge reads **Passed\***. A
+run whose checks failed, or whose install failed with an unknown outcome, is
+still a plain failure. See [build passed, delivery incomplete](workflows.md#build-passed-delivery-incomplete).
 
 To keep runs short, start deliveries with `--device-wait 0` (the command line's
 default). A locked phone then ends its step at once, and you install later.

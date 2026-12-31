@@ -7,6 +7,7 @@ from pathlib import PurePath
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit,
     QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QHeaderView)
+from .delivery_steps import PARTIAL, shown
 from .workflow_presentation import format_elapsed_time
 from .ui_components import search_shortcut
 
@@ -73,17 +74,18 @@ class RunHistoryView(QWidget):
         sorting = self.tree.isSortingEnabled()
         self.tree.setSortingEnabled(False)
         self.tree.clear()
-        labels = {'passed': 'Completed', 'awaiting_review': 'Needs approval', 'unknown': 'Unknown outcome',
-            'failed': 'Failed', 'cancelled': 'Cancelled', 'running': 'Recorded running', 'queued': 'Not started'}
-        actions = {'passed': 'View results', 'awaiting_review': 'Review delivery', 'unknown': 'Check provider',
-            'failed': 'Inspect failure', 'cancelled': 'Inspect interruption'}
+        # Completed*: the build and its checks passed, a delivery did not (delivery_steps.display).
+        labels = {'passed': 'Completed', PARTIAL: 'Completed*', 'awaiting_review': 'Needs approval',
+            'unknown': 'Unknown outcome', 'failed': 'Failed', 'cancelled': 'Cancelled', 'running': 'Recorded running', 'queued': 'Not started'}
+        actions = {'passed': 'View results', PARTIAL: 'Finish delivery', 'awaiting_review': 'Review delivery',
+            'unknown': 'Check provider', 'failed': 'Inspect failure', 'cancelled': 'Inspect interruption'}
         for row in rows:
             started = row.get('started_at', '')
             try:
                 started = datetime.fromisoformat(started).astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
             except ValueError:
                 pass
-            state = row['status']
+            state = shown(row)
             # A retired run is closed: it no longer waits for anyone, whatever it stopped at.
             outcome = (('Retired' if state == 'awaiting_review' else 'Retired · ' + labels.get(state, state))
                        if row.get('retired') else labels.get(state, state))
@@ -101,8 +103,8 @@ class RunHistoryView(QWidget):
             item.setData(0, RETIRED, bool(row.get('retired')))
             item.setToolTip(0, row['path'])
             item.setToolTip(1, row.get('operation', ''))
-            item.setToolTip(2, labels.get(state, state))
-            icon = (QStyle.StandardPixmap.SP_DialogApplyButton if state == 'passed' else
+            item.setToolTip(2, ' · '.join(part for part in (labels.get(state, state), row.get('display_note')) if part))
+            icon = (QStyle.StandardPixmap.SP_DialogApplyButton if state in {'passed', PARTIAL} else
                 QStyle.StandardPixmap.SP_MessageBoxCritical if state in {'failed', 'unknown', 'unreadable'}
                 else QStyle.StandardPixmap.SP_MessageBoxWarning)
             item.setIcon(2, self.style().standardIcon(icon))
@@ -130,10 +132,12 @@ class RunHistoryView(QWidget):
         for index in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(index)
             state = item.data(0, Qt.ItemDataRole.UserRole + 1)
-            passed = state == 'passed'
+            passed = state in {'passed', PARTIAL}
             text = ' '.join(item.text(column) for column in range(item.columnCount())) + ' ' + item.toolTip(0)
+            # Completed* is a success that still has a delivery to finish, so it is in both.
             attention = (not item.data(0, RETIRED) and
-                         state in {'awaiting_review', 'unknown', 'failed', 'error', 'cancelled', 'interrupted', 'timeout', 'unreadable'})
+                         state in {PARTIAL, 'awaiting_review', 'unknown', 'failed', 'error', 'cancelled', 'interrupted',
+                                   'timeout', 'unreadable'})
             matches_status = choice == 'all' or (passed if choice == 'completed' else attention)
             preset = self.preset_filter.currentData()
             matches_preset = preset is None or item.data(0, Qt.ItemDataRole.UserRole + 2) == preset

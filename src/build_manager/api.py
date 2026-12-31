@@ -3,6 +3,7 @@
 
 """Headless automation API. Project policy remains in isolated adapter processes."""
 from collections import Counter
+import json
 from pathlib import Path
 from uuid import UUID
 from threading import Event
@@ -468,7 +469,8 @@ def summarize_run_report(report, run_directory):
     from .continuation_actions import continuation_guidance
     from .pending_installs import summary as pending_summary
     pending, outcome = pending_summary(report, run_directory)
-    return dict(status=report['status'], project=report.get('project'), operation=report.get('operation'),
+    return dict(status=report['status'], **run_display(report, run_directory, pending),
+                project=report.get('project'), operation=report.get('operation'),
                 plan_identity=report.get('plan_identity'), seconds=report.get('seconds'),
                 error=str(report.get('error', ''))[-3000:], counts=dict(Counter(row['status'] for row in phases)),
                 phases=phases, output=str(run_directory),
@@ -479,6 +481,23 @@ def summarize_run_report(report, run_directory):
                 # Installs a locked or absent device kept from happening; outcome install_pending
                 # when they are all the run fell short by, so a passed build reads as one.
                 pending_installs=pending, **({'outcome': outcome} if outcome else {}))
+
+
+def run_display(report, run_directory, pending=None):
+    """{build_passed, display_status, display_note} of a saved run (delivery_steps.display).
+
+    display_status is passed_partial, shown as "Passed*", for a failed run whose build and
+    checks passed and that fell short only at its deliveries; status itself stays failed.
+    """
+    from .delivery_steps import display
+    facts = dict(build_passed=report.get('status') == 'passed', display_status=report.get('status'), display_note='')
+    try:
+        plan = json.loads((Path(run_directory) / 'plan.json').read_text(encoding='utf-8'))
+        if isinstance(plan, dict):
+            facts = display(plan, report.get('phases', ()), report.get('status'), pending)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return facts
 
 
 def device_actions(report, run_directory):
