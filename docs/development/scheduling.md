@@ -12,7 +12,8 @@ To run many similar steps side by side, such as long checks of separate levels,
 give them the same prerequisites instead of chaining them, class them (see
 [work classes](project-integration.md#work-classes)) and set the plan's own
 `max_workers` to the most that may ever overlap. `test_route.max_workers` covers
-only the route's Test plans. `max_workers` counts steps waiting for a slot too.
+only the route's Test plans. `max_workers` counts steps waiting for a slot too, but not a step whose tool
+waits outside this Mac holding none (see [below](#waits-outside-this-mac)).
 The host decides how many run: the class's capacity, one more on a quiet host, and
 one while it is busy, counting every project's jobs. A plan needs no capacity of
 its own for this, but steps that write the same files must stay chained or share
@@ -60,6 +61,88 @@ Real subprocess contracts exercise simultaneous independent Manager instances,
 shared host and platform ceilings, queued cancellation, unchanged legacy phases,
 idle capacity changes and rejection of stale plans. This is portable engine
 evidence; it does not establish native Android/iOS concurrency.
+
+## Waits outside this Mac
+
+Some steps spend most of their time waiting on something that uses nothing
+here: a device install waiting for someone to unlock or wake the device, or a
+TestFlight upload waiting for App Store Connect to process the build. These
+steps must not hold a work-class slot, a device lock or one of their plan's
+workers while they wait. `build_manager.step_slots` is the contract.
+
+**Which steps.** `step_slots.owns(phase)` is true only for a step that runs
+one of the Manager's own tools that implements it, recognised from its argv:
+`python … -m build_manager.device_install install …` and
+`python … -m build_manager.testflight deliver …`. Cleanup (`always`) steps never
+are. A project step can't opt in by printing markers: the executor reads them
+only from a step it handed over, so no other step can pause its timeout.
+Plans don't change, so plan identities and confirmations stay the same.
+
+**Handover.** The executor admits the step exactly as before: its work class,
+its `device:*` and other step resources, in the host's line. It then passes
+those requirements in `BUILD_MANAGER_STEP_SLOTS`. The tool's first marker line,
+`owned`, makes the executor release its own hold; the tool then takes the same
+slots itself (`step_slots.start`). A tool that never says `owned`, such as an
+older pinned copy, runs with the executor holding everything, as before.
+
+**Markers.** The tool prints `@@BUILD_MANAGER_SLOTS@@{"schema": 1, "state": …}`
+lines, kept out of the step log:
+
+| State | Means | The executor |
+| --- | --- | --- |
+| `owned` | The tool holds the step's slots from now on | Releases its hold |
+| `queued` | The tool waits to take a slot | Pauses the step's timeout and emits a `waiting` event |
+| `working` | The tool holds its slots | Resumes the timeout |
+| `idle` | The tool holds none while it waits outside this Mac | Leaves the step out of `max_workers` |
+
+**Waits.** The tool wraps each wait in `step_slots.waiting(reason)`, which gives
+everything back, records the step under `resources/idle/` for
+`build-manager queue` (`idle_steps`), and takes it all again afterwards, device
+locks first, then the work class. A wait that gave up sets `retake = False`.
+`keep_device=True` keeps the `device:*` locks and gives back only the rest; the
+installer uses it while a dropped copy's connection comes back, so nothing
+else lands on the device in between. The installer's wait for an unlock gives
+back the device too, then reads the installed app again (`refresh`) and
+rewrites its attempt record before the next copy, so a later reconciliation
+compares against what was there when this copy began.
+
+**Time.** Queueing to take slots back never spends the step's timeout (the
+executor pauses it) or the tool's own budget (`step_slots.clock`). Waiting
+outside the Mac does: the device wait and App Store Connect's processing limit
+bound it.
+
+**Workers.** The pool has `max_workers` threads plus one for each step that may
+idle. A step counts toward `max_workers` unless its tool says `idle`, so
+independent steps start beside an idle one. When it resumes, a run may briefly
+have more than `max_workers` steps working; the host's work classes still
+bound what they do.
+
+**Load.** Idle steps add nothing to the load average that sets `busy`,
+`normal` or `quiet`, and hold no class slot, so they never lower another
+project's `allowed_now` or its place in the line.
+
+**Other waits.** A step that timed out while the host was overloaded gives back
+its slots while it waits for the load to fall, and queues again for its one
+retry. Retry delays (`retry_exit_codes`) already wait with the step out of the
+pool. Infrastructure recovery keeps its slots during its backoff, since it is
+repairing the environment those slots own. The Firebase CLI uploads and waits
+for processing in one call, so its step keeps its slot.
+
+**Pending installs.** When the build passed but a device was away,
+`pending_installs.record` adds `pending_installs` and, if they're all the run
+missed, `outcome: install_pending` to the report; `status` keeps its
+`final_status` value. An install is pending when its tool proved nothing was
+installed (`not_performed`, or the Manager's installer exiting
+`NOT_INSTALLED`, 76, even where the plan didn't declare that code), or when it
+was skipped only because its `connection` step exited `UNAVAILABLE` (75) or
+timed out. `device_retry.candidates` offers those skipped installs too.
+`build-manager install-pending` finishes them through `device_retry.prepare`
+with `--open` removed. Tests: `test_step_slots.py`, `test_pending_installs.py`.
+
+Plan-level resources still last the whole run. A project whose plan-level
+lock guards only its builds should put that lock on its build steps, as
+command journeys do with `native-build:<project>`, so its next run's build
+needn't wait for this run's deliveries.
 
 ## Phase scheduling and cleanup
 

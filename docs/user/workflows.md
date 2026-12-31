@@ -80,7 +80,10 @@ Pass `--device-wait SECONDS` to wait as the window does.
 If the device is still locked or away when the wait ends, the step fails and
 says which problem it was and that nothing was installed. It doesn't end as an
 unknown outcome, so there is nothing to reconcile. Unlock or wake the device,
-then use **Retry device install…** or **Retry unfinished steps…**. An install
+then use **Retry device install…** or **Retry unfinished steps…**, or run
+`build-manager install-pending --confirm`. When those installs are all the run
+missed, its result says `outcome: install_pending` and Home shows **Install
+pending**: see [waits and pending installs](device-waits.md). An install
 whose outcome was already unclear, such as a dropped copy that the device
 could not confirm, still ends as **Unknown outcome**.
 

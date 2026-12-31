@@ -54,6 +54,12 @@ def describe(row, queue=None, now=None):
     """
     now = now or datetime.now(timezone.utc)
     status = row.get('status')
+    if status == 'failed' and row.get('outcome') == 'install_pending' and row.get('pending_installs'):
+        # The build passed; only devices that were locked or away fell short.
+        devices = row['pending_installs']
+        return (compact('Install pending · ' + ', '.join(devices)),
+                'The build passed. Nothing was installed on ' + ', '.join(devices) + ': it was locked, asleep or '
+                'away. Run build-manager install-pending --confirm once it is unlocked.')
     if status == 'failed':
         reason = row.get('error') or ''
         step = row.get('failed_step') or ''

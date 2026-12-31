@@ -22,6 +22,7 @@ or **Prepare and deliver** to select destinations and review their prerequisites
 | Install and register a project, or repair its tools | [Setup](setup.md) |
 | Choose work, manage presets, navigate results or change settings | [Guided UI](guided-ui.md) |
 | Resume saved work, retry an install or clean up storage | [Workflows and recovery](workflows.md) |
+| Finish installs a locked or absent device missed, or see what a waiting run holds | [Waits and pending installs](device-waits.md) |
 | Run a check, package or deliver Logistics | [Logistics workflows](logistics.md) |
 | Automate from a terminal | [CLI](cli.md) |
 | Check which hosts can run a target | [Host capabilities](hosts.md) |

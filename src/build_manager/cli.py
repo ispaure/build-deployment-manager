@@ -412,6 +412,17 @@ def parser_for_cli():
     send.add_argument('--confirm', action='store_true', help='Authorize the install; without it, only list the builds')
     send.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
                       help='How long the install waits for someone to unlock or wake the device (0-3600)')
+    pending = sub.add_parser('install-pending', help='Install the builds that runs could not install because the device '
+                             'was locked, asleep or away; never opens the app')
+    pending.add_argument('--device', help='Only this device ID (the --device of the install step); default every device')
+    pending.add_argument('--project', help='Only this registration')
+    pending.add_argument('--hours', type=int, default=72, help='Only runs started in the last this many hours (1-720)')
+    pending.add_argument('--confirm', action='store_true', help='Authorize the installs; without it, only list them')
+    pending.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
+                         help='How long each install waits for someone to unlock or wake the device (0-3600)')
+    pending.add_argument('--watch', action='store_true', help='With --confirm, stay and install each build as its '
+                         'device comes back reachable and unlocked')
+    pending.add_argument('--watch-minutes', type=int, default=60, help='How long --watch stays (1-1440)')
     listed = sub.add_parser('transfers', help='List device transfers running now and recently finished, from any process')
     listed.add_argument('--cancel', metavar='REQUEST', help='Stop one started by install-latest, send-build or a window, '
                         'by the request ID this list gives')
@@ -697,6 +708,24 @@ def execute(args, api):
         os.environ[WAIT_ENVIRONMENT] = str(args.device_wait)
         with cancellation() as cancelled:
             return install(registry, args.device, args.app, cancelled=cancelled)
+    if command == 'install-pending':
+        from .device_notice import MAX_WAIT, WAIT_ENVIRONMENT
+        from . import pending_installs
+        if not 0 <= args.device_wait <= MAX_WAIT:
+            raise ArgumentError('--device-wait takes 0 to ' + str(MAX_WAIT) + ' seconds.')
+        if not 1 <= args.hours <= 720 or not 1 <= args.watch_minutes <= 1440:
+            raise ArgumentError('--hours takes 1 to 720 and --watch-minutes 1 to 1440.')
+        if args.watch and not args.confirm:
+            raise ArgumentError('--watch installs, so it needs --confirm.')
+        project = registry.project_key(args.project) if args.project else None
+        if not args.confirm:
+            found = pending_installs.find(registry, device=args.device, project=project, hours=args.hours)
+            return dict(installed=None, pending=[{key: entry.get(key) for key in (
+                'project', 'run', 'started_at', 'step', 'device', 'label', 'reason', 'action')} for entry in found])
+        os.environ[WAIT_ENVIRONMENT] = str(args.device_wait)
+        with cancellation() as cancelled:
+            return pending_installs.finish(registry, device=args.device, project=project, hours=args.hours,
+                                           watch=args.watch, watch_minutes=args.watch_minutes, cancelled=cancelled)
     if command == 'transfers':
         from .activity import request_cancel, transfers
         if args.cancel:
@@ -822,7 +851,8 @@ def _main(argv, guard):
         result = execute(args, ManagerAPI(args.registry))
         status = result.get('status')
         code = ({'passed': 0, 'awaiting_review': 3, 'cancelled': 130}.get(status, 1)
-                if command in ('run', 'resume', 'start', 'install-latest', 'send-build') and status else 1 if command == 'check-project' and (
+                if command in ('run', 'resume', 'start', 'install-latest', 'send-build', 'install-pending') and status
+                else 1 if command == 'check-project' and (
                     status == 'failed' or args.strict and status != 'passed') else 0)
         if command == 'tooling':
             code = 0 if result['ready'] else 1

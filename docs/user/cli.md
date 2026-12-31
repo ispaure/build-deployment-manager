@@ -144,6 +144,7 @@ change requires another review.
 | Retry an eligible device installation with the same app and device | `retry-device RUN --step INSTALL_STEP --output NEW_PLAN`. For supported Android recovery, add `--connection IP:PORT`. |
 | Install the newest kept build of apps already on a listed device | `install-latest --device DEVICE_ID --all`, or `--app BUNDLE_ID`. This lists them; add `--confirm` to install. `--device-wait SECONDS` waits for a locked device. |
 | Install the build one saved run made on a listed device, even if it doesn't have the app yet | `send-build RUN --project PROJECT --device DEVICE_ID`. This lists the run's builds; add `--confirm` to install. |
+| Install the builds runs couldn't install because the device was locked or away | `install-pending`, with `--device DEVICE_ID` for one device. This lists them; add `--confirm` to install, and `--watch` to install each as its device comes back. See [pending installs](device-waits.md#install-pending-builds-later). |
 | List device transfers running now and recently finished | `transfers`. Add `--cancel REQUEST` to stop one started directly. |
 | Deliver eligible saved inputs to a new destination or recipients | `retained-delivery RUN --project PROJECT --destination ID --output NEW_PLAN`. Add declared recipient `--run-value` options as needed. |
 
@@ -269,7 +270,9 @@ command), priority, its `position` in line as admission ranks it (1 goes next;
 when the class is full, fewer allowed than its capacity while the host is busy,
 `2 ahead in line`, or `MyProject allows 1 at once` for a project's own limit. A job is in line from its first wait, so its age counts
 for aging from then, and a job only its project's limit holds back never keeps
-another project waiting. It also lists
+another project waiting. `idle_steps` lists the steps waiting on a device or
+App Store Connect: they hold no slot, so they aren't in any class's `running`
+(see [waits](device-waits.md)). It also lists
 booted simulators with why each is kept, or `due:` when the next reaper pass
 will shut it down. Looking changes nothing; `--no-devices` leaves the
 simulators out. A slot held by a run on a Manager from before the waiting line
@@ -451,8 +454,15 @@ once with nothing installed, and the result lists each such device in
   "action": "Unlock YAGI-IPAD and keep it awake",
   "next_actions": [
     {"id": "resume-after-unlock", "argv": ["build-manager", "resume", "RUN", "--confirm", "--expect-identity", "SHA256"]},
-    {"id": "resume-and-wait", "argv": ["build-manager", "resume", "RUN", "--confirm", "--expect-identity", "SHA256", "--device-wait", "600"]}]}]}
+    {"id": "resume-and-wait", "argv": ["build-manager", "resume", "RUN", "--confirm", "--expect-identity", "SHA256", "--device-wait", "600"]},
+    {"id": "install-pending", "argv": ["build-manager", "install-pending", "--device", "00008027-001511563611002E", "--confirm"]}]}]}
 ```
+
+When the build passed, the result also has `pending_installs`, one entry per
+device that was locked or away (an install its connection step found
+unreachable is one too), and `outcome: install_pending` when they're all the
+run missed. `status` stays `failed`. See
+[waits and pending installs](device-waits.md).
 
 `reason` is `not_unlocked_recently`, `not_unlocked_since_boot` or
 `unreachable`. Ask the person to do `action`, then run a `next_actions` argv.

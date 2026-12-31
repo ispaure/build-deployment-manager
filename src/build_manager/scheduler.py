@@ -472,7 +472,8 @@ def slot(name, command=(), *, wait=None, hold=False, directory=None, stdin=None,
 
 
 def overview(directory=None, *, devices=True):
-    """What ``build-manager queue`` shows: the host's state, each class's slots and line, and booted devices."""
+    """What ``build-manager queue`` shows: the host's state, each class's slots and line, the steps
+    waiting outside this Mac with no slot (idle_steps), and booted devices."""
     import hashlib
     from contextlib import ExitStack
     from .locking import workspace_lock
@@ -506,7 +507,9 @@ def overview(directory=None, *, devices=True):
                                position=ticket['position'], reason=ticket['reason'],
                                waited_seconds=ticket['waited_seconds']) for ticket in waiting
                           if ticket['class'] == row['name']]
-    result = dict(host=state, classes=classes)
+    from .step_slots import idle_steps
+    # Steps waiting on a device or App Store Connect: they hold no slot and add no load.
+    result = dict(host=state, classes=classes, idle_steps=idle_steps(directory))
     if devices:
         from .idle_reaper import reap
         found = reap(directory, look_only=True)

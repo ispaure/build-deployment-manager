@@ -527,7 +527,10 @@ The classes are `compile`, `metal-check`, `test`, `simulator`, `device` and
 `BUILD_MANAGER_SLOT_HELD`. A request inside it for any held class, from a step
 or a nested `build-manager slot`, reuses that slot, so nesting never deadlocks. How many of each run at once is the machine's
 [`resources/scheduler.json`](../user/configuration-files.md#limit-heavy-work-across-projects).
-Waiting for a slot does not spend the step's timeout.
+Waiting for a slot does not spend the step's timeout. The Manager's device
+installer and TestFlight upload hold their class only while they work, not
+while they wait on a device or App Store Connect; see
+[waits outside this Mac](scheduling.md#waits-outside-this-mac).
 
 Every step gets `BUILD_MANAGER_JOBS`, how many parallel jobs it may start: the
 core count, or fewer while the host is busy. A step that starts while busy also

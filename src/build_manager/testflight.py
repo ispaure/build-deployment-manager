@@ -11,6 +11,9 @@ the app, refuses a build number App Store Connect already has, uploads with
 `xcrun altool`, waits for processing, then adds tester notes, group assignments
 and the beta review submission. The auth file is a protected reference
 holding key_id, issuer_id and key_path; its contents never reach logs.
+
+Run as a planned step, it holds the step's io slot for the upload and the App Store Connect
+calls only: none while Apple processes the build (step_slots).
 """
 import argparse
 import json
@@ -153,9 +156,13 @@ def deliver(args):
     attempt.write_text(json.dumps(dict(record, status='unknown')))
     upload(args.ipa, identity, args.app_id, auth)
     print(f"Uploaded build {identity['build']}; waiting for Apple to process it.", flush=True)
-    build = wait_for_processed_build(api, app_id=args.app_id, number=identity['build'], version=identity['version'],
-                                     platform='IOS', timeout=args.wait_minutes * 60, interval=30,
-                                     progress=lambda: print('Apple is still processing the build.', flush=True))
+    from . import step_slots
+    # Processing happens at Apple: the step holds no slot of this Mac's while it polls.
+    with step_slots.waiting('Waiting for App Store Connect to process the build'):
+        build = wait_for_processed_build(api, app_id=args.app_id, number=identity['build'],
+                                         version=identity['version'], platform='IOS', timeout=args.wait_minutes * 60,
+                                         interval=30, progress=lambda: print('Apple is still processing the build.',
+                                                                             flush=True))
     # Apple gives an internal group with access to all builds every processed build and refuses an
     # explicit add ("Cannot add internal group to a build"), so only other internal groups are linked.
     internal_id = (groups[1]['id'] if len(groups) > 1 and not groups[1]['attributes'].get('hasAccessToAllBuilds')
@@ -183,12 +190,17 @@ def main(argv=None):
     parser.add_argument('--receipt', type=Path, required=True)
     parser.add_argument('--wait-minutes', type=int, default=45)
     args = parser.parse_args(argv)
+    from . import step_slots
     try:
+        # Under a step that handed over its slots, hold them only for the upload, not the processing.
+        step_slots.start()
         deliver(args)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         from .redaction import Redactor
         print(Redactor()(str(error)), file=sys.stderr)
         return 1
+    finally:
+        step_slots.stop()
     return 0
 
 

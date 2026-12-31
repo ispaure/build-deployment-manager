@@ -125,6 +125,13 @@ def progress(report, directory):
         tail = [line.strip() for line in str(failed.get('summary') or '').splitlines() if line.strip()]
         facts.update(failed_step=str(failed.get('id', '')),
                      error=(lines[0] if lines else tail[-1] if tail else '')[:300])
+        pending = report.get('pending_installs')
+        if isinstance(pending, list) and pending:
+            # The build passed, but these devices were locked or away (pending_installs).
+            facts['pending_installs'] = [str(entry.get('label') or entry.get('device') or '')[:100]
+                                         for entry in pending if isinstance(entry, dict)][:20]
+            if report.get('outcome'):
+                facts['outcome'] = str(report['outcome'])
     return facts
 
 

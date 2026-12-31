@@ -310,6 +310,12 @@ class Executor:
         self.device_lock = Lock()
         # Latest device notice per running step (None once it goes on), for the saved report.
         self.live_device_notices = {}
+        # Steps whose tool takes its own slots (step_slots): step ID -> what releases the
+        # executor's hold once the tool says it owns them.
+        self.handoffs = {}
+        # Running steps that hold no slot while they wait outside this Mac; they don't count
+        # toward the plan's max_workers. Guarded by device_lock.
+        self.idle_steps = set()
 
     def run(self, plan, output, *, confirmed=False, resume=False, approvals=(), reconcile=None, engine_review=None, retry_failed=True,
             preset=None):
@@ -417,14 +423,29 @@ class Executor:
                     phase = replace(phase, environment={**inherited, **phase.environment})
                 # Queueing for shared slots is not running: phase.timeout starts at launch.
                 queued_at = time.monotonic()
-                place = ticket(resources.directory, project=self.project, priority=self.priority,
-                               work_limits=self.work_limits, label=phase.id)
-                with resources.acquire(requirements, capacities, cancelled=self.cancelled, limits=limits(resources.directory),
-                        ticket=place,
-                        timeout=None, event=lambda value:self.event(dict(value, phase=phase.id)), cleanup=phase.always,
-                        validate=lambda: admitted_environment(phase, plan, resources.directory)):
+                admitted = phase
+
+                def admit(stack):
+                    """Join the host's line and take the step's slots into ``stack``."""
+                    place = ticket(resources.directory, project=self.project, priority=self.priority,
+                                   work_limits=self.work_limits, label=admitted.id)
+                    stack.enter_context(resources.acquire(requirements, capacities, cancelled=self.cancelled,
+                        limits=limits(resources.directory), ticket=place, timeout=None,
+                        event=lambda value: self.event(dict(value, phase=admitted.id)), cleanup=admitted.always,
+                        validate=lambda: admitted_environment(admitted, plan, resources.directory)))
+                from . import step_slots
+                with ExitStack() as admission:
+                    admit(admission)
                     queued = time.monotonic() - queued_at
                     phase = replace(phase, environment=admitted_environment(phase, plan, resources.directory))
+                    if requirements and step_slots.owns(phase):
+                        # The step's tool takes these itself while it works and lets them go while it
+                        # waits on a device or App Store Connect (step_slots); its "owned" line releases ours.
+                        phase = replace(phase, environment={**phase.environment, step_slots.ENVIRONMENT: step_slots.spec(
+                            requirements, capacities, directory=resources.directory, project=self.project,
+                            priority=self.priority, limits=self.work_limits, label=phase.id)})
+                        with self.device_lock:
+                            self.handoffs[phase.id] = admission.close
                     from .scheduler import parallelism
                     # While the host is busy, the step's own parallel tools start fewer jobs.
                     phase, jobs_cap = parallelism(phase, resources.directory)
@@ -445,9 +466,12 @@ class Executor:
                         def say(message):
                             self.event(dict(type='phase', id=phase.id, status='retrying', message=message))
                         say('Timed out while the host was overloaded; retrying once when it calms.')
+                        # Waiting for the load to fall uses nothing: the step holds no slot meanwhile.
+                        admission.close()
                         if not host_load.wait_for_calm(self.cancelled.is_set, say):
                             row['error'] += ' The load stayed high, so it was not retried.'
                             return row
+                        admit(admission)  # back in line for the retry
                         retried = attempt(command, directory)
                         retried['starved_retry'] = dict(seconds=row['seconds'], host_load=row['host_load'],
                                                         log=first_log)
@@ -478,6 +502,10 @@ class Executor:
             except (OSError, ValueError, RuntimeError, OperationCancelled) as error:
                 row = dict(id=phase.id,required=phase.required,status='cancelled' if self.cancelled.is_set() or isinstance(error, OperationCancelled) else 'failed',
                            error=Redactor()(str(error)),seconds=0)
+            finally:
+                with self.device_lock:
+                    self.handoffs.pop(phase.id, None)
+                    self.idle_steps.discard(phase.id)
             row.update(launch_state=launch_state, launch_record=launch_record)
             if work_class:
                 row['work_class'] = work_class
@@ -523,12 +551,18 @@ class Executor:
                 deferred = set()
                 retry_not_before_by_phase = {}
                 retry_history = {row['id']: row['retry_attempts'] for row in previous if row.get('retry_attempts')}
-                with ThreadPoolExecutor(max_workers=plan.max_workers) as pool:
+                from .step_slots import owns
+                # A step idling outside this Mac frees its worker for the plan's other steps, so the
+                # pool has a thread for each step that may idle beside max_workers busy ones.
+                idlers = sum(1 for phase in plan.phases if owns(phase))
+                with ThreadPoolExecutor(max_workers=min(64, plan.max_workers + idlers)) as pool:
                     while pending or running:
                         poll_cancellation()
                         changed = False
                         for phase in list(pending):
-                            if len(running) >= plan.max_workers:
+                            with self.device_lock:
+                                idle = sum(1 for active, _ in running.values() if active.id in self.idle_steps)
+                            if len(running) - idle >= plan.max_workers:
                                 break
                             if not can_consider_phase(phase,
                                     running=tuple(active for active, _ in running.values()),
@@ -598,8 +632,10 @@ class Executor:
                                     pending.append(phase)
                                 elif phase.id in retry_history:
                                     row.update(retry_count=len(retry_history[phase.id]), retry_attempts=retry_history[phase.id])
-                                if (row['status'] == 'failed' and row.get('exit_code') in phase.not_performed_exit_codes
-                                        and row.get('launch_state') == 'started'):
+                                from .pending_installs import proves_nothing_installed
+                                if (row['status'] == 'failed' and row.get('launch_state') == 'started'
+                                        and (row.get('exit_code') in phase.not_performed_exit_codes
+                                             or proves_nothing_installed(phase, row))):
                                     # The step's own tool proved the device took nothing: retry, not reconcile.
                                     row.update(retryable=True, not_performed=True)
                                 elif (effect in EXTERNAL and row['status'] != 'passed'
@@ -619,6 +655,9 @@ class Executor:
                             report['phases']=[rows[p.id] for p in plan.phases if p.id in rows]
                             recorder.save()
                 report['status'] = final_status(plan, rows, cancelled=self.cancelled.is_set())
+                from .pending_installs import record as record_pending
+                # Installs a locked or absent device kept from happening, beside a build that passed.
+                record_pending(plan, report)
                 update_workflow_holds(plan, output, report)
                 recorder.record_attempt_completion(retry_failed=retry_failed)
                 recorder.save()
@@ -702,6 +741,22 @@ class Executor:
             emit(dict(type='waiting_for_device', phase=phase.id, device=notice['device'], udid=notice['udid'],
                       reason=notice['reason'], action=notice['action'], wait_seconds=notice['wait_seconds']))
 
+    def step_slots_changed(self, phase, slots, marker, redact, emit):
+        """A step's tool took, queued for or gave back its slots (step_slots): track and show it."""
+        was_queued = slots.queued_since is not None
+        state = slots.update(marker)
+        with self.device_lock:
+            if slots.idle:
+                self.idle_steps.add(phase.id)
+            else:
+                self.idle_steps.discard(phase.id)
+        if state == 'queued' and not was_queued:
+            # The same waiting event an executor-held slot gives, so windows show what it waits for.
+            emit(dict(type='waiting', phase=phase.id, reason=redact(marker.get('reason') or 'Waiting for a slot'),
+                      resource=redact(marker.get('resource') or ''), amount=1, capacity=0))
+        elif state == 'working' and was_queued:
+            emit(dict(type='phase', id=phase.id, status='running'))
+
     def save_device_waits(self, rows, recorder):
         """Put each running step's wait for a device on its saved row, so History and the
         project list can say which device to unlock while the step waits."""
@@ -765,6 +820,7 @@ class Executor:
         messages = Queue(maxsize=128)
         process = None
         reader = None
+        slots = None
         stopped = False
         tail = []
         # Only changed, explicitly declared reports belong to this attempt.
@@ -867,6 +923,11 @@ class Executor:
             reader.start()
             from .test_progress import parse_test_progress
             from .device_notice import parse_device_notice
+            from . import step_slots
+            with self.device_lock:
+                release = self.handoffs.get(phase.id)
+            # Only a step the executor handed its slots to may pause its timeout (step_slots).
+            slots = step_slots.Tracker(release) if release is not None else None
             finished = False
             # Preserve the child's CRLF rather than translating it a second
             # time on Windows (which would produce CRCRLF/blank log lines).
@@ -878,7 +939,7 @@ class Executor:
                         row['status'] = 'cancelled'
                         stop_process(process, grace=phase.stop_grace)
                         stopped = True
-                    elif not stopped and time.monotonic() - started >= phase.timeout:
+                    elif not stopped and time.monotonic() - started - (slots.paused() if slots else 0) >= phase.timeout:
                         row['status'] = 'timeout'
                         stop_process(process, grace=phase.stop_grace)
                         stopped = True
@@ -914,6 +975,10 @@ class Executor:
                     if notice is not None:
                         self.device_notice(phase, row, {key: redact(value) if isinstance(value, str) else value
                                                         for key, value in notice.items()}, emit)
+                        continue
+                    marker = step_slots.parse(line) if slots is not None else None
+                    if marker is not None:
+                        self.step_slots_changed(phase, slots, marker, redact, emit)
                         continue
                     line = redact(line)
                     stream.write(line)
@@ -957,6 +1022,8 @@ class Executor:
             if row.get('tests_provisional'):
                 row['live_tests'] = list(streamed_cases.values())
         row.update(seconds=time.monotonic() - started, finished_at=timestamp(), current_test=None)
+        if slots is not None:
+            slots.record(row)
         from . import host_load
         if host := load.record():
             row['host_load'] = host

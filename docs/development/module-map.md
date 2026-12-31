@@ -144,6 +144,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `running_devices` | Running simulators and emulators, the project using each, and their screens. |
 | `device_inventory` | Devices tab data: catalog devices, verified installs from saved runs, captured-source comparisons and read-only reachability. |
 | `device_retry` | Reviewed device reinstallation. |
+| `pending_installs` | Device installs a run could not do because the device was locked or away: the `pending_installs` and `outcome` a run records, and `build-manager install-pending`, which finishes them now or as devices come back. |
 | `app_launch` | Recognises the builds a run retained and opens one here: a macOS app, an iOS Simulator app in one of Xcode's own simulators, an APK in the user's Android emulator, or a Linux/Windows program on that system, plus the checkout's own launch script for this system; never on test infrastructure. |
 | `apple_devices` | CoreDevice commands. |
 | `legacy_ios` | iPhones and iPads on iOS 16 and older, which CoreDevice cannot reach: listing, installing and copying into an app's Documents over USB through the external pymobiledevice3 tool. |
@@ -159,6 +160,7 @@ project steps run as `python -m build_manager.buildkit.<helper>`; see
 | `testflight` | TestFlight upload and tester group assignment. |
 | `firebase` | Firebase CLI transport. |
 | `firebase_tools` | Pinned Node and Firebase CLI in the tools cache. |
+| `step_slots` | Slots a Manager tool holds only while it works: a device install or TestFlight upload takes its step's slots for real work and gives them back while it waits on a device or App Store Connect. |
 | `work_queue` | The host-wide waiting line for work-class slots: ranks waiting jobs by priority, age and each project's fair share, and records which project holds each slot. |
 | `idle_reaper` | Shuts down booted simulators that no lease or host client has used past their kind's idle timeout, and logs each shutdown with its reason. |
 | `vm_reaper` | The same passes for the checkout's own VMs: use markers, host-process and provisioning-lock checks, and a clean shutdown past `vm_minutes`. |

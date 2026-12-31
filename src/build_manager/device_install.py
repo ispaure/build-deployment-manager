@@ -306,7 +306,10 @@ def verified_listing(device, bundle_id, transport, *, clock=time.monotonic, slee
                 raise
         print('The connection to ' + device + ' dropped while reading the installed app; reading it again.',
               file=sys.stderr, flush=True)
-        if not reconnected(device, deadline, clock, sleep):
+        from . import step_slots
+        with step_slots.waiting('Waiting for ' + device + ' to come back', keep_device=True) as wait:
+            wait.retake = back = reconnected(device, deadline, clock, sleep)
+        if not back:
             raise RuntimeError('The app was installed on ' + device + ', but the device did not come back to '
                                'confirm it; reconcile this step to check it again.')
 
@@ -488,7 +491,7 @@ def gave_up(state, name, waited):
 
 
 def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None, notices=None,
-                       clock=time.monotonic, sleep=time.sleep):
+                       clock=time.monotonic, sleep=time.sleep, refresh=None):
     """Install over CoreDevice, picking up again when the connection drops part way.
 
     Wi-Fi tunnels to iPhones and iPads drop now and then during a long copy. The
@@ -507,7 +510,13 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None,
     allows (the full UNLOCK_WAIT when unset), and tries again when the device
     looks ready. If it stays locked, NotInstalled says so, unless an earlier
     interrupted copy left the outcome unclear. Any other failure is reported at once.
+
+    Under a step that owns its slots (step_slots), a wait holds none of them: the wait for an
+    unlock gives back the device too, so another install can use it meanwhile, and ``refresh``
+    then reads the installed app again before the next copy. The wait for a dropped connection
+    keeps the device, since part of this copy may be on it.
     """
+    from . import step_slots
     from .apple_devices import device_json
     from .device_notice import device_wait
     from .install_progress import CopyWatch, Stalled
@@ -536,8 +545,13 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None,
                     limit = max(waiting_since, min(waiting_since + device_wait(os.environ, UNLOCK_WAIT),
                                                    deadline - RETRY_ROOM))
                 notices.waiting(device, state, max(0, limit - clock()), name)
-                state, name = wait_for_unlock(device, limit, state, name, clock=clock, sleep=sleep)
+                with step_slots.waiting('Waiting for ' + name + ' to be unlocked or woken') as wait:
+                    state, name = wait_for_unlock(device, limit, state, name, clock=clock, sleep=sleep)
+                    wait.retake = state in (READY, RETRY)
                 if state in (READY, RETRY):
+                    if refresh is not None and step_slots.active():
+                        # The device was free for others meanwhile: read what it holds now.
+                        previous = refresh()
                     print('Trying the install on ' + name + ' again.', flush=True)
                     if state == READY:  # unlocked: the copy that follows is no longer a wait
                         notices.ready(device, name)
@@ -554,7 +568,9 @@ def coredevice_install(device, app, expected, previous=UNREAD, *, deadline=None,
             what = str(error) if stalled else 'The connection to ' + device + ' dropped during the install;'
         print(what + (' Checking the device before trying again.' if stalled else ' waiting for it to come back.'),
               file=sys.stderr, flush=True)
-        if not reconnected(device, deadline - RETRY_ROOM, clock, sleep, notices):
+        with step_slots.waiting('Waiting for ' + device + ' to come back', keep_device=True) as wait:
+            wait.retake = back = reconnected(device, deadline - RETRY_ROOM, clock, sleep, notices)
+        if not back:
             raise RuntimeError('The connection to ' + device + ' dropped during the install and did not '
                                     'come back; check whether the app was installed before retrying.')
         try:
@@ -580,7 +596,7 @@ def tvos_ready(device):
 
 
 def ios_install(device, package, bundle_id=None, *, platform='ios', deadline=None, notices=None,
-                clock=time.monotonic, sleep=time.sleep):
+                clock=time.monotonic, sleep=time.sleep, refresh=None):
     # Never held back for being locked: a locked device often takes the install.
     deadline = clock() + INSTALL_BUDGET if deadline is None else deadline
     transport, row = ('coredevice', tvos_ready(device)) if platform == 'tvos' else ios_transport(device)
@@ -602,7 +618,7 @@ def ios_install(device, package, bundle_id=None, *, platform='ios', deadline=Non
             legacy_ios.install(device, app)
         else:
             coredevice_install(device, app, expected, previous, deadline=deadline, notices=notices,
-                               clock=clock, sleep=sleep)
+                               clock=clock, sleep=sleep, refresh=refresh)
     if notices is not None:
         notices.stage('verifying')
     installed = verified_listing(device, expected['bundleIdentifier'], transport)
@@ -776,7 +792,9 @@ def failure_text(error):
 
 
 def _install(platform, device, package, receipt, identity, open_app, budget, sha256, transfer):
-    deadline = time.monotonic() + budget
+    from . import step_slots
+    clock = step_slots.clock  # time queued for a slot is not part of the budget
+    deadline = clock() + budget
     notices = Notices(transfer)
     receipt = Path(receipt)
     if sha256 and file_sha256(package) != sha256:
@@ -784,10 +802,19 @@ def _install(platform, device, package, receipt, identity, open_app, budget, sha
     attempt = receipt.with_name(receipt.stem + '.attempt.json')
     if receipt.exists() or attempt.exists():
         raise ValueError('Reconcile the recorded installation on ' + device + ' before retrying.')
+    record = {}
+
+    def refresh():
+        """After a wait that left the device to others: read the app again and record it."""
+        previous = listed_before(device, record['bundleIdentifier'])
+        record['before'] = before_record(previous)
+        write_json(attempt, dict(record, status='unknown'))
+        return previous
     if platform == 'android':
         steps = android_install(device, package, identity)
     else:
-        steps = ios_install(device, package, identity, platform=platform, deadline=deadline, notices=notices)
+        steps = ios_install(device, package, identity, platform=platform, deadline=deadline, notices=notices,
+                            clock=clock, refresh=refresh)
     # The first yield follows every read-only check; record the attempt before installing.
     try:
         prepared = next(steps)
@@ -795,7 +822,7 @@ def _install(platform, device, package, receipt, identity, open_app, budget, sha
         if platform != 'android':
             notices.not_ready(device, UNREACHABLE)
         raise NotInstalled(str(error) + ' Nothing was installed.') from error
-    record = dict(schema=1, device=device, package=str(package), package_sha256=file_sha256(package), **prepared,
+    record.update(schema=1, device=device, package=str(package), package_sha256=file_sha256(package), **prepared,
                   operation=os.environ.get('BUILD_MANAGER_OPERATION_ID'))
     if platform != 'android':
         from .latest_install import package_facts
@@ -905,9 +932,15 @@ def main(argv=None):
     if args.action == 'reconcile':
         print(json.dumps(reconcile(args.platform, device, args.package, args.receipt, identity)), flush=True)
         return 0
-    install(args.platform, device, args.package, args.receipt,
-            args.package_name if args.platform == 'android' else args.bundle_id, open_app=args.open,
-            budget=args.budget, sha256=args.sha256)
+    from . import step_slots
+    # Under a step that handed over its slots, hold them only while working, not while waiting.
+    step_slots.start()
+    try:
+        install(args.platform, device, args.package, args.receipt,
+                args.package_name if args.platform == 'android' else args.bundle_id, open_app=args.open,
+                budget=args.budget, sha256=args.sha256)
+    finally:
+        step_slots.stop()
     return 0
 
 

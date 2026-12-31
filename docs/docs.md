@@ -20,5 +20,6 @@ outcome and keeps the evidence needed to investigate failures or continue work.
 | The app or a project's tools will not start | [Fix a setup problem](user/setup.md#fix-a-setup-problem) and [Check or repair project tooling](user/setup.md#check-or-repair-project-tooling) |
 | A run failed and you need the cause | [Diagnose and share a failure](user/workflows.md#diagnose-and-share-a-failure) |
 | A run stopped, was cancelled or has an unknown outcome | [Recover or continue](user/workflows.md#recover-or-continue) |
+| A build passed but a phone was locked or away | [Waits and pending installs](user/device-waits.md) |
 | The disk is filling up | [Manage build storage](user/workflows.md#manage-build-storage) |
 | You are changing how failures are shown or shared | [Failure diagnostics](development/failure-diagnostics.md) |

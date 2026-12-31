@@ -418,7 +418,9 @@ class StepOutcomeTests(unittest.TestCase):
             action='Unlock YAGI-IPAD and keep it awake', next_actions=[
                 dict(id='resume-after-unlock', label='Retry the install now that the device is unlocked', argv=resume),
                 dict(id='resume-and-wait', label='Retry the install and wait up to 10 minutes for the unlock',
-                     argv=[*resume, '--device-wait', '600'])])])
+                     argv=[*resume, '--device-wait', '600']),
+                dict(id='install-pending', label='Install the pending build now, as its own run',
+                     argv=['build-manager', 'install-pending', '--device', UDID, '--confirm'])])])
 
     def test_other_exits_of_an_install_stay_unknown(self):
         with TemporaryDirectory() as folder:

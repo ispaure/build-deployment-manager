@@ -427,7 +427,8 @@ def summarize_run_report(report, run_directory):
     phases = []
     for row in report['phases']:
         phase = {key: row[key] for key in ('id', 'status', 'required', 'seconds', 'exit_code', 'log',
-                                           'process_cleanup', 'work_class', 'queued_seconds', 'jobs_capped', 'starved')
+                                           'process_cleanup', 'work_class', 'queued_seconds', 'jobs_capped', 'starved',
+                                           'slot_wait_seconds', 'idle_seconds')
                  if key in row}
         if row.get('host_load'):
             phase['peak_load'] = row['host_load']['peak']
@@ -444,6 +445,8 @@ def summarize_run_report(report, run_directory):
             phase['failed_test_count'] = len(failures)
         phases.append(phase)
     from .continuation_actions import continuation_guidance
+    from .pending_installs import summary as pending_summary
+    pending, outcome = pending_summary(report, run_directory)
     return dict(status=report['status'], project=report.get('project'), operation=report.get('operation'),
                 plan_identity=report.get('plan_identity'), seconds=report.get('seconds'),
                 error=str(report.get('error', ''))[-3000:], counts=dict(Counter(row['status'] for row in phases)),
@@ -451,7 +454,10 @@ def summarize_run_report(report, run_directory):
                 report=str(run_directory / 'result.json'), retired=bool(report.get('retirement')),
                 storage_maintenance=report.get('storage_maintenance'),
                 continuation=continuation_guidance(report, run_directory),
-                device_actions=device_actions(report, run_directory))
+                device_actions=device_actions(report, run_directory),
+                # Installs a locked or absent device kept from happening; outcome install_pending
+                # when they are all the run fell short by, so a passed build reads as one.
+                pending_installs=pending, **({'outcome': outcome} if outcome else {}))
 
 
 def device_actions(report, run_directory):
@@ -477,7 +483,9 @@ def device_actions(report, run_directory):
             dict(id='resume-after-unlock', label='Retry the install now that the device is unlocked',
                  argv=resume),
             dict(id='resume-and-wait', label='Retry the install and wait up to 10 minutes for the unlock',
-                 argv=[*resume, '--device-wait', '600'])]))
+                 argv=[*resume, '--device-wait', '600']),
+            dict(id='install-pending', label='Install the pending build now, as its own run',
+                 argv=['build-manager', 'install-pending', '--device', str(notice.get('udid') or ''), '--confirm'])]))
     return actions
 
 

@@ -34,12 +34,24 @@ def connection_endpoint(value):
     return f'[{address}]:{port}' if address.version == 6 else f'{address}:{port}'
 
 
-def failed_connections(plan, phase, states):
-    if RETRY_CONNECTION not in phase.environment or states.get(phase.id) != 'skipped':
+def failed_connections(plan, phase, states, rows=None):
+    """The connection steps whose failure kept a skipped install from running.
+
+    An install that takes a replacement connection may retry past any failed connection. Any
+    other install may retry only past a connection that found its device away (UNAVAILABLE) or
+    timed out, given each step's record in ``rows``: a pending install (pending_installs).
+    """
+    if states.get(phase.id) != 'skipped':
         return set()
-    return {dependency.id for dependency in plan.phases
-            if dependency.id in phase.dependencies and dependency.kind == 'connection'
-            and states.get(dependency.id) in {'failed', 'timeout'}}
+    failed = {dependency.id for dependency in plan.phases
+              if dependency.id in phase.dependencies and dependency.kind == 'connection'
+              and states.get(dependency.id) in {'failed', 'timeout'}}
+    if RETRY_CONNECTION in phase.environment:
+        return failed
+    from .pending_installs import UNAVAILABLE
+    away = {name for name in failed if rows and (rows.get(name, {}).get('status') == 'timeout'
+                                                  or rows.get(name, {}).get('exit_code') == UNAVAILABLE)}
+    return away if away == failed else set()
 
 
 def not_installed(row):
@@ -49,6 +61,7 @@ def not_installed(row):
 
 def candidates(plan, report):
     states = {row['id']: row['status'] for row in report['phases']}
+    records = {row['id']: row for row in report['phases']}
     refused = {row['id'] for row in report['phases'] if not_installed(row)}
     if report['status'] not in {'unknown', 'failed', 'cancelled'}:
         return []
@@ -57,7 +70,7 @@ def candidates(plan, report):
         if (phase.effect != 'deploy' or not phase.artifacts
                 or not all(path in phase.argv for path in phase.artifacts)):
             continue
-        connections = failed_connections(plan, phase, states)
+        connections = failed_connections(plan, phase, states, records)
         if states.get(phase.id) != 'unknown' and not connections and phase.id not in refused:
             continue
         needed = transitive_dependency_ids(plan, phase.id) - connections
@@ -73,7 +86,8 @@ def verify_retry_inputs(output, step, expected_review_digest=None):
     if phase is None:
         raise ValueError('Choose a failed device connection or uncertain installation with passed preparation.')
     states = {row['id']: row['status'] for row in report['phases']}
-    needed = transitive_dependency_ids(plan, step) - failed_connections(plan, phase, states)
+    needed = transitive_dependency_ids(plan, step) - failed_connections(
+        plan, phase, states, {row['id']: row for row in report['phases']})
     rows = [row for row in report['phases'] if row['id'] in needed]
     for row in rows:
         verify_artifacts(row)

@@ -104,7 +104,10 @@ serialization to preserve legacy hashes.
 [work classes](project-integration.md#work-classes). Each step's result records
 the class it queued in as `work_class`, and the seconds it waited for that and
 its resource slots as `queued_seconds`; `build-manager status` shows both, with
-the step's `peak_load` and whether it was `starved`.
+the step's `peak_load` and whether it was `starved`. A step whose Manager tool
+took over its slots (see [waits outside this Mac](scheduling.md#waits-outside-this-mac))
+also records `owns_slots`, `slot_wait_seconds` (queued to take them back) and
+`idle_seconds` (holding none).
 
 Every step records the host load it ran under in `host_load`: the core count
 and the one-minute load average at its start, its peak and its mean, sampled
