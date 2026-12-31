@@ -115,7 +115,8 @@ class LatestInstallTests(unittest.TestCase):
                 mock.patch('build_manager.device_inventory.install_history', return_value=[]), \
                 mock.patch('build_manager.device_inventory.device_builds', return_value=[]), \
                 mock.patch('build_manager.device_inventory.live_device_builds', return_value=rows), \
-                mock.patch('build_manager.device_inventory.updatable', return_value=True):
+                mock.patch('build_manager.device_inventory.updatable', return_value=True), \
+                mock.patch.object(latest_install, 'kept_row', return_value=None):
             for exclude in (['logistics'], ['LOGISTICS-KEY']):
                 self.assertEqual([row['app'] for row in latest_install.rows_for(None, DUO, exclude=exclude)[1]], [APP])
             self.assertEqual(len(latest_install.rows_for(None, DUO)[1]), 2)
@@ -183,7 +184,7 @@ class LatestInstallTests(unittest.TestCase):
                    'f5f78ef1': dict(id='f5f78ef1', label='NoteAir5C', platform='android', opens=False)}
         seen = []
 
-        def rows_for(registry, device, apps=None, exclude=()):
+        def rows_for(registry, device, apps=None, exclude=(), missing=None, new=False):
             seen.append((device, exclude))
             return devices[device], [self.row(build_status='source_differs')]
         with mock.patch.object(latest_install, 'rows_for', side_effect=rows_for), \
@@ -211,6 +212,71 @@ class LatestInstallTests(unittest.TestCase):
         self.assertEqual(install.call_args.kwargs['opens'], False)
         self.assertEqual(install.call_args.kwargs['wait_minutes'], 30)
         self.assertEqual(json.loads(output.getvalue().splitlines()[-1])['status'], 'pending')
+
+    def test_an_app_with_no_build_is_reported_and_the_others_still_go(self):
+        rows = [self.row()]
+        device = dict(id=DUO, label='iPhone Duo', platform='ios', opens=False)
+        kept = self.row('com.example.walk', build_status='kept_run', kept_run=str(self.root / 'passed'))
+        found = {'com.example.walk': kept, 'com.example.none': None}
+        with mock.patch.object(latest_install, 'catalog_entry', return_value=device), \
+                mock.patch('build_manager.device_inventory.install_history', return_value=[]), \
+                mock.patch('build_manager.device_inventory.device_builds', return_value=[]), \
+                mock.patch('build_manager.device_inventory.live_device_builds', return_value=rows), \
+                mock.patch.object(latest_install, 'kept_row', side_effect=lambda registry, entry, app: found[app]):
+            missing = []
+            entry, chosen = latest_install.rows_for(None, DUO, [APP, 'com.example.walk', 'com.example.none'],
+                                                    missing=missing)
+            self.assertEqual(([row['app'] for row in chosen], missing), ([APP, 'com.example.walk'], ['com.example.none']))
+            with self.assertRaisesRegex(ValueError, 'No recorded build to install for: com.example.none'):
+                latest_install.rows_for(None, DUO, ['com.example.none'])
+            sent = []
+            with mock.patch.object(latest_install, '_send', side_effect=lambda registry, entry, rows, operation, **o: (
+                    sent.append([row['app'] for row in rows]) or dict(device=DUO, label='iPhone Duo', status='passed',
+                                                                         results=[]))):
+                outcome = latest_install.install(None, DUO, [APP, 'com.example.walk', 'com.example.none'])
+        self.assertEqual(sent, [[APP, 'com.example.walk']])
+        self.assertEqual(outcome['status'], 'failed')
+        self.assertEqual([(row['app'], row['status']) for row in outcome['results']], [('com.example.none', 'failed')])
+        self.assertIn('no passed run kept a package signed for this device', outcome['results'][0]['detail'])
+
+    def test_a_passed_run_that_kept_a_package_for_the_device_is_used(self):
+        def make(name):
+            run = self.root / name
+            run.mkdir()
+            (run / 'result.json').write_text('{}')
+            return dict(path=str(run / 'result.json'), status='passed' if name != 'failed' else 'failed')
+        registry = SimpleNamespace(read=lambda: dict(projects=dict(walk=dict(name='Ferret Walk'))))
+        package = dict(app='io.example.walk', platform='ios', file=str(self.package), sha256='s', name='Walk.ipa')
+        runs = [make('failed'), make('passed')]
+        entry = dict(id=DUO, label='iPhone Duo', platform='ios')
+        with mock.patch.object(latest_install, 'device_packages',
+                               side_effect=lambda path: [package] if 'passed' in path else []) as packages, \
+                mock.patch.object(latest_install, 'signing_issue', return_value=''), \
+                mock.patch('build_manager.device_inventory.install_history', return_value=[]), \
+                mock.patch.object(latest_install, 'project_apps', return_value=dict(walk=['io.example.walk'])):
+            row = latest_install.kept_row(registry, entry, 'io.example.walk', runs=lambda registry, key: runs)
+            self.assertEqual([call.args[0] for call in packages.call_args_list], [runs[1]['path']])  # failed runs skipped
+            self.assertEqual((row['project'], row['latest_build'], row['kept_run']),
+                             ('Ferret Walk', package, str(self.root / 'passed')))
+            self.assertIsNone(latest_install.kept_row(registry, entry, 'io.example.other', runs=lambda r, k: runs))
+            with mock.patch.object(latest_install, 'signing_issue', return_value='Not signed for this device.'):
+                self.assertIsNone(latest_install.kept_row(registry, entry, 'io.example.walk', runs=lambda r, k: runs))
+
+    def test_include_new_adds_apps_whose_presets_list_the_device(self):
+        projects = dict(walk=dict(name='Ferret Walk', presets=dict(Phones=dict(run_overrides={
+                            'devices.ios': json.dumps([DUO])}))),
+                        logistics=dict(name='Logistics', presets=dict(Phones=dict(run_overrides={
+                            'devices.ios': json.dumps([DUO])}))),
+                        other=dict(name='Other', presets=dict(Phones=dict(run_overrides={'devices.ios': '["x"]'}))))
+        registry = SimpleNamespace(read=lambda: dict(projects=projects))
+        entry = dict(id=DUO, label='iPhone Duo', platform='ios')
+        apps = dict(walk=['io.example.walk'], logistics=['io.example.logistics'], other=['io.example.other'])
+        with mock.patch.object(latest_install, 'project_apps', return_value=apps), \
+                mock.patch.object(latest_install, 'kept_row', side_effect=lambda registry, entry, app, keys: self.row(
+                    app, project_key=keys[0], build_status='kept_run')) as kept:
+            rows = latest_install.preset_apps(registry, entry, exclude=['Logistics'])
+        self.assertEqual([(row['app'], row['build_status']) for row in rows], [('io.example.walk', 'not_installed')])
+        self.assertEqual([call.kwargs['keys'] for call in kept.call_args_list], [['walk']])
 
     def test_an_app_already_on_its_way_is_skipped(self):
         with activity.Record(activity.TRANSFERS, state='copying', device=DUO, app=APP):

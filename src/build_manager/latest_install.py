@@ -252,10 +252,92 @@ def catalog_entry(registry, device):
     return entry
 
 
-def rows_for(registry, device, apps=None, exclude=()):
+def project_apps(registry, platform):
+    """{registration ID: [app IDs it declares for a platform]}, as project_app_ids reads them."""
+    from .device_inventory import project_app_ids
+    names = {}
+    for key, row in registry.read()['projects'].items():
+        names.setdefault(row.get('name') or key, []).append(key)
+    found = {}
+    for app, name in project_app_ids(registry, platform).items():
+        for key in names.get(name, ()):
+            found.setdefault(key, []).append(app)
+    return found
+
+
+def kept_row(registry, entry, app, *, keys=None, runs=None, limit=20):
+    """An app row for the newest package a passed run kept for this device, or None.
+
+    For an app the device has no recorded build of: the same package ``send-build`` would
+    send. Only runs that passed (or only missed device installs) count, newest first, at most
+    ``limit`` per project; a package not signed for this device is passed over.
+    """
+    from .device_inventory import install_history
+    platform, device = entry['platform'], entry['id']
+    projects = registry.read()['projects']
+    if keys is None:
+        keys = [key for key, apps in project_apps(registry, platform).items() if app in apps]
+    for key in keys:
+        if key not in projects:
+            continue
+        try:
+            history = (runs or _project_runs)(registry, key)
+        except Exception:  # a broken registration only hides its own runs
+            continue
+        for row in history[:limit]:
+            if row.get('retired') or not (row.get('status') == 'passed' or row.get('outcome') == 'install_pending'):
+                continue
+            for package in device_packages(row['path']):
+                if package['app'] != app or package['platform'] != platform or signing_issue(package, device):
+                    continue
+                known = install_history(registry, only=key)
+                used = next((item for item in known if item['app'] == app), known[0] if known else {})
+                return dict(app=app, project=projects[key].get('name') or key, project_key=key, platform=platform,
+                            installer=used.get('installer', 'manager'), latest_build=package, delivered=package,
+                            build_status='kept_run', kept_run=str(Path(row['path']).parent))
+    return None
+
+
+def _project_runs(registry, key):
+    from .bridge import ProjectBridge
+    from .history import recent_runs
+    from .test_storage import run_listing
+    primary, extras, plan_required = run_listing(ProjectBridge(registry, key))
+    return recent_runs(primary, 100, extra_directories=extras, plan_required=plan_required) if primary else []
+
+
+def preset_apps(registry, entry, exclude=()):
+    """App rows for apps not on the device yet whose project has a saved preset that lists the device."""
+    from .run_fields import parse_multiselect_ids
+    projects, rows = registry.read()['projects'], []
+    declared = project_apps(registry, entry['platform'])
+    for key, project in projects.items():
+        if excluded(dict(project=project.get('name'), project_key=key), exclude):
+            continue
+        listed = False
+        for choices in (project.get('presets') or {}).values():
+            for value in (choices.get('run_overrides') or {}).values():
+                try:
+                    listed = listed or entry['id'] in parse_multiselect_ids(value)
+                except (TypeError, ValueError):
+                    continue
+        if not listed:
+            continue
+        for app in declared.get(key, ()):
+            row = kept_row(registry, entry, app, keys=[key])
+            if row is not None:
+                rows.append(dict(row, build_status='not_installed'))
+    return rows
+
+
+def rows_for(registry, device, apps=None, exclude=(), missing=None, new=False):
     """(device row, [app rows]) for the named apps on a device, or every one with a newer build.
 
-    Apps of a project in ``exclude`` (its name or registration ID) are left out.
+    Apps of a project in ``exclude`` (its name or registration ID) are left out. A named app
+    with no recorded build on the device comes from the newest passed run that kept a package
+    for this device (``kept_row``); one with neither raises, unless ``missing`` is a list,
+    which then receives it. ``new`` with every app (``apps`` None) adds apps not on the device
+    yet whose project's presets list it (``preset_apps``).
     """
     from .device_inventory import (APPLE_SYSTEMS, apple_apps, device_builds, install_history,
                                    live_device_builds, project_app_ids, updatable)
@@ -273,27 +355,50 @@ def rows_for(registry, device, apps=None, exclude=()):
     rows = [row for row in live_device_builds(recorded, observed, entry['platform'], installs)
             if not excluded(row, exclude)]
     if apps is None:
-        return entry, [row for row in rows if updatable(row)]
-    found = {row['app']: row for row in rows}
-    missing = [app for app in apps if not found.get(app, {}).get('latest_build')]
-    if missing:
-        raise ValueError('No recorded build to install for: ' + ', '.join(missing))
-    return entry, [found[app] for app in dict.fromkeys(apps)]
+        chosen = [row for row in rows if updatable(row)]
+        if new:
+            present = {row['app'] for row in rows}
+            chosen += [row for row in preset_apps(registry, entry, exclude) if row['app'] not in present]
+        return entry, chosen
+    found = {row['app']: row for row in rows if row.get('latest_build')}
+    absent = []
+    for app in dict.fromkeys(apps):
+        if app not in found:
+            kept = kept_row(registry, entry, app)
+            if kept is not None and not excluded(kept, exclude):
+                found[app] = kept
+            else:
+                absent.append(app)
+    if absent and missing is None:
+        raise ValueError('No recorded build to install for: ' + ', '.join(absent))
+    if missing is not None:
+        missing += absent
+    return entry, [found[app] for app in dict.fromkeys(apps) if app in found]
 
 
-def install(registry, device, apps=None, *, cancelled=None, event=None, run=None, exclude=(), opens=None):
+def install(registry, device, apps=None, *, cancelled=None, event=None, run=None, exclude=(), opens=None,
+            new=False):
     """Install the newest kept build of each app on a device, one after the other.
 
-    ``apps`` None means every app on the device that has a newer build. ``exclude`` leaves out
-    projects; ``opens`` False never opens an app afterwards (None: the device catalog decides).
+    ``apps`` None means every app on the device that has a newer build (``new`` adds apps not
+    on it yet whose project's presets list it). ``exclude`` leaves out projects; ``opens``
+    False never opens an app afterwards (None: the device catalog decides). A named app with
+    no build to send is reported as failed and the others still go.
     Returns {device, status, results: [{app, project, status, detail, run}]}.
     """
-    entry, rows = rows_for(registry, device, apps, exclude)
-    return _send(registry, entry, rows, OPERATION, cancelled=cancelled, event=event, run=run, opens=opens)
+    missing = []
+    entry, rows = rows_for(registry, device, apps, exclude, missing=missing, new=new)
+    outcome = _send(registry, entry, rows, OPERATION, cancelled=cancelled, event=event, run=run, opens=opens)
+    if missing:
+        outcome['results'] += [dict(app=app, project='', status='failed', run='', detail=(
+            'No kept build of ' + app + ' for ' + entry['label'] + ': no install of it was recorded and no passed '
+            'run kept a package signed for this device.')) for app in missing]
+        outcome['status'] = 'failed'
+    return outcome
 
 
 def install_devices(registry, devices, apps=None, *, exclude=(), opens=None, wait_minutes=0, cancelled=None,
-                    event=None, run=None, ready=None, clock=time.monotonic, poll_seconds=30):
+                    event=None, run=None, ready=None, clock=time.monotonic, poll_seconds=30, new=False):
     """``install`` on several devices, each in turn.
 
     With ``wait_minutes``, a device's installs start only once it is reachable and unlocked
@@ -314,7 +419,7 @@ def install_devices(registry, devices, apps=None, *, exclude=(), opens=None, wai
             if wait_minutes and not ready(entries[device]['platform'], device):
                 continue
             done.append(install(registry, device, apps, cancelled=cancelled, event=event, run=run,
-                                exclude=exclude, opens=opens))
+                                exclude=exclude, opens=opens, new=new))
             left.remove(device)
         if not left or not wait_minutes or clock() + poll_seconds > deadline:
             break

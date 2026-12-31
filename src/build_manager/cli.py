@@ -407,7 +407,12 @@ def parser_for_cli():
                              'on it (0-1440); without it, a device that is away fails at once')
     choice = latest.add_mutually_exclusive_group(required=True)
     choice.add_argument('--app', action='append', default=None, help='Bundle or package ID; repeat for more')
-    choice.add_argument('--all', action='store_true', help='Every app on the device that has a newer build')
+    choice.add_argument('--all', action='store_true',
+                        help='Every app already on the device that has a newer kept build; add --include-new for '
+                             'apps not on it yet')
+    latest.add_argument('--include-new', action='store_true',
+                        help="With --all, also apps not on the device yet whose project's saved presets list it, "
+                             'from the newest passed run that kept a package for it')
     latest.add_argument('--confirm', action='store_true', help='Authorize the installs; without it, only list them')
     latest.add_argument('--device-wait', type=int, default=0, metavar='SECONDS',
                         help='How long an install waits for someone to unlock or wake the device (0-3600)')
@@ -728,24 +733,31 @@ def execute(args, api):
                 return send_run(registry, key, result, args.device, args.sha256, cancelled=cancelled)
         if not 0 <= args.wait_minutes <= 1440:
             raise ArgumentError('--wait-minutes takes 0 to 1440.')
+        if args.include_new and not args.all:
+            raise ArgumentError('--include-new goes with --all.')
         devices = list(dict.fromkeys(args.device))
         opens = False if args.no_open else None
         if not args.confirm:
             listed = []
             for device in devices:
-                entry, rows = rows_for(registry, device, args.app, args.exclude)
+                missing = []
+                entry, rows = rows_for(registry, device, args.app, args.exclude, missing=missing,
+                                       new=args.include_new)
                 listed.append(dict(device=device, label=entry['label'], installed=None,
                                    opens_after_install=bool(entry['opens']) and not args.no_open, apps=[
                     dict(app=row['app'], project=row['project'], status=row['build_status'],
-                         built_at=row['latest_build'].get('built_at', '')) for row in rows]))
+                         built_at=row['latest_build'].get('built_at', ''),
+                         **({'kept_run': row['kept_run']} if row.get('kept_run') else {})) for row in rows],
+                    **({'missing': missing} if missing else {})))
             return listed[0] if len(listed) == 1 else dict(installed=None, devices=listed)
         os.environ[WAIT_ENVIRONMENT] = str(args.device_wait)
         with cancellation() as cancelled:
             if len(devices) == 1 and not args.wait_minutes:
-                return install(registry, devices[0], args.app, cancelled=cancelled, exclude=args.exclude, opens=opens)
+                return install(registry, devices[0], args.app, cancelled=cancelled, exclude=args.exclude, opens=opens,
+                               new=args.include_new)
             from .latest_install import install_devices
             outcome = install_devices(registry, devices, args.app, exclude=args.exclude, opens=opens,
-                                      wait_minutes=args.wait_minutes, cancelled=cancelled)
+                                      wait_minutes=args.wait_minutes, cancelled=cancelled, new=args.include_new)
             return dict(outcome['devices'][0], status=outcome['status']) if len(devices) == 1 else outcome
     if command == 'fleet':
         from .device_notice import MAX_WAIT

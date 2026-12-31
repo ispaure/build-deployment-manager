@@ -155,8 +155,14 @@ change requires another review.
 
 `install-latest` needs no separate plan: each app becomes its own saved run, one
 failure doesn't stop the next app, and the command exits with an error if any failed.
-`--all` picks every app on the device whose newest kept build is newer than
-the one installed (a TestFlight or App Store copy is left alone).
+`--all` picks every app already on the device whose newest kept build is newer
+than the one installed (a TestFlight or App Store copy is left alone). Add
+`--include-new` for apps not on the device yet whose project has a saved preset
+that lists the device. Those come from the newest passed run that kept a package
+signed for it. An `--app` with no recorded install on the device comes from
+such a run too, the same package `send-build` would send, listed with its
+`kept_run`. An app with neither is listed under `missing`, and with `--confirm`
+it's reported as failed while the other apps still install.
 
 ```bash
 build-manager install-latest --device IPHONE_ID --device IPAD_ID --all --exclude Logistics --no-open --confirm --wait-minutes 120
